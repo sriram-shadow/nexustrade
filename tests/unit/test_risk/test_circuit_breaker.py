@@ -144,3 +144,15 @@ class TestCircuitBreaker:
 
         assert can_trade is False
         assert "Too many open positions" in reason
+
+
+    def test_opening_fee_updates_daily_pnl_without_counting_trade_loss(self):
+        cb = CircuitBreaker({"max_consecutive_losses": 1})
+        fill = _make_fill(pnl=0.0)
+        fill.metadata["daily_pnl_delta"] = -0.50
+
+        cb.update(fill)
+
+        assert cb._daily_pnl == pytest.approx(-0.50)
+        assert cb._consecutive_losses == 0
+        assert cb.check(_make_portfolio())[0] is True
