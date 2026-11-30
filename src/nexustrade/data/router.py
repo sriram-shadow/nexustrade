@@ -7,6 +7,7 @@ health, and falls back on failure or invalid market data.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +30,7 @@ class DataRouter:
         if (
             not isinstance(quote_max_age_seconds, (int, float))
             or isinstance(quote_max_age_seconds, bool)
+            or not math.isfinite(quote_max_age_seconds)
             or quote_max_age_seconds <= 0
         ):
             raise ValueError("quote_max_age_seconds must be positive")
