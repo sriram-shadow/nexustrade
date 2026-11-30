@@ -24,8 +24,11 @@ from nexustrade.core.config import (
     LLMProviderConfig,
     MarketConfig,
     NexusTradeConfig,
+    DataProviderEntry,
+    ProviderReliabilityConfig,
 )
 from nexustrade.core.models import OHLCV, Quote
+from nexustrade.data.router import DataRouter
 from nexustrade.runtime.paper_loop import PaperTradingLoop
 from nexustrade.runtime.state import reset_runtime_state
 
@@ -95,6 +98,30 @@ def _minimal_config() -> NexusTradeConfig:
             "us_equity": MarketConfig(symbols=["AAPL"], data_provider="yahoo"),
         },
     )
+
+
+def test_loop_builds_data_router_from_application_config(monkeypatch):
+    cfg = _minimal_config()
+    cfg.data.providers = [DataProviderEntry(name="stub")]
+    cfg.data.routing = {"us_equity": ["stub"]}
+    cfg.data.provider_reliability = ProviderReliabilityConfig(
+        quote_max_age_seconds=90,
+        failure_threshold=4,
+        cooldown_seconds=75,
+    )
+    monkeypatch.setattr(
+        paper_loop_module,
+        "_instantiate_data_provider",
+        lambda name, provider_config: _StubDataProvider(),
+    )
+
+    loop = PaperTradingLoop(cfg, config_path="router-config-test.yaml")
+
+    assert isinstance(loop.data_provider, DataRouter)
+    assert loop.data_provider.providers["stub"].name == "stub"
+    assert loop.data_provider._quote_max_age_seconds == 90.0
+    assert loop.data_provider._provider_health._failure_threshold == 4
+    assert loop.data_provider._provider_health._cooldown_seconds == 75.0
 
 
 @pytest.mark.asyncio
