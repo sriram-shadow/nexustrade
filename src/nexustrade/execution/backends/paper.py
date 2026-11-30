@@ -156,7 +156,8 @@ class PaperBackend(BrokerBackendInterface):
             latency_ms=0.0,
             metadata={
                 "simulated": True,
-                "realized_pnl": realized_net,
+                "realized_pnl": realized_trade_pnl,
+                "daily_pnl_delta": realized_net,
                 "realized_pnl_gross": realized_gross,
                 "market": market,
             },
