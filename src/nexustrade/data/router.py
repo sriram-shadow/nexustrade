@@ -184,49 +184,81 @@ class DataRouter:
         )
 
     async def get_news(self, symbol: str, limit: int = 20) -> list[NewsItem]:
-        """Fetch news, trying providers that support it."""
+        """Fetch news with health checks, cooldowns, and provider fallback."""
         for provider in self._get_providers_for_symbol(symbol):
+            if not await self._provider_is_healthy(provider):
+                continue
             try:
                 result = await provider.get_news(symbol, limit)
-                if result:
-                    return result
-            except Exception:
+            except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
+                logger.warning(
+                    "Provider %s failed to fetch news for %s: %s",
+                    provider.name, symbol, exc,
+                )
                 continue
+            self._provider_health.record_success(provider.name)
+            if result:
+                return result
         return []
 
     async def get_fundamentals(self, symbol: str) -> dict[str, Any]:
-        """Fetch fundamentals from first available provider."""
+        """Fetch fundamentals with health checks, cooldowns, and fallback."""
         for provider in self._get_providers_for_symbol(symbol):
+            if not await self._provider_is_healthy(provider):
+                continue
             try:
                 result = await provider.get_fundamentals(symbol)
-                if result:
-                    return result
-            except Exception:
+            except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
+                logger.warning(
+                    "Provider %s failed to fetch fundamentals for %s: %s",
+                    provider.name, symbol, exc,
+                )
                 continue
+            self._provider_health.record_success(provider.name)
+            if result:
+                return result
         return {}
 
     async def get_technicals(
         self, symbol: str, timeframe: str = "1d"
     ) -> TechnicalIndicators | None:
-        """Fetch technical indicators from first available provider."""
+        """Fetch technicals with health checks, cooldowns, and fallback."""
         for provider in self._get_providers_for_symbol(symbol):
+            if not await self._provider_is_healthy(provider):
+                continue
             try:
                 result = await provider.get_technicals(symbol, timeframe)
-                if result:
-                    return result
-            except Exception:
+            except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
+                logger.warning(
+                    "Provider %s failed to fetch technicals for %s: %s",
+                    provider.name, symbol, exc,
+                )
                 continue
+            self._provider_health.record_success(provider.name)
+            if result is not None:
+                return result
         return None
 
     async def get_chart_image(self, symbol: str, timeframe: str) -> bytes | None:
-        """Fetch chart image from first available provider."""
+        """Fetch chart images with health checks, cooldowns, and fallback."""
         for provider in self._get_providers_for_symbol(symbol):
+            if not await self._provider_is_healthy(provider):
+                continue
             try:
                 result = await provider.get_chart_image(symbol, timeframe)
-                if result:
-                    return result
-            except Exception:
+            except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
+                logger.warning(
+                    "Provider %s failed to fetch chart image for %s: %s",
+                    provider.name, symbol, exc,
+                )
                 continue
+            self._provider_health.record_success(provider.name)
+            if result is not None:
+                return result
         return None
 
     @property
