@@ -62,6 +62,11 @@ execution:
         initial_cash: 100000.0
         slippage_pct: 0.001
         commission_pct: 0.0005
+        # Optional local recovery; uncomment to persist paper account state:
+        # database_path: ./.nexustrade/paper.sqlite3
+        # Short selling is disabled unless a market is explicitly allow-listed:
+        # shortable_markets: []
+        # short_margin_pct: 1.5
 
 markets:
   us_equity:
