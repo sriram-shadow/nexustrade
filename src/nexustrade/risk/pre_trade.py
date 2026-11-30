@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from nexustrade.core.models import Order, PortfolioState
@@ -35,12 +36,35 @@ class PreTradeValidator:
             (approved, list of warning/rejection messages)
         """
         warnings: list[str] = []
+
+        # Reject invalid order quantities before doing any risk calculations.
+        try:
+            quantity = float(order.quantity)
+        except (TypeError, ValueError, OverflowError):
+            warnings.append("Order quantity must be finite and positive")
+            return False, warnings
+
+        if not math.isfinite(quantity) or quantity <= 0:
+            warnings.append("Order quantity must be finite and positive")
+            return False, warnings
+
+        # A usable positive price is required to calculate order exposure.
+        raw_price = market_data.get("current_price", order.price or 0.0)
+        try:
+            current_price = float(raw_price)
+        except (TypeError, ValueError, OverflowError):
+            warnings.append("Market price must be finite and positive")
+            return False, warnings
+
+        if not math.isfinite(current_price) or current_price <= 0:
+            warnings.append("Market price must be finite and positive")
+            return False, warnings
+
         approved = True
 
-        # 1. Max position size as % of portfolio
-        current_price = market_data.get("current_price", order.price or 0.0)
-        if current_price > 0 and portfolio.total_value > 0:
-            order_value = order.quantity * current_price
+ # 1. Max position size as % of portfolio
+        if portfolio.total_value > 0:
+            order_value = quantity * current_price
             position_pct = order_value / portfolio.total_value
             if position_pct > self.max_position_pct:
                 warnings.append(
@@ -63,7 +87,7 @@ class PreTradeValidator:
             total_exposure = sum(
                 abs(p.quantity * p.current_price) for p in portfolio.positions
             )
-            order_value = order.quantity * current_price if current_price > 0 else 0.0
+            order_value = quantity * current_price
             new_exposure = total_exposure + order_value
             exposure_ratio = new_exposure / portfolio.total_value
             if exposure_ratio > self.max_portfolio_risk:
@@ -71,7 +95,7 @@ class PreTradeValidator:
                     f"Portfolio exposure {exposure_ratio:.1%}"
                     f" would exceed max {self.max_portfolio_risk:.1%}"
                 )
-                # This is a warning, not a hard reject unless significantly over
+                # This is a warning, not a hard reject unless significantly over.
                 if exposure_ratio > self.max_portfolio_risk * 1.5:
                     approved = False
 
@@ -88,10 +112,5 @@ class PreTradeValidator:
             warnings.extend(india_warnings)
             if not india_approved:
                 approved = False
-
-        # 6. Basic sanity checks
-        if order.quantity <= 0:
-            warnings.append("Order quantity must be positive")
-            approved = False
 
         return approved, warnings

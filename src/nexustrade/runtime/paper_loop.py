@@ -1,35 +1,15 @@
 """Paper trading orchestrator — wires data → agents → risk → execution.
 
 This is the single module that turns the test-only collection of components
-into a running pipeline.  It is intentionally thin: every step delegates to
+into a running pipeline. It is intentionally thin: every step delegates to
 existing implementations.
-
-Responsibilities
-----------------
-* Bootstrap the data provider, paper broker, agents, aggregator, risk
-  engine, and execution engine from a :class:`NexusTradeConfig`.
-* On each tick, for each configured symbol:
-    1. Fetch quote + recent OHLCV bars.
-    2. Build a :class:`MarketContext`.
-    3. Run all enabled agents through :class:`AgentExecutor`.
-    4. Aggregate signals into a :class:`CompositeSignal`.
-    5. Skip if HOLD; otherwise build an :class:`Order`.
-    6. Run :class:`RiskEngine.assess` — if rejected, skip and record.
-    7. Apply the risk-engine's position size to the order.
-    8. Execute via :class:`ExecutionEngine` (paper backend).
-    9. Update :class:`RuntimeState`.
-* Honor pause / kill-switch flags between ticks.
-* Emit alerts for fills, blocks, and circuit-breaker activations.
-
-The loop is async; users can call :meth:`tick_once` from FastAPI to fire a
-single iteration on demand, or :meth:`run` to spin a periodic background
-loop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import uuid
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
@@ -66,7 +46,6 @@ from nexustrade.runtime.state import RuntimeState, TickSummary, get_runtime_stat
 
 logger = logging.getLogger(__name__)
 
-
 _INTERVAL_SECONDS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
@@ -95,7 +74,6 @@ class PaperTradingLoop:
         self.config_path = config_path
         self.state = state or get_runtime_state()
 
-        # Wire components
         self.data_provider: DataProviderInterface = self._build_data_provider()
         self.broker: BrokerBackendInterface = self._build_broker()
         self.executor = AgentExecutor(mode=config.agents.execution_mode)
@@ -104,15 +82,15 @@ class PaperTradingLoop:
             min_confidence=config.agents.min_confidence,
         )
         self.risk_engine = self._build_risk_engine()
+        # RiskEngine owns the configured PreTradeValidator. Both automatic
+        # and manual orders must pass this same validator before execution.
+        self.pre_trade_validator = self.risk_engine.pre_trade
         self.execution_engine = ExecutionEngine(
             mode=config.execution.mode,
             brokers={self.broker.name: self.broker},
-            market_broker_map={
-                m: self.broker.name for m in self._market_names()
-            },
+            market_broker_map={m: self.broker.name for m in self._market_names()},
         )
 
-        # Agent factory (LLM + persona templates)
         self.llm_router = LLMRouter(config.llm)
         self.prompt_loader = PromptLoader()
         self.agents: list[AgentInterface] = self._build_agents()
@@ -126,15 +104,11 @@ class PaperTradingLoop:
             for a in self.agents
         ])
 
-        # Alerts
         self.alerts = AlertDispatcher.from_config(self.state, config.notifications)
-
-        # Tracking
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self.tick_seconds = _interval_to_seconds(config.scheduler.analysis_interval)
 
-        # Initial state snapshot
         snapshot = config.model_dump(mode="json")
         self.state.start(config_path, snapshot)
         self.state.set_risk_status({
@@ -154,7 +128,6 @@ class PaperTradingLoop:
 
     def _build_data_provider(self) -> DataProviderInterface:
         """Pick the first configured provider; fall back to Yahoo."""
-        # Try to honor data.providers in order; default to Yahoo.
         for entry in self.config.data.providers:
             if not entry.enabled:
                 continue
@@ -162,7 +135,6 @@ class PaperTradingLoop:
                 return _instantiate_data_provider(entry.name, entry.config)
             except Exception:
                 logger.exception("Failed to build data provider %r", entry.name)
-        # Fallback
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
         return YahooFinanceAdapter({})
 
@@ -187,7 +159,7 @@ class PaperTradingLoop:
             "max_open_positions": self.config.risk.circuit_breaker.max_open_positions,
             "cooldown_minutes": self.config.risk.circuit_breaker.cooldown_minutes,
             "max_position_pct": self.config.risk.max_position_pct,
-            "risk_pct": self.config.risk.max_position_pct / 5.0,  # 1/5 of cap
+            "risk_pct": self.config.risk.max_position_pct / 5.0,
             "atr_stop_multiple": 2.0,
             "atr_tp_multiple": 3.0,
         }
@@ -195,24 +167,13 @@ class PaperTradingLoop:
         return RiskEngine(circuit_breaker=cb, config=cfg)
 
     def _build_agents(self) -> list[AgentInterface]:
-        """Instantiate agents that have a real implementation in the demo path.
-
-        For the demo we ship persona agents (which require prompt templates)
-        plus a deterministic baseline so a tick always emits at least one
-        signal, even with no LLM keys configured.
-        """
+        """Instantiate implemented persona agents and deterministic baseline."""
         from nexustrade.agents.adapters.ai_hedge_fund import AIHedgeFundAgentGroup
 
-        enabled_names = [
-            a.name for a in self.config.agents.enabled if a.enabled
-        ]
-        # Filter to ai_hedge_fund persona names known to have templates
+        enabled_names = [a.name for a in self.config.agents.enabled if a.enabled]
         group = AIHedgeFundAgentGroup(self.prompt_loader, self.llm_router)
         persona_agents = group.create_agents(enabled_names=enabled_names or None)
-
         agents: list[AgentInterface] = list(persona_agents)
-        # Always include a deterministic momentum baseline so demo works
-        # even when no LLM key is configured.
         agents.append(_MomentumBaselineAgent())
         return agents
 
@@ -253,24 +214,23 @@ class PaperTradingLoop:
                     continue
                 try:
                     await self.tick_once()
-                except Exception as exc:  # never let the loop die
+                except Exception as exc:
                     logger.exception("Tick failed: %s", exc)
                     self.state.record_audit("error", "error", f"Tick failed: {exc}")
-
-                # Schedule next tick
                 self.state.next_tick_at = (
                     datetime.now(UTC) + timedelta(seconds=self.tick_seconds)
                 ).isoformat()
-                # Sleep with early-wake on stop
                 try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=self.tick_seconds)
+                    await asyncio.wait_for(
+                        self._stop_event.wait(), timeout=self.tick_seconds
+                    )
                 except asyncio.TimeoutError:
                     pass
         finally:
             self.state.is_running = False
 
     async def tick_once(self) -> TickSummary:
-        """Run one full tick across all configured symbols. Returns the summary."""
+        """Run one full tick across all configured symbols."""
         correlation_id = uuid.uuid4().hex[:8]
         symbols = self._all_symbols()
         signals_emitted = 0
@@ -281,18 +241,18 @@ class PaperTradingLoop:
 
         t0 = perf_counter()
         try:
-            # Refresh portfolio snapshot from the broker first.
             await self._refresh_portfolio_snapshot()
-
             for symbol, market in symbols:
                 try:
                     composite = await self._run_symbol(symbol, market, correlation_id)
                     if composite is not None:
                         composite_count += 1
                         signals_emitted += len(composite.contributing_signals)
-                        if composite.direction in (SignalDirection.HOLD,):
+                        if composite.direction == SignalDirection.HOLD:
                             continue
-                        placed = await self._maybe_execute(composite, market, correlation_id)
+                        placed = await self._maybe_execute(
+                            composite, market, correlation_id
+                        )
                         if placed:
                             orders_placed += 1
                         else:
@@ -300,17 +260,14 @@ class PaperTradingLoop:
                 except Exception as exc:
                     logger.exception("Symbol %s failed in tick %s", symbol, correlation_id)
                     self.state.record_audit(
-                        "error", "error",
-                        f"Symbol {symbol} failed: {exc}",
+                        "error", "error", f"Symbol {symbol} failed: {exc}",
                         metadata={"correlation_id": correlation_id},
                     )
-            # Refresh snapshot at the end as well so positions reflect fills.
             await self._refresh_portfolio_snapshot()
         except Exception as exc:
             error = str(exc)
             logger.exception("Tick %s failed", correlation_id)
         finally:
-            elapsed_ms = (perf_counter() - t0) * 1000.0
             summary = TickSummary(
                 timestamp=datetime.now(UTC).isoformat(),
                 correlation_id=correlation_id,
@@ -319,11 +276,10 @@ class PaperTradingLoop:
                 composite_signals=composite_count,
                 orders_placed=orders_placed,
                 orders_blocked=orders_blocked,
-                duration_ms=elapsed_ms,
+                duration_ms=(perf_counter() - t0) * 1000.0,
                 error=error,
             )
             self.state.record_tick(summary)
-
         return summary
 
     # ------------------------------------------------------------------
@@ -337,14 +293,26 @@ class PaperTradingLoop:
                 out.append((sym, market_name))
         return out
 
+    async def _portfolio_snapshot(self) -> PortfolioState:
+        """Read a fresh broker account/position snapshot for order validation."""
+        account = await self.broker.get_account()
+        positions = await self.broker.get_positions()
+        return PortfolioState(
+            cash=float(account.get("cash", 0.0)),
+            positions=positions,
+            total_value=float(account.get("total_value", 0.0)),
+            daily_pnl=float(account.get("daily_pnl", 0.0)),
+            total_pnl=float(account.get("total_pnl", 0.0)),
+            open_orders=[],
+            circuit_breaker_active=self.risk_engine.circuit_breaker.is_triggered,
+        )
+
     async def _refresh_portfolio_snapshot(self) -> None:
         try:
             account = await self.broker.get_account()
             self.state.update_account(account)
             positions = await self.broker.get_positions()
             self.state.update_positions(positions)
-            # Open orders are tracked by paper backend via _pending_orders;
-            # simply expose an empty list when broker does not surface them.
             self.state.update_open_orders([])
         except Exception:
             logger.exception("Failed to refresh portfolio snapshot")
@@ -353,28 +321,23 @@ class PaperTradingLoop:
         self, symbol: str, market: str, correlation_id: str
     ) -> CompositeSignal | None:
         """Build a context, run agents, and aggregate."""
-        # Fetch quote + recent bars
         try:
             quote = await self.data_provider.get_quote(symbol)
         except Exception:
             logger.exception("Quote fetch failed for %s", symbol)
             return None
 
-        if not quote or quote.last <= 0:
+        if not quote or not math.isfinite(float(quote.last)) or quote.last <= 0:
             self.state.record_audit(
-                "tick", "warn",
-                f"No price for {symbol} from {self.data_provider.name}",
+                "tick", "warn", f"No valid price for {symbol} from {self.data_provider.name}",
                 metadata={"correlation_id": correlation_id},
             )
             return None
 
         self.state.update_quote(symbol, quote.to_dict())
-
-        # OHLCV bars (last 100 bars at the first configured timeframe)
         timeframe = (
             self.config.scheduler.timeframes[0]
-            if self.config.scheduler.timeframes
-            else "1d"
+            if self.config.scheduler.timeframes else "1d"
         )
         end = datetime.now(UTC)
         start = end - timedelta(days=180)
@@ -384,18 +347,7 @@ class PaperTradingLoop:
             logger.exception("OHLCV fetch failed for %s", symbol)
             bars = []
 
-        # Build PortfolioState dataclass from broker snapshot
-        positions = await self.broker.get_positions()
-        account = await self.broker.get_account()
-        portfolio = PortfolioState(
-            cash=float(account.get("cash", 0.0)),
-            positions=positions,
-            total_value=float(account.get("total_value", 0.0)),
-            daily_pnl=float(account.get("daily_pnl", 0.0)),
-            total_pnl=float(account.get("total_pnl", 0.0)),
-            open_orders=[],
-        )
-
+        portfolio = await self._portfolio_snapshot()
         context = MarketContext(
             symbol=symbol,
             current_price=quote.last,
@@ -410,18 +362,43 @@ class PaperTradingLoop:
             portfolio=portfolio,
             config={"market": market},
         )
-
-        # Run agents
         signals = await self.executor.execute(self.agents, context)
         for sig in signals:
             self.state.record_signal(sig, symbol, correlation_id=correlation_id)
-
         if not signals:
             return None
-
         composite = self.aggregator.aggregate(signals, symbol)
         self.state.record_composite(composite, correlation_id=correlation_id)
         return composite
+
+    async def _validate_order_before_execution(
+        self,
+        order: Order,
+        market_data: dict[str, Any],
+        correlation_id: str,
+    ) -> tuple[bool, list[str]]:
+        """Mandatory shared pre-trade gate for every paper order path."""
+        try:
+            portfolio = await self._portfolio_snapshot()
+            approved, warnings = self.pre_trade_validator.validate(
+                order, portfolio, market_data
+            )
+        except Exception as exc:
+            logger.exception("Pre-trade validation failed closed for %s", order.symbol)
+            warnings = [f"Pre-trade validation error: {exc}"]
+            approved = False
+
+        if not approved:
+            message = "; ".join(warnings) or "Order rejected by pre-trade validation"
+            self.state.record_audit(
+                "risk", "warn", f"Pre-trade blocked {order.symbol}: {message}",
+                metadata={"correlation_id": correlation_id},
+            )
+            await self.alerts.dispatch(
+                "risk_blocked", f"Pre-trade blocked {order.symbol}",
+                message, level="warning",
+            )
+        return approved, warnings
 
     async def _maybe_execute(
         self,
@@ -429,26 +406,21 @@ class PaperTradingLoop:
         market: str,
         correlation_id: str,
     ) -> bool:
-        """Run the risk gate; if approved, route through ExecutionEngine."""
-        # Build a fresh portfolio for risk
-        positions = await self.broker.get_positions()
-        account = await self.broker.get_account()
-        portfolio = PortfolioState(
-            cash=float(account.get("cash", 0.0)),
-            positions=positions,
-            total_value=float(account.get("total_value", 0.0)),
-            daily_pnl=float(account.get("daily_pnl", 0.0)),
-            total_pnl=float(account.get("total_pnl", 0.0)),
-            open_orders=[],
-        )
+        """Run risk assessment and mandatory pre-trade validation before execution."""
+        try:
+            portfolio = await self._portfolio_snapshot()
+        except Exception:
+            logger.exception("Could not obtain portfolio snapshot; blocking order")
+            return False
 
-        # Use latest quote as current_price
         quote_dict = self.state.latest_quote.get(composite.symbol, {})
-        current_price = float(quote_dict.get("last") or 0.0)
-        if current_price <= 0:
+        try:
+            current_price = float(quote_dict.get("last") or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            current_price = float("nan")
+        if not math.isfinite(current_price) or current_price <= 0:
             self.state.record_audit(
-                "risk", "warn",
-                f"No price for {composite.symbol} — skipping order",
+                "risk", "warn", f"No valid price for {composite.symbol} — skipping order",
                 metadata={"correlation_id": correlation_id},
             )
             return False
@@ -457,13 +429,9 @@ class PaperTradingLoop:
             "current_price": current_price,
             "atr": current_price * 0.02,
         }
-
-        assessment = await self.risk_engine.assess(
-            composite, portfolio, market_data
-        )
+        assessment = await self.risk_engine.assess(composite, portfolio, market_data)
         self.state.record_risk(assessment, correlation_id=correlation_id)
 
-        # Update circuit breaker state on dashboard
         cb = self.risk_engine.circuit_breaker
         self.state.set_risk_status({
             "circuit_breaker_active": cb.is_triggered,
@@ -478,8 +446,7 @@ class PaperTradingLoop:
 
         if not assessment.approved or assessment.position_size <= 0:
             await self.alerts.dispatch(
-                "risk_blocked",
-                f"Risk blocked {composite.symbol}",
+                "risk_blocked", f"Risk blocked {composite.symbol}",
                 f"{', '.join(assessment.warnings) or 'No warnings'} "
                 f"(direction={composite.direction.value}, "
                 f"confidence={composite.confidence:.2f})",
@@ -487,7 +454,6 @@ class PaperTradingLoop:
             )
             return False
 
-        # Build the order
         side = (
             OrderSide.BUY
             if composite.direction in (SignalDirection.BUY, SignalDirection.STRONG_BUY)
@@ -498,7 +464,7 @@ class PaperTradingLoop:
             side=side,
             order_type=OrderType.MARKET,
             quantity=float(assessment.position_size),
-            price=current_price,  # paper backend needs price
+            price=current_price,
             stop_loss=assessment.stop_loss_price,
             take_profit=assessment.take_profit_price,
             strategy_name="paper_loop",
@@ -509,12 +475,17 @@ class PaperTradingLoop:
             },
         )
 
+        approved, _warnings = await self._validate_order_before_execution(
+            order, market_data, correlation_id
+        )
+        if not approved:
+            return False
+
         try:
             fill = await self.execution_engine.execute(order, market=market)
         except Exception as exc:
             self.state.record_audit(
-                "error", "error",
-                f"Execution failed for {order.symbol}: {exc}",
+                "error", "error", f"Execution failed for {order.symbol}: {exc}",
                 metadata={"correlation_id": correlation_id},
             )
             await self.alerts.dispatch(
@@ -522,28 +493,22 @@ class PaperTradingLoop:
             )
             return False
 
-        self.state.record_order(order, order_id=fill.order_id, broker=fill.broker, correlation_id=correlation_id)
+        self.state.record_order(
+            order, order_id=fill.order_id, broker=fill.broker,
+            correlation_id=correlation_id,
+        )
         self.state.record_fill(fill, correlation_id=correlation_id)
         await self.alerts.dispatch(
-            "fill",
-            f"{fill.side.value.upper()} {fill.symbol}",
+            "fill", f"{fill.side.value.upper()} {fill.symbol}",
             f"{fill.filled_qty} @ {fill.avg_price:.4f} "
             f"(fees {fill.fees:.4f}, slip {fill.slippage:.4f})",
             level="info",
         )
-
-        # Update circuit-breaker tracking on the fill
         try:
             self.risk_engine.circuit_breaker.update(fill)
         except Exception:
-            pass
-
+            logger.exception("Circuit-breaker fill update failed")
         return True
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderInterface:
@@ -560,19 +525,8 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
     raise ValueError(f"Unknown data provider: {name}")
 
 
-# ---------------------------------------------------------------------------
-# Deterministic baseline agent (no LLM required)
-# ---------------------------------------------------------------------------
-
-
 class _MomentumBaselineAgent(AgentInterface):
-    """A simple momentum baseline so the demo always emits at least one signal.
-
-    Computes a 20-bar SMA from the OHLCV in the context. If price is above
-    SMA it BUYS (low confidence), below it SELLS, otherwise HOLD. Pure
-    Python — no LLM, no GPU, no external service. Useful for the
-    no-credentials demo on Hugging Face Spaces.
-    """
+    """Simple momentum baseline requiring no LLM or GPU."""
 
     @property
     def name(self) -> str:
@@ -603,10 +557,8 @@ class _MomentumBaselineAgent(AgentInterface):
                 agent_name=self.name,
                 agent_type=self.agent_type,
             )
-
         sma = sum(b.close for b in bars[-20:]) / 20.0
         spread = (context.current_price - sma) / sma
-
         if spread > 0.02:
             direction = SignalDirection.BUY
             conf = min(0.7, 0.55 + abs(spread))
@@ -619,7 +571,6 @@ class _MomentumBaselineAgent(AgentInterface):
             direction = SignalDirection.HOLD
             conf = 0.55
             why = f"Price {context.current_price:.2f} within 2% of SMA20={sma:.2f}"
-
         return AgentSignal(
             direction=direction,
             confidence=conf,
@@ -630,16 +581,13 @@ class _MomentumBaselineAgent(AgentInterface):
         )
 
 
-# ---------------------------------------------------------------------------
-# Singleton accessor (so FastAPI can fetch the running loop)
-# ---------------------------------------------------------------------------
-
-
 _LOOP: PaperTradingLoop | None = None
 _LOOP_LOCK = asyncio.Lock()
 
 
-async def get_or_create_loop(config: NexusTradeConfig, config_path: str = "(in-memory)") -> PaperTradingLoop:
+async def get_or_create_loop(
+    config: NexusTradeConfig, config_path: str = "(in-memory)"
+) -> PaperTradingLoop:
     global _LOOP
     async with _LOOP_LOCK:
         if _LOOP is None:
@@ -657,7 +605,6 @@ def reset_loop() -> None:
     _LOOP = None
 
 
-# Convenience wrapper used by the dashboard's "manual order" panel.
 async def submit_manual_order(
     symbol: str,
     side: str,
@@ -665,30 +612,38 @@ async def submit_manual_order(
     price: float | None = None,
     market: str = "us_equity",
 ) -> dict[str, Any]:
-    """Submit a one-off order via the running paper broker.
-
-    Goes through the risk engine like any orchestrated order, but the
-    composite signal is synthesised from the user's intent (BUY/SELL).
-    """
+    """Submit a manual paper order only after risk and pre-trade validation."""
     loop = get_running_loop()
     if loop is None:
         raise RuntimeError("Paper trading loop is not running. Start it first.")
+    if loop.state.kill_switch_engaged or loop.state.is_paused:
+        raise RuntimeError("Manual order blocked: trading is paused or kill switch is engaged.")
 
-    direction = (
-        SignalDirection.BUY if side.lower() == "buy" else SignalDirection.SELL
-    )
+    normalized_side = side.strip().lower() if isinstance(side, str) else ""
+    if normalized_side not in {"buy", "sell"}:
+        raise ValueError("Order side must be 'buy' or 'sell'.")
+    try:
+        requested_quantity = float(quantity)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Order quantity must be finite and positive.") from exc
+    if not math.isfinite(requested_quantity) or requested_quantity <= 0:
+        raise ValueError("Order quantity must be finite and positive.")
 
-    # synthesise a composite for risk assessment
     quote_dict = loop.state.latest_quote.get(symbol)
-    if not quote_dict and price is None:
-        # Fetch a fresh quote
+    if price is None and not quote_dict:
         quote = await loop.data_provider.get_quote(symbol)
-        quote_dict = quote.to_dict()
-        loop.state.update_quote(symbol, quote_dict)
-    px = float(price) if price is not None else float(quote_dict.get("last") or 0.0)
-    if px <= 0:
-        raise ValueError("Could not determine price for order")
+        quote_dict = quote.to_dict() if quote else {}
+        if quote_dict:
+            loop.state.update_quote(symbol, quote_dict)
 
+    try:
+        px = float(price) if price is not None else float((quote_dict or {}).get("last") or 0.0)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Could not determine a valid price for order.") from exc
+    if not math.isfinite(px) or px <= 0:
+        raise ValueError("Could not determine a valid price for order.")
+
+    direction = SignalDirection.BUY if normalized_side == "buy" else SignalDirection.SELL
     composite = CompositeSignal(
         symbol=symbol,
         direction=direction,
@@ -698,22 +653,45 @@ async def submit_manual_order(
         reasoning="User-submitted manual order",
         timestamp=datetime.now(UTC),
     )
-
-    # Build order using the requested quantity directly (skip sizing model)
     correlation_id = uuid.uuid4().hex[:8]
+    market_data: dict[str, Any] = {"current_price": px, "atr": px * 0.02}
+
+    # Run the risk engine for the manual intent, then validate the exact
+    # user-requested order quantity independently (never silently resize it).
+    portfolio = await loop._portfolio_snapshot()
+    assessment = await loop.risk_engine.assess(composite, portfolio, market_data)
+    if not assessment.approved:
+        reason = "; ".join(assessment.warnings) or "Risk engine rejected manual order."
+        loop.state.record_audit(
+            "risk", "warn", f"Manual order blocked for {symbol}: {reason}",
+            metadata={"correlation_id": correlation_id},
+        )
+        raise ValueError(f"Manual order rejected by risk engine: {reason}")
+
     order = Order(
         symbol=symbol,
-        side=OrderSide.BUY if direction == SignalDirection.BUY else OrderSide.SELL,
+        side=OrderSide.BUY if normalized_side == "buy" else OrderSide.SELL,
         order_type=OrderType.MARKET,
-        quantity=float(quantity),
+        quantity=requested_quantity,
         price=px,
         strategy_name="manual",
         metadata={"correlation_id": correlation_id, "manual": True},
     )
+    approved, warnings = await loop._validate_order_before_execution(
+        order, market_data, correlation_id
+    )
+    if not approved:
+        raise ValueError(
+            "Manual order rejected by pre-trade validation: "
+            + ("; ".join(warnings) or "order not approved")
+        )
 
     fill = await loop.execution_engine.execute(order, market=market)
     loop.state.record_composite(composite, correlation_id=correlation_id)
-    loop.state.record_order(order, order_id=fill.order_id, broker=fill.broker, correlation_id=correlation_id)
+    loop.state.record_order(
+        order, order_id=fill.order_id, broker=fill.broker,
+        correlation_id=correlation_id,
+    )
     loop.state.record_fill(fill, correlation_id=correlation_id)
     await loop._refresh_portfolio_snapshot()
     return {
@@ -728,7 +706,6 @@ async def submit_manual_order(
     }
 
 
-# Re-export Position for typing convenience in the API
 __all__ = [
     "PaperTradingLoop",
     "get_or_create_loop",
