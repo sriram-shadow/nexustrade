@@ -27,6 +27,50 @@ class TestLoadDefaultConfig:
         assert config.llm.fast.model == "llama3:8b"
         assert config.llm.deep.provider == "anthropic"
 
+    def test_provider_reliability_defaults(self):
+        config = load_config(DEFAULT_YAML)
+        assert config.data.provider_reliability.quote_max_age_seconds == 60.0
+        assert config.data.provider_reliability.failure_threshold == 2
+        assert config.data.provider_reliability.cooldown_seconds == 30.0
+
+    def test_provider_reliability_yaml_overrides(self):
+        config = load_config(DEFAULT_YAML, overrides={
+            "data": {
+                "provider_reliability": {
+                    "quote_max_age_seconds": 120,
+                    "failure_threshold": 4,
+                    "cooldown_seconds": 45,
+                }
+            }
+        })
+        settings = config.data.provider_reliability
+        assert settings.quote_max_age_seconds == 120.0
+        assert settings.failure_threshold == 4
+        assert settings.cooldown_seconds == 45.0
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {"quote_max_age_seconds": 0},
+            {"quote_max_age_seconds": float("nan")},
+            {"quote_max_age_seconds": float("inf")},
+            {"failure_threshold": 0},
+            {"failure_threshold": True},
+            {"cooldown_seconds": 0},
+            {"cooldown_seconds": float("nan")},
+            {"cooldown_seconds": float("inf")},
+        ],
+    )
+    def test_invalid_provider_reliability_settings_are_rejected(self, settings):
+        with pytest.raises(Exception):
+            NexusTradeConfig(
+                llm=LLMConfig(
+                    fast=LLMProviderConfig(provider="ollama", model="llama3:8b"),
+                    deep=LLMProviderConfig(provider="anthropic", model="claude"),
+                ),
+                data={"provider_reliability": settings},
+            )
+
     def test_nested_config_access(self):
         config = load_config(DEFAULT_YAML)
         assert config.llm.fast.model == "llama3:8b"
