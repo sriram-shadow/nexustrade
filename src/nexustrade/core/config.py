@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # --- Sub-models ---
@@ -134,6 +134,13 @@ class ProviderReliabilityConfig(BaseModel):
     cooldown_seconds: float = Field(
         default=30.0, gt=0, allow_inf_nan=False
     )
+
+    @field_validator("quote_max_age_seconds", "cooldown_seconds", mode="before")
+    @classmethod
+    def reject_boolean_durations(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("duration settings must be numeric, not boolean")
+        return value
 
 
 class DataConfig(BaseModel):
