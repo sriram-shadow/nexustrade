@@ -149,6 +149,9 @@ class PaperTradingLoop:
                     initial_cash=float(cfg.get("initial_cash", 100_000.0)),
                     slippage_pct=float(cfg.get("slippage_pct", 0.001)),
                     commission_pct=float(cfg.get("commission_pct", 0.0005)),
+                    database_path=cfg.get("database_path"),
+                    shortable_markets=list(cfg.get("shortable_markets", [])),
+                    short_margin_pct=float(cfg.get("short_margin_pct", 1.5)),
                 )
         return PaperBackend()
 
@@ -335,6 +338,9 @@ class PaperTradingLoop:
             return None
 
         self.state.update_quote(symbol, quote.to_dict())
+        mark_to_market = getattr(self.broker, "mark_to_market", None)
+        if callable(mark_to_market):
+            mark_to_market({symbol: float(quote.last)})
         timeframe = (
             self.config.scheduler.timeframes[0]
             if self.config.scheduler.timeframes else "1d"
@@ -472,6 +478,7 @@ class PaperTradingLoop:
                 "correlation_id": correlation_id,
                 "composite_direction": composite.direction.value,
                 "composite_confidence": composite.confidence,
+                "market": market,
             },
         )
 
