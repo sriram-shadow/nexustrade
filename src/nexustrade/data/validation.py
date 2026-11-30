@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 
 from nexustrade.core.models import OHLCV, Quote
 
@@ -69,8 +69,25 @@ def validate_ohlcv_bars(
             raise ValueError(f"{prefix} low is inconsistent with OHLC prices")
 
 
-def validate_quote(quote: Quote, *, symbol: str) -> None:
-    """Raise ValueError when a provider returns an unsafe or inconsistent quote."""
+def validate_quote(
+    quote: Quote,
+    *,
+    symbol: str,
+    max_age_seconds: float = 60.0,
+    now: datetime | None = None,
+) -> None:
+    """Raise ValueError for unsafe, inconsistent, or stale provider quotes.
+
+    max_age_seconds is configurable by the DataRouter caller. now is
+    injectable to keep freshness checks deterministic in tests.
+    """
+    if (
+        not isinstance(max_age_seconds, (int, float))
+        or isinstance(max_age_seconds, bool)
+        or not math.isfinite(max_age_seconds)
+        or max_age_seconds <= 0
+    ):
+        raise ValueError("Quote maximum age must be a finite positive number")
     if quote.symbol != symbol:
         raise ValueError(
             f"Quote symbol mismatch: expected {symbol}, got {quote.symbol}"
@@ -95,3 +112,15 @@ def validate_quote(quote: Quote, *, symbol: str) -> None:
         or quote.timestamp.utcoffset() is None
     ):
         raise ValueError("Quote timestamp must be timezone-aware")
+
+    current_time = now or datetime.now(UTC)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("Quote validation time must be timezone-aware")
+    age_seconds = (current_time - quote.timestamp).total_seconds()
+    if age_seconds < 0:
+        raise ValueError("Quote timestamp is in the future")
+    if age_seconds > max_age_seconds:
+        raise ValueError(
+            f"Quote is stale: age {age_seconds:.3f}s exceeds "
+            f"maximum {max_age_seconds:.3f}s"
+        )
