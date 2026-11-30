@@ -382,3 +382,103 @@ class TestQuoteValidation:
     async def test_router_rejects_invalid_quote_age_configuration(self, max_age):
         with pytest.raises(ValueError, match="quote_max_age_seconds"):
             DataRouter(quote_max_age_seconds=max_age)
+
+
+
+class OptionalEndpointProvider(MockProvider):
+    """Provider with configurable optional endpoint responses and failures."""
+
+    def __init__(self, name, *, news=None, fundamentals=None, technicals=None,
+                 chart_image=None, fail_endpoint=None, healthy=True):
+        super().__init__(name, healthy=healthy)
+        self.news = news
+        self.fundamentals = fundamentals
+        self.technicals = technicals
+        self.chart_image = chart_image
+        self.fail_endpoint = fail_endpoint
+        self.calls = {key: 0 for key in (
+            "news", "fundamentals", "technicals", "chart_image"
+        )}
+
+    async def _result(self, endpoint, value):
+        self.calls[endpoint] += 1
+        if self.fail_endpoint == endpoint:
+            raise ConnectionError(f"{endpoint} endpoint unavailable")
+        return value
+
+    async def get_news(self, symbol, limit=10):
+        return await self._result("news", self.news)
+
+    async def get_fundamentals(self, symbol):
+        return await self._result("fundamentals", self.fundamentals)
+
+    async def get_technicals(self, symbol, timeframe):
+        return await self._result("technicals", self.technicals)
+
+    async def get_chart_image(self, symbol, timeframe):
+        return await self._result("chart_image", self.chart_image)
+
+
+class TestOptionalEndpointFailover:
+    def _router(self, primary, fallback, *, failure_threshold=1):
+        router = DataRouter(
+            provider_failure_threshold=failure_threshold,
+            provider_cooldown_seconds=60,
+        )
+        router.register_provider(primary)
+        router.register_provider(fallback)
+        router.configure_routing({"us_equity": [primary.name, fallback.name]})
+        return router
+
+    @pytest.mark.parametrize(
+        "endpoint,call,expected",
+        [
+            ("news", lambda r: r.get_news("AAPL"), []),
+            ("fundamentals", lambda r: r.get_fundamentals("AAPL"), {}),
+            ("technicals", lambda r: r.get_technicals("AAPL"), None),
+            ("chart_image", lambda r: r.get_chart_image("AAPL", "1d"), None),
+        ],
+    )
+    async def test_optional_endpoint_exception_falls_back_and_quarantines_primary(
+        self, endpoint, call, expected
+    ):
+        primary = OptionalEndpointProvider(
+            "primary", fail_endpoint=endpoint
+        )
+        fallback_value = {
+            "news": [object()],
+            "fundamentals": {"pe_ratio": 20},
+            "technicals": object(),
+            "chart_image": b"png",
+        }[endpoint]
+        fallback = OptionalEndpointProvider(
+            "fallback",
+            news=fallback_value if endpoint == "news" else None,
+            fundamentals=fallback_value if endpoint == "fundamentals" else None,
+            technicals=fallback_value if endpoint == "technicals" else None,
+            chart_image=fallback_value if endpoint == "chart_image" else None,
+        )
+        router = self._router(primary, fallback)
+
+        result = await call(router)
+
+        assert result == fallback_value
+        assert primary.calls[endpoint] == 1
+        assert fallback.calls[endpoint] == 1
+        assert router.provider_health["primary"]["cooling_down"] is True
+
+        # The next request skips the quarantined primary entirely.
+        await call(router)
+        assert primary.calls[endpoint] == 1
+        assert fallback.calls[endpoint] == 2
+
+    async def test_empty_optional_response_is_not_counted_as_provider_failure(self):
+        primary = OptionalEndpointProvider("primary", news=[])
+        fallback = OptionalEndpointProvider("fallback", news=[object()])
+        router = self._router(primary, fallback)
+
+        result = await router.get_news("AAPL")
+
+        assert result == fallback.news
+        assert router.provider_health["primary"]["consecutive_failures"] == 0
+        assert router.provider_health["primary"]["cooling_down"] is False
