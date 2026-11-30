@@ -185,6 +185,10 @@ data:
     forex: ["openbb", "tradingview_mcp"]
     options: ["openbb"]
     commodity: ["openbb"]
+  provider_reliability:
+    quote_max_age_seconds: 60.0
+    failure_threshold: 2
+    cooldown_seconds: 30.0
   cache:
     enabled: true
     ttl_seconds:
