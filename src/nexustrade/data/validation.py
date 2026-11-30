@@ -1,0 +1,69 @@
+"""Validation for canonical OHLCV bars returned by market-data providers."""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+
+from nexustrade.core.models import OHLCV
+
+
+def validate_ohlcv_bars(
+    bars: list[OHLCV],
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+) -> None:
+    """Raise ValueError when a provider returns unsafe or inconsistent bars.
+
+    We deliberately do not infer missing candles from elapsed time: equity
+    holidays, exchange sessions, and the Forex weekend make a generic gap
+    detector unreliable without an exchange calendar.
+    """
+    if start.tzinfo is None or start.utcoffset() is None:
+        raise ValueError("OHLCV request start must be timezone-aware")
+    if end.tzinfo is None or end.utcoffset() is None:
+        raise ValueError("OHLCV request end must be timezone-aware")
+    if start > end:
+        raise ValueError("OHLCV request start must not be after end")
+    if not bars:
+        raise ValueError("OHLCV response is empty")
+
+    previous_timestamp: datetime | None = None
+    for index, bar in enumerate(bars):
+        prefix = f"OHLCV bar {index}"
+        if bar.symbol != symbol:
+            raise ValueError(f"{prefix} symbol mismatch: expected {symbol}, got {bar.symbol}")
+        if bar.timeframe != timeframe:
+            raise ValueError(
+                f"{prefix} timeframe mismatch: expected {timeframe}, got {bar.timeframe}"
+            )
+        timestamp = bar.timestamp
+        if timestamp < start or timestamp > end:
+            raise ValueError(f"{prefix} timestamp is outside the requested range")
+        if previous_timestamp is not None and timestamp <= previous_timestamp:
+            reason = "duplicate" if timestamp == previous_timestamp else "out of order"
+            raise ValueError(f"{prefix} timestamp is {reason}")
+        previous_timestamp = timestamp
+
+        values = {
+            "open": bar.open,
+            "high": bar.high,
+            "low": bar.low,
+            "close": bar.close,
+            "volume": bar.volume,
+        }
+        for field_name, value in values.items():
+            if not math.isfinite(value):
+                raise ValueError(f"{prefix} {field_name} must be finite")
+
+        if min(bar.open, bar.high, bar.low, bar.close) <= 0:
+            raise ValueError(f"{prefix} OHLC prices must be positive")
+        if bar.volume < 0:
+            raise ValueError(f"{prefix} volume must not be negative")
+        if bar.high < max(bar.open, bar.low, bar.close):
+            raise ValueError(f"{prefix} high is inconsistent with OHLC prices")
+        if bar.low > min(bar.open, bar.high, bar.close):
+            raise ValueError(f"{prefix} low is inconsistent with OHLC prices")
