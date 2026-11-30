@@ -123,3 +123,74 @@ class TestBacktestReport:
         assert "AAPL" in report
         assert "Total Return" in report
         assert "Sharpe Ratio" in report
+
+
+class TestBacktestAccountingHardening:
+    def test_final_liquidation_updates_final_equity(self):
+        data = load_aapl_data()[:5]
+        result = BacktestEngine().run_buy_and_hold(data)
+
+        assert result.final_value == pytest.approx(result.equity_curve[-1])
+        assert result.metrics.total_return == pytest.approx(
+            (result.final_value - result.initial_capital) / result.initial_capital
+        )
+
+    def test_trade_pnl_includes_entry_and_exit_commissions(self):
+        data = load_aapl_data()[:5]
+        result = BacktestEngine(
+            initial_capital=100000, commission_pct=0.01, slippage_pct=0
+        ).run_buy_and_hold(data)
+
+        trade = result.trades[0]
+        expected = (
+            trade["qty"] * trade["exit_price"]
+            - trade["exit_commission"]
+            - trade["qty"] * trade["price"]
+            - trade["commission"]
+        )
+        assert trade["pnl"] == pytest.approx(expected)
+        assert result.final_value - result.initial_capital == pytest.approx(trade["pnl"])
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"initial_capital": 0},
+            {"initial_capital": float("nan")},
+            {"commission_pct": -0.01},
+            {"commission_pct": float("inf")},
+            {"slippage_pct": 1.0},
+            {"slippage_pct": -0.01},
+        ],
+    )
+    def test_rejects_invalid_engine_configuration(self, kwargs):
+        with pytest.raises(ValueError):
+            BacktestEngine(**kwargs)
+
+    def test_rejects_invalid_strategy_action(self):
+        data = load_aapl_data()[:2]
+        with pytest.raises(ValueError, match="strategy_fn"):
+            BacktestEngine().run(data, strategy_fn=lambda *_: "short")
+
+    def test_rejects_non_finite_market_bar(self):
+        from dataclasses import replace
+
+        data = load_aapl_data()[:2]
+        data[0] = replace(data[0], close=float("nan"))
+        with pytest.raises(ValueError, match="non-finite"):
+            BacktestEngine().run(data)
+
+    def test_rejects_inconsistent_ohlc_bar(self):
+        from dataclasses import replace
+
+        data = load_aapl_data()[:2]
+        data[0] = replace(data[0], high=data[0].low - 1)
+        with pytest.raises(ValueError, match="invalid high"):
+            BacktestEngine().run(data)
+
+    def test_rejects_mixed_symbols(self):
+        from dataclasses import replace
+
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], symbol="MSFT")
+        with pytest.raises(ValueError, match="exactly one symbol"):
+            BacktestEngine().run(data)
