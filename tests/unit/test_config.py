@@ -54,11 +54,13 @@ class TestLoadDefaultConfig:
             {"quote_max_age_seconds": 0},
             {"quote_max_age_seconds": float("nan")},
             {"quote_max_age_seconds": float("inf")},
+            {"quote_max_age_seconds": True},
             {"failure_threshold": 0},
             {"failure_threshold": True},
             {"cooldown_seconds": 0},
             {"cooldown_seconds": float("nan")},
             {"cooldown_seconds": float("inf")},
+            {"cooldown_seconds": True},
         ],
     )
     def test_invalid_provider_reliability_settings_are_rejected(self, settings):
@@ -104,6 +106,18 @@ class TestEnvVarOverride:
         monkeypatch.setenv("NEXUS__LLM__MODE", "local")
         config = load_config(DEFAULT_YAML)
         assert config.llm.mode == "local"
+
+    def test_provider_reliability_env_overrides(self, monkeypatch):
+        monkeypatch.setenv(
+            "NEXUS__DATA__PROVIDER_RELIABILITY__FAILURE_THRESHOLD", "4"
+        )
+        monkeypatch.setenv(
+            "NEXUS__DATA__PROVIDER_RELIABILITY__COOLDOWN_SECONDS", "75"
+        )
+        config = load_config(DEFAULT_YAML)
+        settings = config.data.provider_reliability
+        assert settings.failure_threshold == 4
+        assert settings.cooldown_seconds == 75.0
 
 
 class TestConfigValidation:
