@@ -89,10 +89,11 @@ class CircuitBreaker:
         if fill.status != OrderStatus.FILLED:
             return
 
-        # Compute realized P&L from the fill's metadata or slippage
-        pnl = fill.metadata.get("realized_pnl", 0.0)
-
-        self._daily_pnl += pnl
+        # Daily P&L includes all paper fees; loss streaks count closed/reduced
+        # trade results only, not fees paid to open a position.
+        pnl = float(fill.metadata.get("realized_pnl", 0.0))
+        daily_delta = float(fill.metadata.get("daily_pnl_delta", pnl))
+        self._daily_pnl += daily_delta
 
         if pnl < 0:
             self._consecutive_losses += 1
