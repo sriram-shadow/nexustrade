@@ -51,7 +51,7 @@ class PaperBackend(BrokerBackendInterface):
         self._commission_pct = float(commission_pct)
         self._shortable_markets = {m.lower() for m in (shortable_markets or [])}
         self._short_margin_pct = float(short_margin_pct)
-        self._database_path = str(database_path) if database_path else None
+        self._database_path = str(Path(database_path).expanduser()) if database_path else None
         self._positions: dict[str, Position] = {}
         self._pending_orders: dict[str, Order] = {}
         self._trade_history: list[Fill] = []
