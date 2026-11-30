@@ -121,16 +121,24 @@ class PaperBackend(BrokerBackendInterface):
                 raise RuntimeError(
                     f"Insufficient cash: need {total_cost:.2f}, have {self._cash:.2f}"
                 )
-        else:
-            closing_long = min(quantity, max(old_qty, 0.0))
-            short_remainder = quantity - closing_long
-            if short_remainder > 0:
-                required_margin = short_remainder * fill_price * self._short_margin_pct
-                if required_margin > self._cash:
-                    raise RuntimeError(
-                        f"Insufficient cash for short margin: need "
-                        f"{required_margin:.2f}, have {self._cash:.2f}"
-                    )
+
+        projected_quantities = {
+            symbol: position.quantity for symbol, position in self._positions.items()
+        }
+        projected_quantities[order.symbol] = old_qty + (
+            quantity if order.side == OrderSide.BUY else -quantity
+        )
+        required_margin = 0.0
+        for symbol, projected_qty in projected_quantities.items():
+            if projected_qty >= 0:
+                continue
+            mark = fill_price if symbol == order.symbol else self._positions[symbol].current_price
+            required_margin += abs(projected_qty) * mark * self._short_margin_pct
+        if required_margin > self._cash:
+            raise RuntimeError(
+                f"Insufficient cash for short margin: need "
+                f"{required_margin:.2f}, have {self._cash:.2f}"
+            )
 
         if order.side == OrderSide.BUY:
             self._cash -= notional + commission
@@ -173,6 +181,7 @@ class PaperBackend(BrokerBackendInterface):
         return [p for p in self._positions.values() if p.quantity != 0]
 
     async def get_account(self) -> dict[str, Any]:
+        self._roll_daily_pnl_date()
         positions_value = sum(
             p.quantity * p.current_price for p in self._positions.values()
         )
