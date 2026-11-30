@@ -13,11 +13,13 @@ from nexustrade.data.router import DataRouter
 UTC_NOW = datetime.now(timezone.utc)
 
 
-def make_ohlcv(symbol: str = "AAPL", source: str = "test") -> OHLCV:
+def make_ohlcv(
+    symbol: str = "AAPL", source: str = "test", timeframe: str = "1d"
+) -> OHLCV:
     return OHLCV(
         timestamp=UTC_NOW, open=185.0, high=186.0, low=184.0,
         close=185.5, volume=1_000_000, symbol=symbol,
-        timeframe="1d", source=source,
+        timeframe=timeframe, source=source,
     )
 
 
@@ -47,7 +49,7 @@ class MockProvider(DataProviderInterface):
     async def get_ohlcv(self, symbol, timeframe, start, end) -> list[OHLCV]:
         if self._data is not None:
             return self._data
-        return [make_ohlcv(symbol, self._name)]
+        return [make_ohlcv(symbol, self._name, timeframe)]
 
     async def get_quote(self, symbol) -> Quote:
         return make_quote(symbol, self._name)
