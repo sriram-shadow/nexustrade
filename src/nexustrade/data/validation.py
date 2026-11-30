@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
-from nexustrade.core.models import OHLCV
+from nexustrade.core.models import OHLCV, Quote
 
 
 def validate_ohlcv_bars(
@@ -67,3 +67,31 @@ def validate_ohlcv_bars(
             raise ValueError(f"{prefix} high is inconsistent with OHLC prices")
         if bar.low > min(bar.open, bar.high, bar.close):
             raise ValueError(f"{prefix} low is inconsistent with OHLC prices")
+
+
+def validate_quote(quote: Quote, *, symbol: str) -> None:
+    """Raise ValueError when a provider returns an unsafe or inconsistent quote."""
+    if quote.symbol != symbol:
+        raise ValueError(
+            f"Quote symbol mismatch: expected {symbol}, got {quote.symbol}"
+        )
+
+    for field_name in ("bid", "ask", "last", "volume"):
+        value = getattr(quote, field_name)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ValueError(f"Quote {field_name} must be numeric")
+        if not math.isfinite(value):
+            raise ValueError(f"Quote {field_name} must be finite")
+
+    if quote.bid <= 0 or quote.ask <= 0 or quote.last <= 0:
+        raise ValueError("Quote bid, ask, and last prices must be positive")
+    if quote.volume < 0:
+        raise ValueError("Quote volume must not be negative")
+    if quote.bid > quote.ask:
+        raise ValueError("Quote bid must not exceed ask")
+
+    if (
+        quote.timestamp.tzinfo is None
+        or quote.timestamp.utcoffset() is None
+    ):
+        raise ValueError("Quote timestamp must be timezone-aware")
