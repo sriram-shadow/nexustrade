@@ -13,7 +13,7 @@ from typing import Any
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote, TechnicalIndicators
-from nexustrade.data.validation import validate_ohlcv_bars
+from nexustrade.data.validation import validate_ohlcv_bars, validate_quote
 
 logger = logging.getLogger(__name__)
 
@@ -111,16 +111,27 @@ class DataRouter:
         )
 
     async def get_quote(self, symbol: str) -> Quote:
-        """Fetch real-time quote, trying providers in priority order."""
+        """Fetch a validated quote, falling back when a provider is invalid."""
+        failures: list[str] = []
         for provider in self._get_providers_for_symbol(symbol):
             try:
                 if not await provider.health_check():
+                    failures.append(f"{provider.name}: unhealthy")
                     continue
-                return await provider.get_quote(symbol)
-            except Exception:
-                logger.exception("Provider %s failed quote for %s", provider.name, symbol)
-                continue
-        raise DataProviderError(f"All providers failed to fetch quote for {symbol}")
+                quote = await provider.get_quote(symbol)
+                validate_quote(quote, symbol=symbol)
+                return quote
+            except Exception as exc:
+                logger.warning(
+                    "Provider %s returned unusable quote for %s: %s",
+                    provider.name, symbol, exc,
+                )
+                failures.append(f"{provider.name}: {exc}")
+        detail = "; ".join(failures)
+        raise DataProviderError(
+            f"All providers failed to fetch valid quote for {symbol}"
+            + (f" ({detail})" if detail else "")
+        )
 
     async def get_news(self, symbol: str, limit: int = 20) -> list[NewsItem]:
         """Fetch news, trying providers that support it."""
