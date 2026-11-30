@@ -138,7 +138,7 @@ class PaperBackend(BrokerBackendInterface):
             self._cash += notional - commission
 
         realized_gross = self._update_position(order, fill_price)
-        realized_net = realized_gross - commission if realized_gross != 0 else 0.0
+        # Fees are real paper-account costs even when the fill opens a position.\n        realized_net = realized_gross - commission
         self._roll_daily_pnl_date()
         self._daily_pnl += realized_net
 
