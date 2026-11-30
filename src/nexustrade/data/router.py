@@ -1,7 +1,7 @@
 """Smart data routing — selects the best provider per market/data-type.
 
 Reads routing config (market → provider priority list), checks provider
-health, and falls back on failure.
+health, and falls back on failure or invalid market data.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import Any
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote, TechnicalIndicators
+from nexustrade.data.validation import validate_ohlcv_bars
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +27,8 @@ class DataRouter:
 
     def __init__(self) -> None:
         self._providers: dict[str, DataProviderInterface] = {}
-        self._routing: dict[str, list[str]] = {}  # market → [provider names]
-        self._symbol_market: dict[str, str] = {}  # symbol → market
+        self._routing: dict[str, list[str]] = {}
+        self._symbol_market: dict[str, str] = {}
 
     def register_provider(self, provider: DataProviderInterface) -> None:
         """Register a data provider instance."""
@@ -52,31 +53,24 @@ class DataRouter:
         """Infer market from symbol format or lookup table."""
         if symbol in self._symbol_market:
             return self._symbol_market[symbol]
-        # Heuristic: crypto has /, forex has 3/3 format
         if "/" in symbol:
             parts = symbol.split("/")
             if len(parts) == 2 and len(parts[0]) == 3 and len(parts[1]) == 3:
-                # Could be forex (EUR/USD) or crypto (BTC/USD)
                 if parts[1] in ("USDT", "BUSD", "USDC", "BTC", "ETH"):
                     return "crypto"
                 return "forex"
             return "crypto"
-        return "us_equity"  # default
+        return "us_equity"
 
     def _get_providers_for_symbol(self, symbol: str) -> list[DataProviderInterface]:
         """Get ordered list of providers for a symbol."""
         market = self._get_market_for_symbol(symbol)
         provider_names = self._routing.get(market, [])
-
-        providers = []
-        for name in provider_names:
-            if name in self._providers:
-                providers.append(self._providers[name])
-
+        providers = [
+            self._providers[name] for name in provider_names if name in self._providers
+        ]
         if not providers:
-            # Fallback: try all providers
             providers = list(self._providers.values())
-
         return providers
 
     async def get_ohlcv(
@@ -86,24 +80,34 @@ class DataRouter:
         start: datetime,
         end: datetime,
     ) -> list[OHLCV]:
-        """Fetch OHLCV data, trying providers in priority order."""
+        """Fetch validated OHLCV data, falling back when a provider is invalid."""
+        failures: list[str] = []
         for provider in self._get_providers_for_symbol(symbol):
             try:
                 if not await provider.health_check():
                     logger.warning("Provider %s unhealthy, skipping", provider.name)
+                    failures.append(f"{provider.name}: unhealthy")
                     continue
                 result = await provider.get_ohlcv(symbol, timeframe, start, end)
-                if result:
-                    logger.debug(
-                        "Got %d bars for %s from %s", len(result), symbol, provider.name
-                    )
-                    return result
-            except Exception:
-                logger.exception("Provider %s failed for %s", provider.name, symbol)
-                continue
+                validate_ohlcv_bars(
+                    result, symbol=symbol, timeframe=timeframe, start=start, end=end
+                )
+                logger.debug(
+                    "Got %d validated bars for %s from %s",
+                    len(result), symbol, provider.name,
+                )
+                return result
+            except Exception as exc:
+                logger.warning(
+                    "Provider %s returned unusable OHLCV for %s: %s",
+                    provider.name, symbol, exc,
+                )
+                failures.append(f"{provider.name}: {exc}")
 
+        detail = "; ".join(failures)
         raise DataProviderError(
-            f"All providers failed to fetch OHLCV for {symbol}"
+            f"All providers failed to fetch valid OHLCV for {symbol}"
+            + (f" ({detail})" if detail else "")
         )
 
     async def get_quote(self, symbol: str) -> Quote:
@@ -116,7 +120,6 @@ class DataRouter:
             except Exception:
                 logger.exception("Provider %s failed quote for %s", provider.name, symbol)
                 continue
-
         raise DataProviderError(f"All providers failed to fetch quote for {symbol}")
 
     async def get_news(self, symbol: str, limit: int = 20) -> list[NewsItem]:
