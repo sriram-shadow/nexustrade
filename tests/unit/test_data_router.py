@@ -4,6 +4,7 @@ import pytest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock
 
+from nexustrade.core.config import DataConfig, ProviderReliabilityConfig
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
@@ -86,6 +87,37 @@ class FailingProvider(DataProviderInterface):
 
     async def health_check(self) -> bool:
         return True
+
+
+class TestRouterConfiguration:
+    async def test_from_config_applies_quote_freshness_and_routing(self):
+        settings = DataConfig(
+            routing={"us_equity": ["configured"]},
+            provider_reliability=ProviderReliabilityConfig(
+                quote_max_age_seconds=120,
+                failure_threshold=3,
+                cooldown_seconds=45,
+            ),
+        )
+        router = DataRouter.from_config(settings)
+        quote = make_quote(
+            timestamp=datetime.now(timezone.utc) - timedelta(seconds=90)
+        )
+        router.register_provider(
+            MockProvider("configured", quote_data=quote)
+        )
+
+        result = await router.get_quote("AAPL")
+
+        assert result == quote
+        assert router.providers["configured"].name == "configured"
+
+    def test_from_config_uses_defaults_when_settings_are_omitted(self):
+        router = DataRouter.from_config(DataConfig())
+
+        assert router._quote_max_age_seconds == 60.0
+        assert router._provider_health._failure_threshold == 2
+        assert router._provider_health._cooldown_seconds == 30.0
 
 
 class TestDataRouter:
