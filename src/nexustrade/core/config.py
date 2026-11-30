@@ -135,9 +135,11 @@ class ProviderReliabilityConfig(BaseModel):
         default=30.0, gt=0, allow_inf_nan=False
     )
 
-    @field_validator(\n        "quote_max_age_seconds", "failure_threshold", "cooldown_seconds", mode="before"\n    )
+    @field_validator(
+        "quote_max_age_seconds", "failure_threshold", "cooldown_seconds", mode="before"
+    )
     @classmethod
-    def reject_boolean_durations(cls, value: Any) -> Any:
+    def reject_boolean_values(cls, value: Any) -> Any:
         if isinstance(value, bool):
             raise ValueError("provider reliability settings must not be boolean")
         return value
