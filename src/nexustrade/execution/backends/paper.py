@@ -129,12 +129,18 @@ class PaperBackend(BrokerBackendInterface):
             quantity if order.side == OrderSide.BUY else -quantity
         )
         required_margin = 0.0
+        existing_margin = 0.0
+        for symbol, position in self._positions.items():
+            if position.quantity < 0:
+                existing_margin += (
+                    abs(position.quantity) * position.current_price * self._short_margin_pct
+                )
         for symbol, projected_qty in projected_quantities.items():
             if projected_qty >= 0:
                 continue
             mark = fill_price if symbol == order.symbol else self._positions[symbol].current_price
             required_margin += abs(projected_qty) * mark * self._short_margin_pct
-        if required_margin > self._cash:
+        if required_margin > existing_margin and required_margin > self._cash:
             raise RuntimeError(
                 f"Insufficient cash for short margin: need "
                 f"{required_margin:.2f}, have {self._cash:.2f}"
