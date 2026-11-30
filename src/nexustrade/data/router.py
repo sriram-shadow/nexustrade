@@ -25,7 +25,14 @@ class DataRouter:
     automatically falls back to the next provider in the list.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, quote_max_age_seconds: float = 60.0) -> None:
+        if (
+            not isinstance(quote_max_age_seconds, (int, float))
+            or isinstance(quote_max_age_seconds, bool)
+            or quote_max_age_seconds <= 0
+        ):
+            raise ValueError("quote_max_age_seconds must be positive")
+        self._quote_max_age_seconds = float(quote_max_age_seconds)
         self._providers: dict[str, DataProviderInterface] = {}
         self._routing: dict[str, list[str]] = {}
         self._symbol_market: dict[str, str] = {}
@@ -119,7 +126,10 @@ class DataRouter:
                     failures.append(f"{provider.name}: unhealthy")
                     continue
                 quote = await provider.get_quote(symbol)
-                validate_quote(quote, symbol=symbol)
+                validate_quote(
+                    quote, symbol=symbol,
+                    max_age_seconds=self._quote_max_age_seconds,
+                )
                 return quote
             except Exception as exc:
                 logger.warning(
