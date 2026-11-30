@@ -197,7 +197,8 @@ class TestPaperBackendAccountingSafety:
         assert position.quantity == 6
         assert position.realized_pnl == pytest.approx((109.89 - 100.1) * 4)
         account = await backend.get_account()
-        assert account["daily_pnl"] < 0  # entry and exit fees are included
+        expected = ((109.89 - 100.1) * 4) - (100.1 * 10 * 0.0005) - (109.89 * 4 * 0.0005)
+        assert account["daily_pnl"] == pytest.approx(expected)
 
     async def test_mark_to_market_updates_unrealized_and_equity(
         self, backend: PaperBackend
