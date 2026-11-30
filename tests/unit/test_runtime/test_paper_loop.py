@@ -8,10 +8,13 @@ is hermetic (no network, no LLM).
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import nexustrade.runtime.paper_loop as paper_loop_module
 from nexustrade.core.config import (
     AgentConfig,
     AgentEntry,
@@ -176,3 +179,110 @@ async def test_loop_survives_bad_data_provider():
     # an error-category audit entry should exist
     cats = {a.category for a in loop.state.audit}
     assert "tick" in cats or "error" in cats
+
+
+def _manual_order_test_loop(monkeypatch) -> PaperTradingLoop:
+    """Build a loop whose broker execution method is a harmless mock."""
+    loop = PaperTradingLoop(_minimal_config(), config_path="manual-order-test.yaml")
+    loop.data_provider = _StubDataProvider()
+    monkeypatch.setattr(paper_loop_module, "_LOOP", loop)
+
+    loop._portfolio_snapshot = AsyncMock(return_value=object())
+    loop.risk_engine.assess = AsyncMock(
+        return_value=SimpleNamespace(approved=True, warnings=[])
+    )
+    loop.alerts.dispatch = AsyncMock()
+    loop.execution_engine.execute = AsyncMock()
+    return loop
+
+
+@pytest.mark.asyncio
+async def test_manual_order_kill_switch_blocks_before_execution(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop.state.engage_kill_switch("unit test")
+
+    with pytest.raises(RuntimeError, match="kill switch"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", 1, price=100.0
+        )
+
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.risk_engine.assess.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["hold", "BUY_NOW", "", None])
+async def test_manual_order_rejects_invalid_side(monkeypatch, side):
+    loop = _manual_order_test_loop(monkeypatch)
+
+    with pytest.raises(ValueError, match="side"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", side, 1, price=100.0
+        )
+
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.risk_engine.assess.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity", [0, -1, float("nan"), float("inf"), "not-a-number"])
+async def test_manual_order_rejects_invalid_quantity(monkeypatch, quantity):
+    loop = _manual_order_test_loop(monkeypatch)
+
+    with pytest.raises(ValueError, match="quantity"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", quantity, price=100.0
+        )
+
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.risk_engine.assess.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_manual_order_risk_engine_rejection_never_executes(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop.risk_engine.assess.return_value = SimpleNamespace(
+        approved=False, warnings=["risk limit exceeded"]
+    )
+
+    with pytest.raises(ValueError, match="risk engine"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", 1, price=100.0
+        )
+
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.pre_trade_validator.validate = MagicMock()
+
+
+@pytest.mark.asyncio
+async def test_manual_order_pre_trade_rejection_never_executes(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop.pre_trade_validator.validate = MagicMock(
+        return_value=(False, ["position limit exceeded"])
+    )
+
+    with pytest.raises(ValueError, match="pre-trade validation"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", 1, price=100.0
+        )
+
+    loop.pre_trade_validator.validate.assert_called_once()
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.alerts.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_order_pre_trade_exception_fails_closed(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop.pre_trade_validator.validate = MagicMock(
+        side_effect=RuntimeError("validator unavailable")
+    )
+
+    with pytest.raises(ValueError, match="pre-trade validation"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", 1, price=100.0
+        )
+
+    loop.pre_trade_validator.validate.assert_called_once()
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.alerts.dispatch.assert_awaited_once()
