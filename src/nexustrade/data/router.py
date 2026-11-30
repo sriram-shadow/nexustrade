@@ -20,12 +20,38 @@ from nexustrade.data.validation import validate_ohlcv_bars, validate_quote
 logger = logging.getLogger(__name__)
 
 
-class DataRouter:
+class DataRouter(DataProviderInterface):
     """Routes data requests to the best available provider.
 
     Uses a priority list per market. On failure or unhealthy provider,
     automatically falls back to the next provider in the list.
     """
+
+    @classmethod
+    def from_config(cls, data_config: Any) -> "DataRouter":
+        """Build a router using the application's validated data settings."""
+        reliability = data_config.provider_reliability
+        router = cls(
+            quote_max_age_seconds=reliability.quote_max_age_seconds,
+            provider_failure_threshold=reliability.failure_threshold,
+            provider_cooldown_seconds=reliability.cooldown_seconds,
+        )
+        router.configure_routing(data_config.routing)
+        return router
+
+    @property
+    def name(self) -> str:
+        """Stable interface name for the aggregated data router."""
+        return "data_router"
+
+    @property
+    def supported_markets(self) -> list[str]:
+        """Return the markets supported by at least one registered provider."""
+        return sorted({
+            market
+            for provider in self._providers.values()
+            for market in provider.supported_markets
+        })
 
     def __init__(
         self,
