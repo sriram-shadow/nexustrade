@@ -130,16 +130,16 @@ class ProviderReliabilityConfig(BaseModel):
     quote_max_age_seconds: float = Field(
         default=60.0, gt=0, allow_inf_nan=False
     )
-    failure_threshold: int = Field(default=2, ge=1, strict=True)
+    failure_threshold: int = Field(default=2, ge=1)
     cooldown_seconds: float = Field(
         default=30.0, gt=0, allow_inf_nan=False
     )
 
-    @field_validator("quote_max_age_seconds", "cooldown_seconds", mode="before")
+    @field_validator(\n        "quote_max_age_seconds", "failure_threshold", "cooldown_seconds", mode="before"\n    )
     @classmethod
     def reject_boolean_durations(cls, value: Any) -> Any:
         if isinstance(value, bool):
-            raise ValueError("duration settings must be numeric, not boolean")
+            raise ValueError("provider reliability settings must not be boolean")
         return value
 
 
