@@ -1,0 +1,143 @@
+"""Tests for provider health tracking and router failover."""
+
+from datetime import datetime, timezone
+
+import pytest
+
+from nexustrade.core.interfaces import DataProviderInterface
+from nexustrade.core.models import Quote
+from nexustrade.data.provider_health import ProviderHealthTracker
+from nexustrade.data.router import DataRouter
+
+
+class FakeClock:
+    def __init__(self):
+        self.value = 100.0
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class QuoteProvider(DataProviderInterface):
+    def __init__(self, name, *, quote_error=None, healthy=True):
+        self._name = name
+        self.quote_error = quote_error
+        self.healthy = healthy
+        self.health_calls = 0
+        self.quote_calls = 0
+
+    @property
+    def name(self):
+        return self._name
+
+    @property
+    def supported_markets(self):
+        return ["us_equity"]
+
+    async def get_ohlcv(self, symbol, timeframe, start, end):
+        return []
+
+    async def get_quote(self, symbol):
+        self.quote_calls += 1
+        if self.quote_error:
+            raise ConnectionError(self.quote_error)
+        return Quote(
+            symbol=symbol,
+            bid=99.0,
+            ask=100.0,
+            last=99.5,
+            volume=100,
+            timestamp=datetime.now(timezone.utc),
+            source=self.name,
+        )
+
+    async def health_check(self):
+        self.health_calls += 1
+        return self.healthy
+
+
+class TestProviderHealthTracker:
+    def test_quarantines_after_failure_threshold(self):
+        clock = FakeClock()
+        tracker = ProviderHealthTracker(
+            failure_threshold=2, cooldown_seconds=15, clock=clock
+        )
+
+        tracker.record_failure("primary", "timeout")
+        assert not tracker.is_in_cooldown("primary")
+        tracker.record_failure("primary", "connection reset")
+
+        assert tracker.is_in_cooldown("primary")
+        state = tracker.snapshot()["primary"]
+        assert state["consecutive_failures"] == 2
+        assert state["cooling_down"] is True
+        assert state["last_error"] == "connection reset"
+
+    def test_provider_can_recover_after_cooldown(self):
+        clock = FakeClock()
+        tracker = ProviderHealthTracker(
+            failure_threshold=1, cooldown_seconds=10, clock=clock
+        )
+        tracker.record_failure("primary", "offline")
+
+        assert tracker.is_in_cooldown("primary")
+        clock.advance(10)
+        assert not tracker.is_in_cooldown("primary")
+        tracker.record_success("primary")
+
+        state = tracker.snapshot()["primary"]
+        assert state["consecutive_failures"] == 0
+        assert state["cooling_down"] is False
+        assert state["last_error"] is None
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"failure_threshold": 0},
+            {"failure_threshold": True},
+            {"cooldown_seconds": 0},
+            {"cooldown_seconds": float("nan")},
+            {"cooldown_seconds": float("inf")},
+        ],
+    )
+    def test_rejects_invalid_configuration(self, kwargs):
+        with pytest.raises(ValueError):
+            ProviderHealthTracker(**kwargs)
+
+
+class TestRouterProviderFailover:
+    async def test_failed_provider_is_cooled_down_and_fallback_is_used(self):
+        router = DataRouter(
+            provider_failure_threshold=1, provider_cooldown_seconds=60
+        )
+        primary = QuoteProvider("primary", quote_error="provider offline")
+        fallback = QuoteProvider("fallback")
+        router.register_provider(primary)
+        router.register_provider(fallback)
+        router.configure_routing({"us_equity": ["primary", "fallback"]})
+
+        first = await router.get_quote("AAPL")
+        second = await router.get_quote("AAPL")
+
+        assert first.source == "fallback"
+        assert second.source == "fallback"
+        assert primary.quote_calls == 1
+        assert primary.health_calls == 1
+        assert fallback.quote_calls == 2
+        assert router.provider_health["primary"]["cooling_down"] is True
+
+    async def test_success_resets_previous_failure_count(self):
+        router = DataRouter(provider_failure_threshold=3)
+        provider = QuoteProvider("primary")
+        router.register_provider(provider)
+        router.configure_routing({"us_equity": ["primary"]})
+
+        router._provider_health.record_failure("primary", "transient")
+        await router.get_quote("AAPL")
+
+        state = router.provider_health["primary"]
+        assert state["consecutive_failures"] == 0
+        assert state["last_error"] is None
