@@ -178,3 +178,88 @@ class TestDataRouter:
         router = DataRouter()
         result = await router.get_fundamentals("AAPL")
         assert result == {}
+
+
+class TestOHLCVValidation:
+    async def _router_with_data(self, primary_data, fallback_data=None):
+        router = DataRouter()
+        router.register_provider(MockProvider("primary", data=primary_data))
+        if fallback_data is not None:
+            router.register_provider(MockProvider("fallback", data=fallback_data))
+            router.configure_routing({"us_equity": ["primary", "fallback"]})
+        else:
+            router.configure_routing({"us_equity": ["primary"]})
+        return router
+
+    async def test_rejects_non_finite_prices_and_falls_back(self):
+        import math
+
+        bad = make_ohlcv()
+        bad.close = math.nan
+        good = make_ohlcv(source="fallback")
+        router = await self._router_with_data([bad], [good])
+        result = await router.get_ohlcv(
+            "AAPL", "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+        )
+        assert result[0].source == "fallback"
+
+    @pytest.mark.parametrize(
+        "bad_bar",
+        [
+            make_ohlcv(symbol="MSFT"),
+            OHLCV(
+                timestamp=UTC_NOW, open=185, high=184, low=183, close=184,
+                volume=10, symbol="AAPL", timeframe="1d", source="bad",
+            ),
+            OHLCV(
+                timestamp=UTC_NOW, open=185, high=186, low=184, close=185,
+                volume=-1, symbol="AAPL", timeframe="1d", source="bad",
+            ),
+        ],
+    )
+    async def test_rejects_wrong_symbol_invalid_ohlc_and_negative_volume(self, bad_bar):
+        router = await self._router_with_data([bad_bar])
+        with pytest.raises(DataProviderError, match="valid OHLCV"):
+            await router.get_ohlcv(
+                "AAPL", "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+            )
+
+    async def test_rejects_duplicate_timestamps(self):
+        first = make_ohlcv()
+        second = make_ohlcv()
+        router = await self._router_with_data([first, second])
+        with pytest.raises(DataProviderError, match="duplicate"):
+            await router.get_ohlcv(
+                "AAPL", "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+            )
+
+    async def test_rejects_out_of_order_timestamps(self):
+        later = make_ohlcv()
+        earlier = make_ohlcv()
+        earlier.timestamp = UTC_NOW - timedelta(hours=1)
+        router = await self._router_with_data([later, earlier])
+        with pytest.raises(DataProviderError, match="out of order"):
+            await router.get_ohlcv(
+                "AAPL", "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+            )
+
+    async def test_rejects_bars_outside_requested_window(self):
+        outside = make_ohlcv()
+        outside.timestamp = UTC_NOW + timedelta(seconds=1)
+        router = await self._router_with_data([outside])
+        with pytest.raises(DataProviderError, match="requested range"):
+            await router.get_ohlcv(
+                "AAPL", "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+            )
+
+    async def test_validates_forex_and_india_equity_symbols(self):
+        for symbol, market in (("EUR/USD", "forex"), ("RELIANCE", "india_equity")):
+            bar = make_ohlcv(symbol=symbol)
+            router = DataRouter()
+            provider = MockProvider("market-data", data=[bar])
+            router.register_provider(provider)
+            router.configure_routing({market: ["market-data"]})
+            result = await router.get_ohlcv(
+                symbol, "1d", UTC_NOW - timedelta(days=1), UTC_NOW
+            )
+            assert result == [bar]
