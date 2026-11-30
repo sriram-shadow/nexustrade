@@ -33,10 +33,14 @@ def make_quote(symbol: str = "AAPL", source: str = "test") -> Quote:
 class MockProvider(DataProviderInterface):
     """Test provider that can be configured to succeed or fail."""
 
-    def __init__(self, name: str, healthy: bool = True, data: list | None = None):
+    def __init__(
+        self, name: str, healthy: bool = True, data: list | None = None,
+        quote_data: Quote | None = None,
+    ):
         self._name = name
         self._healthy = healthy
         self._data = data
+        self._quote_data = quote_data
 
     @property
     def name(self) -> str:
@@ -52,6 +56,8 @@ class MockProvider(DataProviderInterface):
         return [make_ohlcv(symbol, self._name, timeframe)]
 
     async def get_quote(self, symbol) -> Quote:
+        if self._quote_data is not None:
+            return self._quote_data
         return make_quote(symbol, self._name)
 
     async def health_check(self) -> bool:
@@ -265,3 +271,66 @@ class TestOHLCVValidation:
                 symbol, "1d", UTC_NOW - timedelta(days=1), UTC_NOW
             )
             assert result == [bar]
+
+
+class TestQuoteValidation:
+    async def _router_with_quotes(self, primary_quote, fallback_quote=None, market="us_equity"):
+        router = DataRouter()
+        router.register_provider(MockProvider("primary", quote_data=primary_quote))
+        names = ["primary"]
+        if fallback_quote is not None:
+            router.register_provider(MockProvider("fallback", quote_data=fallback_quote))
+            names.append("fallback")
+        router.configure_routing({market: names})
+        return router
+
+    @pytest.mark.parametrize("symbol,market", [
+        ("AAPL", "us_equity"),
+        ("RELIANCE", "india_equity"),
+        ("EUR/USD", "forex"),
+    ])
+    async def test_accepts_valid_quotes_across_markets(self, symbol, market):
+        quote = make_quote(symbol=symbol)
+        router = await self._router_with_quotes(quote, market=market)
+        result = await router.get_quote(symbol)
+        assert result == quote
+
+    @pytest.mark.parametrize("field,value", [
+        ("bid", 0.0), ("ask", -1.0), ("last", float("nan")),
+        ("volume", float("inf")), ("volume", -1.0),
+    ])
+    async def test_rejects_invalid_quote_values(self, field, value):
+        quote = make_quote()
+        setattr(quote, field, value)
+        router = await self._router_with_quotes(quote)
+        with pytest.raises(DataProviderError, match="valid quote"):
+            await router.get_quote("AAPL")
+
+    async def test_rejects_crossed_market(self):
+        quote = make_quote()
+        quote.bid = quote.ask + 0.01
+        router = await self._router_with_quotes(quote)
+        with pytest.raises(DataProviderError, match="bid must not exceed ask"):
+            await router.get_quote("AAPL")
+
+    async def test_rejects_wrong_symbol_and_falls_back(self):
+        bad = make_quote(symbol="MSFT")
+        good = make_quote(source="fallback")
+        router = await self._router_with_quotes(bad, good)
+        result = await router.get_quote("AAPL")
+        assert result.source == "fallback"
+
+    async def test_rejects_invalid_quote_and_falls_back(self):
+        bad = make_quote()
+        bad.last = float("nan")
+        good = make_quote(source="fallback")
+        router = await self._router_with_quotes(bad, good)
+        result = await router.get_quote("AAPL")
+        assert result.source == "fallback"
+
+    async def test_all_invalid_quotes_raise_provider_error(self):
+        bad = make_quote()
+        bad.bid = bad.ask + 1
+        router = await self._router_with_quotes(bad)
+        with pytest.raises(DataProviderError, match="valid quote"):
+            await router.get_quote("AAPL")
