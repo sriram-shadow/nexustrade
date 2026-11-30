@@ -36,6 +36,7 @@ from nexustrade.core.models import (
     Position,
     SignalDirection,
 )
+from nexustrade.data.router import DataRouter
 from nexustrade.execution.backends.paper import PaperBackend
 from nexustrade.execution.engine import ExecutionEngine
 from nexustrade.llm.router import LLMRouter
@@ -127,16 +128,22 @@ class PaperTradingLoop:
         return list(self.config.markets.keys()) or ["us_equity"]
 
     def _build_data_provider(self) -> DataProviderInterface:
-        """Pick the first configured provider; fall back to Yahoo."""
+        """Build the configured provider router with health-aware failover."""
+        router = DataRouter.from_config(self.config.data)
         for entry in self.config.data.providers:
             if not entry.enabled:
                 continue
             try:
-                return _instantiate_data_provider(entry.name, entry.config)
+                router.register_provider(
+                    _instantiate_data_provider(entry.name, entry.config)
+                )
             except Exception:
                 logger.exception("Failed to build data provider %r", entry.name)
-        from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
-        return YahooFinanceAdapter({})
+
+        if not router.providers:
+            from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
+            router.register_provider(YahooFinanceAdapter({}))
+        return router
 
     def _build_broker(self) -> BrokerBackendInterface:
         """Default to PaperBackend; honor first enabled paper broker if specified."""
