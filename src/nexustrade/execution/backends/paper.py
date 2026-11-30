@@ -152,7 +152,17 @@ class PaperBackend(BrokerBackendInterface):
             self._cash += notional - commission
 
         realized_gross = self._update_position(order, fill_price)
-        # Fees are real paper-account costs even when the fill opens a position.\n        realized_net = realized_gross - commission
+        # Daily P&L includes all fees; loss streaks count only realized trade exits.
+        realized_net = realized_gross - commission
+        closing_qty = min(abs(old_qty), quantity) if (
+            old_qty != 0
+            and ((old_qty > 0 and order.side == OrderSide.SELL)
+                 or (old_qty < 0 and order.side == OrderSide.BUY))
+        ) else 0.0
+        realized_trade_pnl = (
+            realized_gross - commission * (closing_qty / quantity)
+            if closing_qty > 0 else 0.0
+        )
         self._roll_daily_pnl_date()
         self._daily_pnl += realized_net
 
