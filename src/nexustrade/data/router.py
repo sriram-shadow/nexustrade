@@ -14,6 +14,7 @@ from typing import Any
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote, TechnicalIndicators
+from nexustrade.data.provider_health import ProviderHealthTracker
 from nexustrade.data.validation import validate_ohlcv_bars, validate_quote
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,13 @@ class DataRouter:
     automatically falls back to the next provider in the list.
     """
 
-    def __init__(self, *, quote_max_age_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        quote_max_age_seconds: float = 60.0,
+        provider_failure_threshold: int = 2,
+        provider_cooldown_seconds: float = 30.0,
+    ) -> None:
         if (
             not isinstance(quote_max_age_seconds, (int, float))
             or isinstance(quote_max_age_seconds, bool)
@@ -35,9 +42,37 @@ class DataRouter:
         ):
             raise ValueError("quote_max_age_seconds must be positive")
         self._quote_max_age_seconds = float(quote_max_age_seconds)
+        self._provider_health = ProviderHealthTracker(
+            failure_threshold=provider_failure_threshold,
+            cooldown_seconds=provider_cooldown_seconds,
+        )
         self._providers: dict[str, DataProviderInterface] = {}
         self._routing: dict[str, list[str]] = {}
         self._symbol_market: dict[str, str] = {}
+
+    @property
+    def provider_health(self) -> dict:
+        """Return current provider health and cooldown state."""
+        return self._provider_health.snapshot()
+
+    async def _provider_is_healthy(self, provider: DataProviderInterface) -> bool:
+        """Skip cooling providers and record failed health probes."""
+        if self._provider_health.is_in_cooldown(provider.name):
+            logger.warning("Provider %s is cooling down, skipping", provider.name)
+            return False
+        try:
+            healthy = await provider.health_check()
+        except Exception as exc:
+            self._provider_health.record_failure(provider.name, str(exc))
+            logger.warning("Provider %s health check failed: %s", provider.name, exc)
+            return False
+        if not healthy:
+            self._provider_health.record_failure(
+                provider.name, "health_check returned false"
+            )
+            logger.warning("Provider %s unhealthy, skipping", provider.name)
+            return False
+        return True
 
     def register_provider(self, provider: DataProviderInterface) -> None:
         """Register a data provider instance."""
@@ -93,20 +128,21 @@ class DataRouter:
         failures: list[str] = []
         for provider in self._get_providers_for_symbol(symbol):
             try:
-                if not await provider.health_check():
-                    logger.warning("Provider %s unhealthy, skipping", provider.name)
-                    failures.append(f"{provider.name}: unhealthy")
+                if not await self._provider_is_healthy(provider):
+                    failures.append(f"{provider.name}: unhealthy or cooling down")
                     continue
                 result = await provider.get_ohlcv(symbol, timeframe, start, end)
                 validate_ohlcv_bars(
                     result, symbol=symbol, timeframe=timeframe, start=start, end=end
                 )
+                self._provider_health.record_success(provider.name)
                 logger.debug(
                     "Got %d validated bars for %s from %s",
                     len(result), symbol, provider.name,
                 )
                 return result
             except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
                 logger.warning(
                     "Provider %s returned unusable OHLCV for %s: %s",
                     provider.name, symbol, exc,
@@ -124,16 +160,18 @@ class DataRouter:
         failures: list[str] = []
         for provider in self._get_providers_for_symbol(symbol):
             try:
-                if not await provider.health_check():
-                    failures.append(f"{provider.name}: unhealthy")
+                if not await self._provider_is_healthy(provider):
+                    failures.append(f"{provider.name}: unhealthy or cooling down")
                     continue
                 quote = await provider.get_quote(symbol)
                 validate_quote(
                     quote, symbol=symbol,
                     max_age_seconds=self._quote_max_age_seconds,
                 )
+                self._provider_health.record_success(provider.name)
                 return quote
             except Exception as exc:
+                self._provider_health.record_failure(provider.name, str(exc))
                 logger.warning(
                     "Provider %s returned unusable quote for %s: %s",
                     provider.name, symbol, exc,
