@@ -23,10 +23,15 @@ def make_ohlcv(
     )
 
 
-def make_quote(symbol: str = "AAPL", source: str = "test") -> Quote:
+def make_quote(
+    symbol: str = "AAPL",
+    source: str = "test",
+    timestamp: datetime | None = None,
+) -> Quote:
     return Quote(
         symbol=symbol, bid=185.0, ask=185.10, last=185.05,
-        volume=1_000_000, timestamp=UTC_NOW, source=source,
+        volume=1_000_000, timestamp=timestamp or datetime.now(timezone.utc),
+        source=source,
     )
 
 
@@ -334,3 +339,46 @@ class TestQuoteValidation:
         router = await self._router_with_quotes(bad)
         with pytest.raises(DataProviderError, match="valid quote"):
             await router.get_quote("AAPL")
+
+
+    async def test_stale_quote_is_rejected_and_falls_back(self):
+        stale = make_quote(timestamp=datetime.now(timezone.utc) - timedelta(minutes=2))
+        fresh = make_quote(source="fallback")
+        router = await self._router_with_quotes(stale, fresh)
+
+        result = await router.get_quote("AAPL")
+
+        assert result.source == "fallback"
+
+    async def test_future_dated_quote_is_rejected_and_falls_back(self):
+        future = make_quote(timestamp=datetime.now(timezone.utc) + timedelta(seconds=5))
+        fresh = make_quote(source="fallback")
+        router = await self._router_with_quotes(future, fresh)
+
+        result = await router.get_quote("AAPL")
+
+        assert result.source == "fallback"
+
+    async def test_all_stale_quotes_raise_provider_error(self):
+        stale = make_quote(timestamp=datetime.now(timezone.utc) - timedelta(minutes=2))
+        router = await self._router_with_quotes(stale)
+
+        with pytest.raises(DataProviderError, match="Quote is stale"):
+            await router.get_quote("AAPL")
+
+    async def test_router_accepts_quote_within_configured_maximum_age(self):
+        older_but_allowed = make_quote(
+            timestamp=datetime.now(timezone.utc) - timedelta(seconds=90)
+        )
+        router = DataRouter(quote_max_age_seconds=120)
+        router.register_provider(MockProvider("primary", quote_data=older_but_allowed))
+        router.configure_routing({"us_equity": ["primary"]})
+
+        result = await router.get_quote("AAPL")
+
+        assert result == older_but_allowed
+
+    @pytest.mark.parametrize("max_age", [0, -1, float("nan"), float("inf")])
+    async def test_router_rejects_invalid_quote_age_configuration(self, max_age):
+        with pytest.raises(ValueError, match="quote_max_age_seconds"):
+            DataRouter(quote_max_age_seconds=max_age)
