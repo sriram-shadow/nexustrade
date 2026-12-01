@@ -322,6 +322,7 @@ async def test_manual_order_pre_trade_exception_fails_closed(monkeypatch):
 @pytest.mark.asyncio
 async def test_automatic_strategy_order_is_queued_not_executed():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
     loop.state.update_quote("AAPL", {"last": 100.0})
     portfolio = SimpleNamespace(total_value=100_000.0)
     loop._portfolio_snapshot = AsyncMock(return_value=portfolio)
@@ -352,6 +353,7 @@ async def test_automatic_strategy_order_is_queued_not_executed():
 @pytest.mark.asyncio
 async def test_pending_approval_is_blocked_by_kill_switch():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
     loop._pending_approvals["approval-1"] = {
         "order": SimpleNamespace(symbol="AAPL"),
         "composite": None, "market": "us_equity",
@@ -371,6 +373,7 @@ async def test_pending_approval_is_blocked_by_kill_switch():
 @pytest.mark.asyncio
 async def test_reject_pending_approval_removes_order_without_execution():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
     loop.alerts.dispatch = AsyncMock()
     order = SimpleNamespace(symbol="AAPL", side=SimpleNamespace(value="buy"), quantity=2)
     loop._pending_approvals["approval-1"] = {
@@ -401,6 +404,7 @@ def test_runtime_forces_python_paper_execution_even_if_config_requests_other_mod
 @pytest.mark.asyncio
 async def test_approval_requires_second_confirmation_after_quote_changes():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
     loop.data_provider = _StubDataProvider()
     loop.state.update_quote("AAPL", {"last": 100.0})
     loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
