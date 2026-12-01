@@ -218,3 +218,47 @@ def test_provider_health_endpoint_reports_not_started(client, monkeypatch):
         "provider_count": 0,
         "providers": {},
     }
+
+
+
+def test_provider_health_events_endpoint_reports_not_started(client, monkeypatch):
+    from nexustrade.runtime import paper_loop
+
+    monkeypatch.setattr(paper_loop, "get_running_loop", lambda: None)
+    response = client.get("/health/providers/events")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_started",
+        "event_count": 0,
+        "events": [],
+    }
+
+
+def test_provider_health_events_endpoint_returns_recent_events(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from nexustrade.data.router import DataRouter
+    from nexustrade.runtime import paper_loop
+
+    router = DataRouter(provider_failure_threshold=2)
+    router._provider_health.record_failure("primary", "network timeout")
+    monkeypatch.setattr(
+        paper_loop, "get_running_loop",
+        lambda: SimpleNamespace(data_provider=router),
+    )
+
+    response = client.get("/health/providers/events?limit=1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["event_count"] == 1
+    assert payload["events"][0]["provider"] == "primary"
+    assert payload["events"][0]["event"] == "failure"
+
+
+@pytest.mark.parametrize("limit", [0, 201])
+def test_provider_health_events_endpoint_rejects_invalid_limit(client, limit):
+    response = client.get("/health/providers/events", params={"limit": limit})
+    assert response.status_code == 400
