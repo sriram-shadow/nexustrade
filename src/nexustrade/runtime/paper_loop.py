@@ -211,6 +211,8 @@ class PaperTradingLoop:
                 "side": item["order"].side.value,
                 "quantity": item["order"].quantity,
                 "price": item["order"].price,
+                "stop_loss": item["order"].stop_loss,
+                "take_profit": item["order"].take_profit,
                 "market": item["market"],
                 "strategy_name": item["order"].strategy_name,
                 "confidence": item["composite"].confidence,
