@@ -279,15 +279,20 @@ class PaperTradingLoop:
                     "Approval blocked by pre-trade validation: " + "; ".join(warnings)
                 )
 
-            # Remove while holding the lock so concurrent approvals cannot double-fill.
+            # Consume before calling the broker. If a backend fails after a
+            # partial side effect, retrying could duplicate a paper fill.
             self._pending_approvals.pop(approval_id, None)
             try:
                 fill = await self.execution_engine.execute(order, market=market)
-            except Exception:
-                # Restore the approval for inspection/retry only when execution failed
-                # before a fill was returned; never silently mark it as filled.
-                self._pending_approvals[approval_id] = item
-                raise
+            except Exception as exc:
+                self.state.record_audit(
+                    "error", "error",
+                    f"Approval {approval_id} consumed; execution outcome requires inspection: {exc}",
+                    metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+                )
+                raise RuntimeError(
+                    "Approval consumed because execution outcome may be uncertain; inspect paper account before retrying"
+                ) from exc
 
             self.state.record_order(
                 order, order_id=fill.order_id, broker=fill.broker,
@@ -619,6 +624,13 @@ class PaperTradingLoop:
 
         approval_id = uuid.uuid4().hex
         async with self._approval_lock:
+            if len(self._pending_approvals) >= 200:
+                self.state.record_audit(
+                    "order", "warn",
+                    "Pending approval queue is full; new strategy order was not queued",
+                    metadata={"correlation_id": correlation_id},
+                )
+                return False
             self._pending_approvals[approval_id] = {
                 "order": order,
                 "composite": composite,
@@ -759,7 +771,7 @@ async def submit_manual_order(
         raise ValueError("Order quantity must be finite and positive.")
 
     quote_dict = loop.state.latest_quote.get(symbol)
-    if price is None and not quote_dict:
+    if price is None:
         quote = await loop.data_provider.get_quote(symbol)
         quote_dict = quote.to_dict() if quote else {}
         if quote_dict:
