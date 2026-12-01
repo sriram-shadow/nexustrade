@@ -219,7 +219,7 @@ def _manual_order_test_loop(monkeypatch) -> PaperTradingLoop:
 
     loop._portfolio_snapshot = AsyncMock(return_value=object())
     loop.risk_engine.assess = AsyncMock(
-        return_value=SimpleNamespace(approved=True, warnings=[])
+        return_value=SimpleNamespace(approved=True, position_size=5.0, warnings=[])
     )
     loop.alerts.dispatch = AsyncMock()
     loop.execution_engine.execute = AsyncMock()
@@ -299,6 +299,41 @@ async def test_manual_order_pre_trade_rejection_never_executes(monkeypatch):
     loop.pre_trade_validator.validate.assert_called_once()
     loop.execution_engine.execute.assert_not_awaited()
     loop.alerts.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_order_is_queued_and_never_filled_before_approval(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+
+    result = await paper_loop_module.submit_manual_order(
+        "AAPL", "buy", 1, price=100.0
+    )
+
+    assert result["status"] == "pending"
+    assert result["symbol"] == "AAPL"
+    assert result["side"] == "buy"
+    assert result["quantity"] == 1.0
+    assert result["approval_id"]
+    assert len(loop.list_pending_approvals()) == 1
+    assert loop.list_pending_approvals()[0]["strategy_name"] == "manual"
+    loop.execution_engine.execute.assert_not_awaited()
+    loop.alerts.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_order_quantity_above_risk_size_is_rejected(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop.risk_engine.assess.return_value = SimpleNamespace(
+        approved=True, position_size=0.5, warnings=[]
+    )
+
+    with pytest.raises(ValueError, match="risk-approved position size"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "buy", 1, price=100.0
+        )
+
+    assert loop.list_pending_approvals() == []
+    loop.execution_engine.execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
