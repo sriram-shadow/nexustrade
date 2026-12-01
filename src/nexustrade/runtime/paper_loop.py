@@ -109,6 +109,10 @@ class PaperTradingLoop:
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self.tick_seconds = _interval_to_seconds(config.scheduler.analysis_interval)
+        # Automatic strategy signals are queued for explicit human approval.
+        # Keep executable Order/CompositeSignal objects server-side only.
+        self._pending_approvals: dict[str, dict[str, Any]] = {}
+        self._approval_lock = asyncio.Lock()
 
         snapshot = config.model_dump(mode="json")
         self.state.start(config_path, snapshot)
@@ -194,6 +198,118 @@ class PaperTradingLoop:
     @property
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def list_pending_approvals(self) -> list[dict[str, Any]]:
+        """Return safe, JSON-ready summaries; executable objects stay private."""
+        return [
+            {
+                "approval_id": approval_id,
+                "created_at": item["created_at"],
+                "symbol": item["order"].symbol,
+                "side": item["order"].side.value,
+                "quantity": item["order"].quantity,
+                "price": item["order"].price,
+                "market": item["market"],
+                "strategy_name": item["order"].strategy_name,
+                "confidence": item["composite"].confidence,
+                "reasoning": item["composite"].reasoning,
+                "correlation_id": item["correlation_id"],
+            }
+            for approval_id, item in self._pending_approvals.items()
+        ]
+
+    async def reject_pending_approval(self, approval_id: str) -> dict[str, Any]:
+        async with self._approval_lock:
+            item = self._pending_approvals.pop(approval_id, None)
+        if item is None:
+            raise KeyError("Pending approval not found or already processed")
+        order = item["order"]
+        self.state.record_audit(
+            "order", "warn", f"Paper order rejected by user: {order.side.value} "
+            f"{order.quantity} {order.symbol}",
+            metadata={"approval_id": approval_id, "correlation_id": item["correlation_id"]},
+        )
+        return {"approval_id": approval_id, "status": "rejected"}
+
+    async def approve_pending_approval(self, approval_id: str) -> dict[str, Any]:
+        """Revalidate a queued strategy order, then simulate its fill once."""
+        async with self._approval_lock:
+            item = self._pending_approvals.get(approval_id)
+            if item is None:
+                raise KeyError("Pending approval not found or already processed")
+            if self.state.kill_switch_engaged or self.state.is_paused:
+                raise RuntimeError("Approval blocked: trading is paused or kill switch is engaged")
+
+            order: Order = item["order"]
+            composite: CompositeSignal = item["composite"]
+            market = item["market"]
+            correlation_id = item["correlation_id"]
+
+            # A market order must be explicitly re-approved if its quote moved.
+            quote = await self.data_provider.get_quote(order.symbol)
+            if quote is None or not math.isfinite(float(quote.last)) or quote.last <= 0:
+                raise RuntimeError("Approval blocked: no valid fresh quote")
+            latest_price = float(quote.last)
+            if latest_price != float(order.price):
+                order.price = latest_price
+                self.state.update_quote(order.symbol, quote.to_dict())
+                raise RuntimeError(
+                    f"Quote changed to {latest_price:.8g}; review the updated order and approve again"
+                )
+            self.state.update_quote(order.symbol, quote.to_dict())
+            market_data = {"current_price": latest_price, "atr": latest_price * 0.02}
+
+            try:
+                portfolio = await self._portfolio_snapshot()
+                assessment = await self.risk_engine.assess(composite, portfolio, market_data)
+            except Exception as exc:
+                logger.exception("Approval risk recheck failed for %s", order.symbol)
+                raise RuntimeError("Approval blocked: risk recheck failed") from exc
+            if not assessment.approved or assessment.position_size + 1e-9 < order.quantity:
+                raise RuntimeError(
+                    "Approval blocked: current risk limits no longer support this quantity"
+                )
+            approved, warnings = await self._validate_order_before_execution(
+                order, market_data, correlation_id
+            )
+            if not approved:
+                raise RuntimeError(
+                    "Approval blocked by pre-trade validation: " + "; ".join(warnings)
+                )
+
+            # Remove while holding the lock so concurrent approvals cannot double-fill.
+            self._pending_approvals.pop(approval_id, None)
+            try:
+                fill = await self.execution_engine.execute(order, market=market)
+            except Exception:
+                # Restore the approval for inspection/retry only when execution failed
+                # before a fill was returned; never silently mark it as filled.
+                self._pending_approvals[approval_id] = item
+                raise
+
+            self.state.record_order(
+                order, order_id=fill.order_id, broker=fill.broker,
+                correlation_id=correlation_id,
+            )
+            self.state.record_fill(fill, correlation_id=correlation_id)
+            await self._refresh_portfolio_snapshot()
+            self.state.record_audit(
+                "order", "info", f"Paper order approved and filled: {fill.side.value} "
+                f"{fill.filled_qty} {fill.symbol}",
+                metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+            )
+            return {
+                "approval_id": approval_id,
+                "status": "filled",
+                "order_id": fill.order_id,
+                "symbol": fill.symbol,
+                "side": fill.side.value,
+                "filled_qty": fill.filled_qty,
+                "avg_price": fill.avg_price,
+                "fees": fill.fees,
+                "slippage": fill.slippage,
+                "correlation_id": correlation_id,
+            }
 
     async def start(self) -> None:
         """Spin up the periodic background tick loop."""
@@ -489,40 +605,33 @@ class PaperTradingLoop:
             },
         )
 
-        approved, _warnings = await self._validate_order_before_execution(
+        approved, warnings = await self._validate_order_before_execution(
             order, market_data, correlation_id
         )
         if not approved:
             return False
 
-        try:
-            fill = await self.execution_engine.execute(order, market=market)
-        except Exception as exc:
-            self.state.record_audit(
-                "error", "error", f"Execution failed for {order.symbol}: {exc}",
-                metadata={"correlation_id": correlation_id},
-            )
-            await self.alerts.dispatch(
-                "error", f"Execution failed: {order.symbol}", str(exc), level="error"
-            )
-            return False
-
-        self.state.record_order(
-            order, order_id=fill.order_id, broker=fill.broker,
-            correlation_id=correlation_id,
+        approval_id = uuid.uuid4().hex
+        async with self._approval_lock:
+            self._pending_approvals[approval_id] = {
+                "order": order,
+                "composite": composite,
+                "market": market,
+                "correlation_id": correlation_id,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        self.state.record_audit(
+            "order", "info", f"Paper order awaiting manual approval: "
+            f"{side.value} {order.quantity} {order.symbol}",
+            metadata={"approval_id": approval_id, "correlation_id": correlation_id},
         )
-        self.state.record_fill(fill, correlation_id=correlation_id)
         await self.alerts.dispatch(
-            "fill", f"{fill.side.value.upper()} {fill.symbol}",
-            f"{fill.filled_qty} @ {fill.avg_price:.4f} "
-            f"(fees {fill.fees:.4f}, slip {fill.slippage:.4f})",
-            level="info",
+            "approval_required", f"Approval required: {order.symbol}",
+            f"{side.value.upper()} {order.quantity} @ {current_price:.4f}. "
+            f"No simulated order will be filled until you approve it.",
+            level="warning",
         )
-        try:
-            self.risk_engine.circuit_breaker.update(fill)
-        except Exception:
-            logger.exception("Circuit-breaker fill update failed")
-        return True
+        return False
 
 
 def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderInterface:
