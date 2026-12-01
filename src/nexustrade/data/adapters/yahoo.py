@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -71,6 +72,8 @@ class YahooFinanceAdapter(DataProviderInterface):
             return []
 
         interval = _TIMEFRAME_MAP.get(timeframe, "1d")
+        start_utc = start.astimezone(UTC)
+        end_utc = end.astimezone(UTC)
 
         def _download() -> list[OHLCV]:
             try:
@@ -104,6 +107,16 @@ class YahooFinanceAdapter(DataProviderInterface):
                         bar_ts = bar_ts.replace(tzinfo=UTC)
                     else:
                         bar_ts = bar_ts.astimezone(UTC)
+
+                    # Yahoo can occasionally return candles outside the exact
+                    # requested window. Filter them before canonical validation.
+                    if bar_ts < start_utc or bar_ts > end_utc:
+                        logger.debug(
+                            "Skipping out-of-range Yahoo bar for %s at %s",
+                            symbol,
+                            bar_ts,
+                        )
+                        continue
 
                     bars.append(
                         OHLCV(
@@ -149,6 +162,27 @@ class YahooFinanceAdapter(DataProviderInterface):
                     or info.get("volume")
                     or 0.0
                 )
+
+                # Never repair a crossed or incomplete market by swapping prices
+                # or inventing a spread. Return an invalid sentinel quote so the
+                # DataRouter rejects/quarantines this provider and can fail over.
+                if (
+                    not all(math.isfinite(value) for value in (bid, ask, last, volume))
+                    or bid <= 0
+                    or ask <= 0
+                    or last <= 0
+                    or volume < 0
+                    or bid > ask
+                ):
+                    logger.warning(
+                        "Yahoo returned an invalid quote for %s "
+                        "(bid=%s, ask=%s, last=%s); requesting provider failover",
+                        symbol,
+                        bid,
+                        ask,
+                        last,
+                    )
+                    return self._empty_quote(symbol)
 
                 return Quote(
                     symbol=symbol,
