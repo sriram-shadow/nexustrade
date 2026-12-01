@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from unittest.mock import AsyncMock
 
 from nexustrade.runtime.state import (
     AlertRecord,
@@ -262,3 +263,52 @@ def test_provider_health_events_endpoint_returns_recent_events(client, monkeypat
 def test_provider_health_events_endpoint_rejects_invalid_limit(client, limit):
     response = client.get("/health/providers/events", params={"limit": limit})
     assert response.status_code == 400
+
+
+def test_pending_approval_list_endpoint(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    pending = [{"approval_id": "approval-1", "symbol": "AAPL", "side": "buy"}]
+    monkeypatch.setattr(
+        orders_api, "get_running_loop",
+        lambda: SimpleNamespace(list_pending_approvals=lambda: pending),
+    )
+
+    response = client.get("/orders/pending")
+
+    assert response.status_code == 200
+    assert response.json() == pending
+
+
+def test_pending_approval_endpoint_calls_runtime_gate(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    runtime = SimpleNamespace(
+        approve_pending_approval=AsyncMock(return_value={
+            "approval_id": "approval-1", "status": "filled",
+        })
+    )
+    monkeypatch.setattr(orders_api, "get_running_loop", lambda: runtime)
+
+    response = client.post("/orders/pending/approval-1/approve")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "filled"
+    runtime.approve_pending_approval.assert_awaited_once_with("approval-1")
+
+
+def test_pending_approval_reject_endpoint_calls_runtime_gate(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    runtime = SimpleNamespace(
+        reject_pending_approval=AsyncMock(return_value={
+            "approval_id": "approval-1", "status": "rejected",
+        })
+    )
+    monkeypatch.setattr(orders_api, "get_running_loop", lambda: runtime)
+
+    response = client.post("/orders/pending/approval-1/reject")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "rejected"
+    runtime.reject_pending_approval.assert_awaited_once_with("approval-1")
