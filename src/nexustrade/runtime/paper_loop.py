@@ -201,8 +201,24 @@ class PaperTradingLoop:
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    def _expire_pending_approvals(self) -> None:
+        """Discard unapproved strategy orders after 30 minutes."""
+        now = datetime.now(UTC)
+        expired = [
+            approval_id
+            for approval_id, item in self._pending_approvals.items()
+            if now - datetime.fromisoformat(item["created_at"]) > timedelta(minutes=30)
+        ]
+        for approval_id in expired:
+            item = self._pending_approvals.pop(approval_id)
+            self.state.record_audit(
+                "order", "warn", f"Pending paper approval expired for {item['order'].symbol}",
+                metadata={"approval_id": approval_id, "correlation_id": item["correlation_id"]},
+            )
+
     def list_pending_approvals(self) -> list[dict[str, Any]]:
         """Return safe, JSON-ready summaries; executable objects stay private."""
+        self._expire_pending_approvals()
         return [
             {
                 "approval_id": approval_id,
@@ -238,9 +254,10 @@ class PaperTradingLoop:
     async def approve_pending_approval(self, approval_id: str) -> dict[str, Any]:
         """Revalidate a queued strategy order, then simulate its fill once."""
         async with self._approval_lock:
+            self._expire_pending_approvals()
             item = self._pending_approvals.get(approval_id)
             if item is None:
-                raise KeyError("Pending approval not found or already processed")
+                raise KeyError("Pending approval not found, expired, or already processed")
             if self.state.kill_switch_engaged or self.state.is_paused:
                 raise RuntimeError("Approval blocked: trading is paused or kill switch is engaged")
 
