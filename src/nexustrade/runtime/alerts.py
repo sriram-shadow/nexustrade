@@ -137,8 +137,12 @@ class AlertDispatcher:
             adapter = _build_channel(spec if isinstance(spec, dict) else dict(spec))
             if adapter is not None:
                 channels.append(adapter)
-        routes = dict(getattr(notifications_cfg, "events", {}) or {})
-        return cls(state, channels, routes or None)
+        # Preserve built-in routes while allowing configuration to override
+        # or extend them; a non-empty config must not hide new event types.
+        routes = {**cls.DEFAULT_ROUTES, **dict(
+            getattr(notifications_cfg, "events", {}) or {}
+        )}
+        return cls(state, channels, routes)
 
     @property
     def configured_channels(self) -> list[str]:
