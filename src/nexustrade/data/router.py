@@ -90,6 +90,11 @@ class DataRouter(DataProviderInterface):
             })
         return snapshot
 
+    @property
+    def provider_events(self) -> list[dict[str, Any]]:
+        """Return recent provider health transitions, oldest first."""
+        return self._provider_health.events()
+
     async def _provider_is_healthy(self, provider: DataProviderInterface) -> bool:
         """Skip cooling providers and record failed health probes."""
         if self._provider_health.is_in_cooldown(provider.name):
