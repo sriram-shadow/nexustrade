@@ -864,10 +864,38 @@ def page_health() -> None:
     else:
         _show_error(provider_health)
 
+    st.subheader("Recent provider events")
+    provider_events = _api_get("/health/providers/events", limit=50)
+    if isinstance(provider_events, dict) and "_error" not in provider_events:
+        events = provider_events.get("events", [])
+        if events:
+            event_rows = [
+                {
+                    "Time (UTC)": event.get("timestamp", ""),
+                    "Provider": event.get("provider", ""),
+                    "Event": event.get("event", ""),
+                    "Status": event.get("status", ""),
+                    "Failures": event.get("consecutive_failures", 0),
+                    "Details": event.get("message", ""),
+                }
+                for event in events
+            ]
+            st.dataframe(
+                pd.DataFrame(event_rows),
+                use_container_width=True,
+                hide_index=True,
+            )
+        elif provider_events.get("status") == "not_started":
+            st.info("Provider event history will appear after the paper loop starts.")
+        else:
+            st.info("No provider health events recorded.")
+    else:
+        _show_error(provider_events)
+
     st.divider()
     st.subheader("Service detail")
     st.json({"overall": overall, "redis": redis, "llm": llm,
-             "providers": provider_health})
+             "providers": provider_health, "provider_events": provider_events})
 
 
 # ---------------------------------------------------------------------------
