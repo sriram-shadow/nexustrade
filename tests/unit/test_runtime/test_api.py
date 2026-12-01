@@ -137,6 +137,30 @@ def test_orders_endpoints(client):
     assert r.json()[0]["order_id"] == "o1"
 
 
+def test_manual_order_endpoint_returns_pending_not_filled(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    monkeypatch.setattr(
+        orders_api, "submit_manual_order",
+        AsyncMock(return_value={
+            "approval_id": "approval-manual-1",
+            "status": "pending",
+            "symbol": "AAPL",
+            "side": "buy",
+            "quantity": 1.0,
+            "price": 100.0,
+        }),
+    )
+
+    response = client.post("/orders/manual", json={
+        "symbol": "AAPL", "side": "buy", "quantity": 1,
+    })
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["approval_id"] == "approval-manual-1"
+
+
 def test_manual_order_rejected_without_running_loop(client):
     r = client.post("/orders/manual", json={
         "symbol": "AAPL", "side": "buy", "quantity": 1,
