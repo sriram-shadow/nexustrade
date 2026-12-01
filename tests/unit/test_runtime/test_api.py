@@ -204,3 +204,17 @@ def test_backtest_list_empty(client):
     r = client.get("/backtest")
     assert r.status_code == 200
     assert r.json() == {}
+
+
+def test_provider_health_endpoint_reports_not_started(client, monkeypatch):
+    from nexustrade.runtime import paper_loop
+
+    monkeypatch.setattr(paper_loop, "get_running_loop", lambda: None)
+    response = client.get("/health/providers")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_started",
+        "provider_count": 0,
+        "providers": {},
+    }
