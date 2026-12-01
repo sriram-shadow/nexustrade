@@ -514,6 +514,11 @@ def page_orders() -> None:
                     cols[2].markdown(f"Price: {item.get('price', '—')}")
                     cols[3].markdown(f"Confidence: {item.get('confidence', 0):.2f}")
                     cols[4].caption(f"Market: {item.get('market', '—')}")
+                    st.caption(
+                        f"Stop loss: {item.get('stop_loss') or '—'} · "
+                        f"Take profit: {item.get('take_profit') or '—'} · "
+                        f"Created: {_ts_short(item.get('created_at'))}"
+                    )
                     st.caption(item.get("reasoning", ""))
                     actions = st.columns(2)
                     if actions[0].button("Approve & paper fill", key=f"approve_{approval_id}", type="primary"):
