@@ -165,6 +165,7 @@ class TickSummary:
     orders_placed: int
     orders_blocked: int
     duration_ms: float
+    orders_pending: int = 0
     error: str | None = None
 
 
