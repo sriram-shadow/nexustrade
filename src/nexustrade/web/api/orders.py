@@ -1,4 +1,4 @@
-"""Order endpoints — list and submit manual orders.
+"""Order endpoints — list and queue manual orders for approval.
 
 Replaces the dashboard's old call to a non-existent ``/webhook/order``
 route. Manual orders go through the same risk-aware execution path as
@@ -45,7 +45,7 @@ async def list_fills(limit: int = 200) -> list[dict[str, Any]]:
 
 @router.post("/manual")
 async def submit_order(payload: ManualOrderPayload) -> dict[str, Any]:
-    """Submit a manual order via the running paper broker."""
+    """Queue a manual paper order; a separate approval is required to fill it."""
     try:
         result = await submit_manual_order(
             symbol=payload.symbol.upper(),
@@ -54,7 +54,7 @@ async def submit_order(payload: ManualOrderPayload) -> dict[str, Any]:
             price=payload.price,
             market=payload.market,
         )
-        return {"status": "filled", **result}
+        return result
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
