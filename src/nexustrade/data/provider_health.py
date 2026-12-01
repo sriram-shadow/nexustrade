@@ -99,9 +99,12 @@ class ProviderHealthTracker:
                 else 0.0
             )
             result[name] = {
+                "status": "cooldown" if cooling_down else (
+                    "degraded" if state.consecutive_failures else "healthy"
+                ),
                 "consecutive_failures": state.consecutive_failures,
                 "cooling_down": cooling_down,
-                "cooldown_remaining_seconds": remaining,
+                "cooldown_remaining_seconds": round(remaining, 3),
                 "last_error": state.last_error,
             }
         return result
