@@ -86,8 +86,10 @@ class PaperTradingLoop:
         # RiskEngine owns the configured PreTradeValidator. Both automatic
         # and manual orders must pass this same validator before execution.
         self.pre_trade_validator = self.risk_engine.pre_trade
+        # This project is intentionally paper-only. Never route through
+        # TradingView or any live execution mode from runtime configuration.
         self.execution_engine = ExecutionEngine(
-            mode=config.execution.mode,
+            mode="python",
             brokers={self.broker.name: self.broker},
             market_broker_map={m: self.broker.name for m in self._market_names()},
         )
@@ -363,6 +365,7 @@ class PaperTradingLoop:
         composite_count = 0
         orders_placed = 0
         orders_blocked = 0
+        orders_pending = 0
         error: str | None = None
 
         t0 = perf_counter()
@@ -379,7 +382,9 @@ class PaperTradingLoop:
                         placed = await self._maybe_execute(
                             composite, market, correlation_id
                         )
-                        if placed:
+                        if placed == "pending":
+                            orders_pending += 1
+                        elif placed:
                             orders_placed += 1
                         else:
                             orders_blocked += 1
@@ -403,6 +408,7 @@ class PaperTradingLoop:
                 orders_placed=orders_placed,
                 orders_blocked=orders_blocked,
                 duration_ms=(perf_counter() - t0) * 1000.0,
+                orders_pending=orders_pending,
                 error=error,
             )
             self.state.record_tick(summary)
@@ -534,8 +540,8 @@ class PaperTradingLoop:
         composite: CompositeSignal,
         market: str,
         correlation_id: str,
-    ) -> bool:
-        """Run risk assessment and mandatory pre-trade validation before execution."""
+    ) -> bool | str:
+        """Validate and queue a strategy order; never execute it automatically."""
         try:
             portfolio = await self._portfolio_snapshot()
         except Exception:
@@ -631,7 +637,7 @@ class PaperTradingLoop:
             f"No simulated order will be filled until you approve it.",
             level="warning",
         )
-        return False
+        return "pending"
 
 
 def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderInterface:
