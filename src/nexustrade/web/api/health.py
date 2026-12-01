@@ -68,3 +68,34 @@ async def health_llm() -> dict[str, str]:
             return {"llm": "error", "status_code": str(resp.status_code)}
     except Exception as exc:
         return {"llm": "unavailable", "error": str(exc)}
+
+
+@router.get("/health/providers")
+async def health_providers() -> dict[str, Any]:
+    """Return the registered market-data providers' runtime health state."""
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        return {
+            "status": "not_started",
+            "provider_count": 0,
+            "providers": {},
+        }
+
+    provider = loop.data_provider
+    snapshot = provider.provider_health if hasattr(provider, "provider_health") else {}
+    providers = {
+        name: {
+            **details,
+            "status": details.get("status", "healthy"),
+        }
+        for name, details in snapshot.items()
+    }
+    return {
+        "status": "ok" if all(
+            item["status"] == "healthy" for item in providers.values()
+        ) else "degraded",
+        "provider_count": len(providers),
+        "providers": providers,
+    }
