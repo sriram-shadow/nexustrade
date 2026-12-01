@@ -141,3 +141,31 @@ class TestRouterProviderFailover:
         state = router.provider_health["primary"]
         assert state["consecutive_failures"] == 0
         assert state["last_error"] is None
+
+
+class TestProviderHealthSnapshot:
+    def test_registered_provider_starts_healthy(self):
+        router = DataRouter()
+        provider = QuoteProvider("primary")
+        router.register_provider(provider)
+
+        assert router.provider_health["primary"] == {
+            "status": "healthy",
+            "consecutive_failures": 0,
+            "cooling_down": False,
+            "cooldown_remaining_seconds": 0.0,
+            "last_error": None,
+        }
+
+    def test_snapshot_reports_degraded_and_cooldown_status(self):
+        clock = FakeClock()
+        tracker = ProviderHealthTracker(
+            failure_threshold=2, cooldown_seconds=10, clock=clock
+        )
+        tracker.record_failure("primary", "timeout")
+        assert tracker.snapshot()["primary"]["status"] == "degraded"
+        tracker.record_failure("primary", "connection reset")
+        state = tracker.snapshot()["primary"]
+        assert state["status"] == "cooldown"
+        assert state["cooling_down"] is True
+        assert state["cooldown_remaining_seconds"] == 10.0
