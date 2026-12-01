@@ -99,3 +99,32 @@ async def health_providers() -> dict[str, Any]:
         "provider_count": len(providers),
         "providers": providers,
     }
+
+
+@router.get("/health/providers/events")
+async def health_provider_events(limit: int = 50) -> dict[str, Any]:
+    """Return recent provider failure, cooldown, and recovery events."""
+    if limit < 1 or limit > 200:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=400, detail="limit must be between 1 and 200"
+        )
+
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        return {"status": "not_started", "event_count": 0, "events": []}
+
+    provider = loop.data_provider
+    events = (
+        provider.provider_events[:]
+        if hasattr(provider, "provider_events")
+        else []
+    )
+    return {
+        "status": "ok",
+        "event_count": min(len(events), limit),
+        "events": events[-limit:],
+    }
