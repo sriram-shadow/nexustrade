@@ -498,11 +498,11 @@ def page_orders() -> None:
                         payload["price"] = float(price)
                     r = _api_post("/orders/manual", payload)
                     if not _show_error(r):
-                        st.success(f"Filled: {r}")
+                        st.success(f"Order submitted for approval: {r}")
 
     with tabs[1]:
-        st.subheader("Strategy orders awaiting your approval")
-        st.warning("These orders will not execute unless you approve them. Approval rechecks the quote, portfolio, and risk limits.")
+        st.subheader("Orders awaiting your approval")
+        st.warning("Manual and strategy orders will not execute unless you approve them. Approval rechecks the quote, portfolio, and risk limits.")
         pending = _api_get("/orders/pending")
         if isinstance(pending, list) and pending:
             for item in pending:
