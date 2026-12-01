@@ -772,7 +772,7 @@ async def submit_manual_order(
     price: float | None = None,
     market: str = "us_equity",
 ) -> dict[str, Any]:
-    """Submit a manual paper order only after risk and pre-trade validation."""
+    """Queue a user-submitted paper order for explicit approval; never fill here."""
     loop = get_running_loop()
     if loop is None:
         raise RuntimeError("Paper trading loop is not running. Start it first.")
@@ -810,14 +810,13 @@ async def submit_manual_order(
         confidence=0.99,
         contributing_signals=[],
         aggregation_mode="manual",
-        reasoning="User-submitted manual order",
+        reasoning="User-submitted manual order; awaiting explicit approval",
         timestamp=datetime.now(UTC),
     )
     correlation_id = uuid.uuid4().hex[:8]
     market_data: dict[str, Any] = {"current_price": px, "atr": px * 0.02}
 
-    # Run the risk engine for the manual intent, then validate the exact
-    # user-requested order quantity independently (never silently resize it).
+    # Validate the exact requested quantity; never silently resize a manual ticket.
     portfolio = await loop._portfolio_snapshot()
     assessment = await loop.risk_engine.assess(composite, portfolio, market_data)
     if not assessment.approved:
@@ -827,6 +826,8 @@ async def submit_manual_order(
             metadata={"correlation_id": correlation_id},
         )
         raise ValueError(f"Manual order rejected by risk engine: {reason}")
+    if float(getattr(assessment, "position_size", 0.0)) + 1e-9 < requested_quantity:
+        raise ValueError("Manual order quantity exceeds the current risk-approved position size.")
 
     order = Order(
         symbol=symbol,
@@ -835,7 +836,11 @@ async def submit_manual_order(
         quantity=requested_quantity,
         price=px,
         strategy_name="manual",
-        metadata={"correlation_id": correlation_id, "manual": True},
+        metadata={
+            "correlation_id": correlation_id,
+            "manual": True,
+            "market": market,
+        },
     )
     approved, warnings = await loop._validate_order_before_execution(
         order, market_data, correlation_id
@@ -846,22 +851,40 @@ async def submit_manual_order(
             + ("; ".join(warnings) or "order not approved")
         )
 
-    fill = await loop.execution_engine.execute(order, market=market)
-    loop.state.record_composite(composite, correlation_id=correlation_id)
-    loop.state.record_order(
-        order, order_id=fill.order_id, broker=fill.broker,
-        correlation_id=correlation_id,
+    approval_id = uuid.uuid4().hex
+    async with loop._approval_lock:
+        loop._expire_pending_approvals()
+        if len(loop._pending_approvals) >= 200:
+            raise RuntimeError("Pending approval queue is full; manual order was not queued.")
+        loop._pending_approvals[approval_id] = {
+            "order": order,
+            "composite": composite,
+            "market": market,
+            "correlation_id": correlation_id,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+
+    loop.state.record_audit(
+        "order", "info",
+        f"Manual paper order awaiting approval: {normalized_side} "
+        f"{requested_quantity} {symbol}",
+        metadata={"approval_id": approval_id, "correlation_id": correlation_id},
     )
-    loop.state.record_fill(fill, correlation_id=correlation_id)
-    await loop._refresh_portfolio_snapshot()
+    await loop.alerts.dispatch(
+        "approval_required",
+        f"Approval required: manual {symbol}",
+        f"{normalized_side.upper()} {requested_quantity} @ {px:.4f}. "
+        "No simulated order will be filled until you approve it.",
+        level="warning",
+    )
     return {
-        "order_id": fill.order_id,
-        "symbol": fill.symbol,
-        "side": fill.side.value,
-        "filled_qty": fill.filled_qty,
-        "avg_price": fill.avg_price,
-        "fees": fill.fees,
-        "slippage": fill.slippage,
+        "approval_id": approval_id,
+        "status": "pending",
+        "symbol": symbol,
+        "side": normalized_side,
+        "quantity": requested_quantity,
+        "price": px,
+        "market": market,
         "correlation_id": correlation_id,
     }
 
