@@ -169,3 +169,60 @@ class TestProviderHealthSnapshot:
         assert state["status"] == "cooldown"
         assert state["cooling_down"] is True
         assert state["cooldown_remaining_seconds"] == 10.0
+
+
+class TestProviderHealthEvents:
+    def test_records_failure_cooldown_expiry_and_recovery_in_order(self):
+        clock = FakeClock()
+        tracker = ProviderHealthTracker(
+            failure_threshold=1, cooldown_seconds=5, clock=clock
+        )
+
+        tracker.record_failure("primary", "network timeout")
+        assert [event["event"] for event in tracker.events()] == [
+            "failure", "cooldown_started"
+        ]
+
+        clock.advance(5)
+        assert not tracker.is_in_cooldown("primary")
+        tracker.record_success("primary")
+
+        events = tracker.events()
+        assert [event["event"] for event in events] == [
+            "failure", "cooldown_started", "cooldown_expired", "recovered"
+        ]
+        assert events[-1]["status"] == "healthy"
+        assert events[-1]["provider"] == "primary"
+
+    def test_event_history_is_bounded_and_returns_detached_items(self):
+        tracker = ProviderHealthTracker(
+            failure_threshold=10, cooldown_seconds=5, max_events=3
+        )
+        for index in range(5):
+            tracker.record_failure("primary", f"failure {index}")
+
+        events = tracker.events()
+        assert len(events) == 3
+        assert [event["message"] for event in events] == [
+            "failure 2", "failure 3", "failure 4"
+        ]
+        events[-1]["message"] = "mutated"
+        assert tracker.events()[-1]["message"] == "failure 4"
+
+    @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+    def test_event_history_rejects_invalid_limits(self, limit):
+        tracker = ProviderHealthTracker()
+        with pytest.raises(ValueError):
+            tracker.events(limit)
+
+
+class TestRouterProviderEvents:
+    def test_exposes_recent_provider_events(self):
+        router = DataRouter(provider_failure_threshold=2)
+        router.register_provider(QuoteProvider("primary"))
+        router._provider_health.record_failure("primary", "timeout")
+
+        events = router.provider_events
+        assert len(events) == 1
+        assert events[0]["provider"] == "primary"
+        assert events[0]["event"] == "failure"
