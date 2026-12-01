@@ -304,6 +304,7 @@ async def test_manual_order_pre_trade_rejection_never_executes(monkeypatch):
 @pytest.mark.asyncio
 async def test_manual_order_is_queued_and_never_filled_before_approval(monkeypatch):
     loop = _manual_order_test_loop(monkeypatch)
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
 
     result = await paper_loop_module.submit_manual_order(
         "AAPL", "buy", 1, price=100.0
