@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock
+from types import SimpleNamespace
 
 from nexustrade.runtime.state import (
     AlertRecord,
