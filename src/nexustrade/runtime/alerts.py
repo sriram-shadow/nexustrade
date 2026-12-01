@@ -114,6 +114,7 @@ class AlertDispatcher:
         "trade": ["telegram"],
         "circuit_breaker": ["telegram", "email"],
         "risk_blocked": ["telegram"],
+        "approval_required": ["telegram"],
         "error": ["email"],
         "system": [],
     }
