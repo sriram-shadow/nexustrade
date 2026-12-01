@@ -837,8 +837,37 @@ def page_health() -> None:
     )
 
     st.divider()
+    st.subheader("Market-data providers")
+    provider_health = _api_get("/health/providers")
+    if isinstance(provider_health, dict) and "_error" not in provider_health:
+        st.caption(
+            f"Provider status: {provider_health.get('status', 'unknown')} · "
+            f"{provider_health.get('provider_count', 0)} registered"
+        )
+        providers = provider_health.get("providers", {})
+        if providers:
+            rows = [
+                {
+                    "Provider": name,
+                    "Status": details.get("status", "unknown"),
+                    "Consecutive failures": details.get("consecutive_failures", 0),
+                    "Cooldown remaining (s)": details.get("cooldown_remaining_seconds", 0),
+                    "Last error": details.get("last_error") or "—",
+                }
+                for name, details in providers.items()
+            ]
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        elif provider_health.get("status") == "not_started":
+            st.info("Start the paper-trading loop to inspect registered data providers.")
+        else:
+            st.info("No provider health data is available yet.")
+    else:
+        _show_error(provider_health)
+
+    st.divider()
     st.subheader("Service detail")
-    st.json({"overall": overall, "redis": redis, "llm": llm})
+    st.json({"overall": overall, "redis": redis, "llm": llm,
+             "providers": provider_health})
 
 
 # ---------------------------------------------------------------------------
