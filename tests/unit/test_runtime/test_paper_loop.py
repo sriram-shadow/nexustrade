@@ -27,7 +27,7 @@ from nexustrade.core.config import (
     DataProviderEntry,
     ProviderReliabilityConfig,
 )
-from nexustrade.core.models import OHLCV, Quote
+from nexustrade.core.models import CompositeSignal, OHLCV, Quote, SignalDirection
 from nexustrade.data.router import DataRouter
 from nexustrade.runtime.paper_loop import PaperTradingLoop
 from nexustrade.runtime.state import reset_runtime_state
@@ -313,3 +313,75 @@ async def test_manual_order_pre_trade_exception_fails_closed(monkeypatch):
     loop.pre_trade_validator.validate.assert_called_once()
     loop.execution_engine.execute.assert_not_awaited()
     loop.alerts.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_automatic_strategy_order_is_queued_not_executed():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.state.update_quote("AAPL", {"last": 100.0})
+    portfolio = SimpleNamespace(total_value=100_000.0)
+    loop._portfolio_snapshot = AsyncMock(return_value=portfolio)
+    loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
+        symbol="AAPL", approved=True, position_size=5.0,
+        stop_loss_price=98.0, take_profit_price=106.0,
+        risk_reward_ratio=3.0, max_loss_amount=10.0,
+        sizing_model="fixed_fraction", risk_debate_summary=None, warnings=[],
+    ))
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+    loop.alerts.dispatch = AsyncMock()
+    composite = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="test strategy signal", timestamp=datetime.now(UTC),
+    )
+
+    result = await loop._maybe_execute(composite, "us_equity", "corr-test")
+
+    assert result == "pending"
+    assert len(loop.list_pending_approvals()) == 1
+    assert loop.list_pending_approvals()[0]["symbol"] == "AAPL"
+    loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pending_approval_is_blocked_by_kill_switch():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop._pending_approvals["approval-1"] = {
+        "order": SimpleNamespace(symbol="AAPL"),
+        "composite": None, "market": "us_equity",
+        "correlation_id": "corr-test", "created_at": datetime.now(UTC).isoformat(),
+    }
+    loop.state.engage_kill_switch("test")
+
+    with pytest.raises(RuntimeError, match="kill switch"):
+        await loop.approve_pending_approval("approval-1")
+
+    loop.execution_engine.execute.assert_not_awaited()
+    assert "approval-1" in loop._pending_approvals
+
+
+@pytest.mark.asyncio
+async def test_reject_pending_approval_removes_order_without_execution():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.alerts.dispatch = AsyncMock()
+    order = SimpleNamespace(symbol="AAPL", side=SimpleNamespace(value="buy"), quantity=2)
+    loop._pending_approvals["approval-1"] = {
+        "order": order, "composite": None, "market": "us_equity",
+        "correlation_id": "corr-test", "created_at": datetime.now(UTC).isoformat(),
+    }
+
+    result = await loop.reject_pending_approval("approval-1")
+
+    assert result == {"approval_id": "approval-1", "status": "rejected"}
+    assert loop.list_pending_approvals() == []
+    loop.execution_engine.execute.assert_not_awaited()
+
+
+def test_runtime_forces_python_paper_execution_even_if_config_requests_other_mode():
+    cfg = _minimal_config()
+    cfg.execution.mode = "both"
+
+    loop = PaperTradingLoop(cfg, config_path="paper-only-test.yaml")
+
+    assert loop.broker.is_paper is True
+    assert loop.execution_engine.mode == "python"
