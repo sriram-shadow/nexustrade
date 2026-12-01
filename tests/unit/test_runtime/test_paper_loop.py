@@ -136,7 +136,7 @@ async def test_loop_instantiates_without_external_services():
 
 
 @pytest.mark.asyncio
-async def test_tick_generates_signal_and_can_execute():
+async def test_tick_generates_signal_without_automatic_execution():
     cfg = _minimal_config()
     loop = PaperTradingLoop(cfg, config_path="test.yaml")
     loop.data_provider = _StubDataProvider(trending_up=True)
@@ -144,9 +144,12 @@ async def test_tick_generates_signal_and_can_execute():
     summary = await loop.tick_once()
     assert summary.error is None
     assert summary.symbols == ["AAPL"]
-    # momentum_baseline will fire, so at least 1 signal.
+    # Strategy signals may be queued, but the paper broker must not fill them.
     assert summary.signals_emitted >= 1
     assert summary.composite_signals >= 1
+    assert summary.orders_placed == 0
+    assert len(loop.state.fills) == 0
+    assert (await loop.broker.get_account())["num_trades"] == 0
     # Equity curve should have at least one point
     assert len(loop.state.equity_curve) >= 1
     # Audit log should have at least a tick + signal entry
@@ -385,3 +388,40 @@ def test_runtime_forces_python_paper_execution_even_if_config_requests_other_mod
 
     assert loop.broker.is_paper is True
     assert loop.execution_engine.mode == "python"
+
+
+@pytest.mark.asyncio
+async def test_approval_requires_second_confirmation_after_quote_changes():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.data_provider = _StubDataProvider()
+    loop.state.update_quote("AAPL", {"last": 100.0})
+    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
+        symbol="AAPL", approved=True, position_size=5.0,
+        stop_loss_price=98.0, take_profit_price=106.0,
+        risk_reward_ratio=3.0, max_loss_amount=10.0,
+        sizing_model="fixed_fraction", risk_debate_summary=None, warnings=[],
+    ))
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+    loop.alerts.dispatch = AsyncMock()
+    composite = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="test strategy signal", timestamp=datetime.now(UTC),
+    )
+    assert await loop._maybe_execute(composite, "us_equity", "corr-test") == "pending"
+    approval_id = loop.list_pending_approvals()[0]["approval_id"]
+
+    class MovedQuoteProvider(_StubDataProvider):
+        async def get_quote(self, symbol: str) -> Quote:
+            return Quote(
+                symbol=symbol, bid=100.0, ask=102.0, last=101.0,
+                volume=1_000_000, timestamp=datetime.now(UTC), source="stub",
+            )
+
+    loop.data_provider = MovedQuoteProvider()
+    with pytest.raises(RuntimeError, match="review the updated order"):
+        await loop.approve_pending_approval(approval_id)
+
+    assert loop.list_pending_approvals()[0]["price"] == 101.0
+    loop.execution_engine.execute.assert_not_awaited()
