@@ -265,6 +265,7 @@ def test_provider_health_events_endpoint_rejects_invalid_limit(client, limit):
     assert response.status_code == 400
 
 
+@pytest.mark.unit
 def test_pending_approval_list_endpoint(client, monkeypatch):
     from nexustrade.web.api import orders as orders_api
 
@@ -280,6 +281,7 @@ def test_pending_approval_list_endpoint(client, monkeypatch):
     assert response.json() == pending
 
 
+@pytest.mark.unit
 def test_pending_approval_endpoint_calls_runtime_gate(client, monkeypatch):
     from nexustrade.web.api import orders as orders_api
 
@@ -297,6 +299,7 @@ def test_pending_approval_endpoint_calls_runtime_gate(client, monkeypatch):
     runtime.approve_pending_approval.assert_awaited_once_with("approval-1")
 
 
+@pytest.mark.unit
 def test_pending_approval_reject_endpoint_calls_runtime_gate(client, monkeypatch):
     from nexustrade.web.api import orders as orders_api
 
