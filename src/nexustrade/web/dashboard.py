@@ -287,7 +287,7 @@ def page_live() -> None:
                     c for c in [
                         "timestamp", "correlation_id", "symbols",
                         "signals_emitted", "composite_signals",
-                        "orders_placed", "orders_blocked",
+                        "orders_placed", "orders_pending", "orders_blocked",
                         "duration_ms", "error",
                     ]
                     if c in df.columns
