@@ -78,8 +78,17 @@ class DataRouter(DataProviderInterface):
 
     @property
     def provider_health(self) -> dict:
-        """Return current provider health and cooldown state."""
-        return self._provider_health.snapshot()
+        """Return health details for every registered provider."""
+        snapshot = self._provider_health.snapshot()
+        for name in self._providers:
+            snapshot.setdefault(name, {
+                "status": "healthy",
+                "consecutive_failures": 0,
+                "cooling_down": False,
+                "cooldown_remaining_seconds": 0.0,
+                "last_error": None,
+            })
+        return snapshot
 
     async def _provider_is_healthy(self, provider: DataProviderInterface) -> bool:
         """Skip cooling providers and record failed health probes."""
