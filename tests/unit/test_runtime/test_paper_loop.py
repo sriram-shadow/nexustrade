@@ -318,6 +318,7 @@ async def test_manual_order_pre_trade_exception_fails_closed(monkeypatch):
     loop.alerts.dispatch.assert_awaited_once()
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_automatic_strategy_order_is_queued_not_executed():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
@@ -347,6 +348,8 @@ async def test_automatic_strategy_order_is_queued_not_executed():
 
 
 @pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_pending_approval_is_blocked_by_kill_switch():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
     loop._pending_approvals["approval-1"] = {
@@ -364,6 +367,8 @@ async def test_pending_approval_is_blocked_by_kill_switch():
 
 
 @pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_reject_pending_approval_removes_order_without_execution():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
     loop.alerts.dispatch = AsyncMock()
@@ -380,6 +385,7 @@ async def test_reject_pending_approval_removes_order_without_execution():
     loop.execution_engine.execute.assert_not_awaited()
 
 
+@pytest.mark.unit
 def test_runtime_forces_python_paper_execution_even_if_config_requests_other_mode():
     cfg = _minimal_config()
     cfg.execution.mode = "both"
@@ -390,6 +396,8 @@ def test_runtime_forces_python_paper_execution_even_if_config_requests_other_mod
     assert loop.execution_engine.mode == "python"
 
 
+@pytest.mark.asyncio
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_approval_requires_second_confirmation_after_quote_changes():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
