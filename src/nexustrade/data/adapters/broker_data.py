@@ -71,7 +71,7 @@ class BrokerDataAdapter(DataProviderInterface):
         Calls ``GET {host}/api/v1/history`` with query parameters.
         """
         params: dict[str, Any] = {
-            "symbol": symbol,
+            "symbol": self._normalize_symbol(symbol),
             "exchange": "NSE",
             "timeframe": timeframe,
             "start": start.strftime("%Y-%m-%d"),
@@ -115,7 +115,7 @@ class BrokerDataAdapter(DataProviderInterface):
         Calls ``GET {host}/api/v1/quote`` with query parameters.
         """
         params: dict[str, Any] = {
-            "symbol": symbol,
+            "symbol": self._normalize_symbol(symbol),
             "exchange": "NSE",
         }
         data = await self._get("/api/v1/quote", params)
@@ -148,6 +148,11 @@ class BrokerDataAdapter(DataProviderInterface):
             return False
 
     # -- internal helpers ----------------------------------------------------
+
+    @staticmethod
+    def _normalize_symbol(symbol: str) -> str:
+        """Convert Yahoo-style NSE tickers to the OpenAlgo symbol format."""
+        return symbol[:-3] if symbol.upper().endswith(".NS") else symbol
 
     async def _get(
         self, path: str, params: dict[str, Any]
