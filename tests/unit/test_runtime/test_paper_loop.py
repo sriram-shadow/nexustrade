@@ -523,3 +523,11 @@ def test_runtime_routes_symbols_using_configured_market():
 
     assert router._get_market_for_symbol("RELIANCE.NS") == "india_equity"
     assert router._get_market_for_symbol("EUR/USD") == "forex"
+
+
+@pytest.mark.unit
+def test_openalgo_adapter_normalizes_yahoo_nse_symbols():
+    from nexustrade.data.adapters.broker_data import BrokerDataAdapter
+
+    assert BrokerDataAdapter._normalize_symbol("RELIANCE.NS") == "RELIANCE"
+    assert BrokerDataAdapter._normalize_symbol("TCS") == "TCS"
