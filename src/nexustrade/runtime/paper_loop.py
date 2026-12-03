@@ -682,7 +682,9 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
         return YahooFinanceAdapter(cfg)
     if name == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
-        return CCXTDataAdapter(**cfg)
+        exchange_id = str(cfg.get("exchange_id", "binance"))
+        exchange_config = cfg.get("config", {})
+        return CCXTDataAdapter(exchange_id=exchange_id, config=exchange_config)
     if name == "openbb":
         from nexustrade.data.adapters.openbb_adapter import OpenBBAdapter
         return OpenBBAdapter(cfg)
