@@ -500,13 +500,26 @@ def test_provider_factory_registers_optional_multi_market_adapters(
             self.config = cfg
 
     module = ModuleType(module_name)
-    setattr(module, class_name, TradingViewAdapter if provider_name == "tradingview_mcp" else Adapter)
+    adapter_class = (
+        TradingViewAdapter if provider_name == "tradingview_mcp" else Adapter
+    )
+    setattr(module, class_name, adapter_class)
     monkeypatch.setitem(sys.modules, module_name, module)
 
     provider = paper_loop_module._instantiate_data_provider(provider_name, config)
 
-    assert isinstance(provider, TradingViewAdapter if provider_name == "tradingview_mcp" else Adapter)
+    assert isinstance(provider, adapter_class)
     if provider_name == "tradingview_mcp":
         assert provider.config == config
     else:
         assert provider.config == config
+
+
+@pytest.mark.unit
+def test_runtime_routes_symbols_using_configured_market():
+    router = DataRouter()
+    router.set_symbol_market("RELIANCE.NS", "india_equity")
+    router.set_symbol_market("EUR/USD", "forex")
+
+    assert router._get_market_for_symbol("RELIANCE.NS") == "india_equity"
+    assert router._get_market_for_symbol("EUR/USD") == "forex"
