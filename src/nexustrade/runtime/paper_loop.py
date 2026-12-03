@@ -266,6 +266,10 @@ class PaperTradingLoop:
             market = item["market"]
             correlation_id = item["correlation_id"]
 
+            set_symbol_market = getattr(self.data_provider, "set_symbol_market", None)
+            if callable(set_symbol_market):
+                set_symbol_market(order.symbol, market)
+
             # A market order must be explicitly re-approved if its quote moved.
             quote = await self.data_provider.get_quote(order.symbol)
             if quote is None or not math.isfinite(float(quote.last)) or quote.last <= 0:
@@ -477,6 +481,13 @@ class PaperTradingLoop:
         self, symbol: str, market: str, correlation_id: str
     ) -> CompositeSignal | None:
         """Build a context, run agents, and aggregate."""
+        # Explicit market metadata is required for symbols such as NSE
+        # tickers (for example, RELIANCE.NS) that cannot be inferred from
+        # their textual format by the router.
+        set_symbol_market = getattr(self.data_provider, "set_symbol_market", None)
+        if callable(set_symbol_market):
+            set_symbol_market(symbol, market)
+
         try:
             quote = await self.data_provider.get_quote(symbol)
         except Exception:
