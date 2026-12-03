@@ -473,3 +473,40 @@ async def test_approval_requires_second_confirmation_after_quote_changes():
 
     assert loop.list_pending_approvals()[0]["price"] == 101.0
     loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider_name", "module_name", "class_name", "config"),
+    [
+        ("tradingview_mcp", "nexustrade.data.adapters.tradingview_mcp",
+         "TradingViewMCPAdapter", {"server_path": "/tmp/tv-mcp", "auto_start": False}),
+        ("broker_data", "nexustrade.data.adapters.broker_data",
+         "BrokerDataAdapter", {"host": "http://127.0.0.1:5000", "api_key": "test-key"}),
+    ],
+)
+def test_provider_factory_registers_optional_multi_market_adapters(
+    monkeypatch, provider_name, module_name, class_name, config
+):
+    import sys
+    from types import ModuleType
+
+    class Adapter:
+        def __init__(self, **kwargs):
+            self.config = kwargs
+
+    class TradingViewAdapter:
+        def __init__(self, cfg):
+            self.config = cfg
+
+    module = ModuleType(module_name)
+    setattr(module, class_name, TradingViewAdapter if provider_name == "tradingview_mcp" else Adapter)
+    monkeypatch.setitem(sys.modules, module_name, module)
+
+    provider = paper_loop_module._instantiate_data_provider(provider_name, config)
+
+    assert isinstance(provider, TradingViewAdapter if provider_name == "tradingview_mcp" else Adapter)
+    if provider_name == "tradingview_mcp":
+        assert provider.config == config
+    else:
+        assert provider.config == config
