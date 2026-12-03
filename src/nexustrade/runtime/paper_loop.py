@@ -703,10 +703,19 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
         from nexustrade.data.adapters.tradingview_mcp import TradingViewMCPAdapter
         return TradingViewMCPAdapter(cfg)
     if name == "broker_data":
+        import os
         from nexustrade.data.adapters.broker_data import BrokerDataAdapter
         return BrokerDataAdapter(
-            host=str(cfg.get("host", "http://localhost:5000")),
-            api_key=str(cfg.get("api_key", "")),
+            host=str(
+                cfg.get("host")
+                or os.getenv("OPENALGO_HOST")
+                or "http://localhost:5000"
+            ),
+            api_key=str(
+                cfg.get("api_key")
+                or os.getenv("OPENALGO_API_KEY")
+                or ""
+            ),
         )
     raise ValueError(f"Unknown data provider: {name}")
 
