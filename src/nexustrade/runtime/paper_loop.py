@@ -672,16 +672,26 @@ class PaperTradingLoop:
 
 
 def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderInterface:
-    """Instantiate a known data provider by name."""
+    """Instantiate a known data provider by name.
+
+    Provider imports stay lazy so optional integrations do not become
+    mandatory dependencies for users who do not configure them.
+    """
     if name == "yahoo":
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
         return YahooFinanceAdapter(cfg)
     if name == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
-        return CCXTDataAdapter(cfg)
+        return CCXTDataAdapter(**cfg)
     if name == "openbb":
         from nexustrade.data.adapters.openbb_adapter import OpenBBAdapter
         return OpenBBAdapter(cfg)
+    if name == "tradingview_mcp":
+        from nexustrade.data.adapters.tradingview_mcp import TradingViewMCPAdapter
+        return TradingViewMCPAdapter(cfg)
+    if name == "broker_data":
+        from nexustrade.data.adapters.broker_data import BrokerDataAdapter
+        return BrokerDataAdapter(cfg)
     raise ValueError(f"Unknown data provider: {name}")
 
 
