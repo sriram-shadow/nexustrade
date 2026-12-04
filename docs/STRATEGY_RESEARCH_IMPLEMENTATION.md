@@ -1,0 +1,113 @@
+# Strategy Research and Validation Layer
+
+This branch adds an isolated research layer on top of the existing NexusTrade
+strategy parser and backtest package. It is deliberately not wired to automatic
+order submission.
+
+## Components
+
+### Strategy candidates
+
+`nexustrade.strategy.candidate` provides:
+
+- A versioned, portable candidate record (schema version 1).
+- Declarative rules compatible with the existing strategy condition types.
+- A deterministic candidate ID.
+- A JSON registry with atomic replacement writes.
+- Explicit lifecycle transitions: draft, backtested, validated, rejected,
+  paper_observation, retired.
+- `to_strategy_definition()` to adapt a candidate to the existing YAML strategy
+  engine without evaluating arbitrary Python or expressions.
+
+Only the `validated` state is eligible for consideration by a future
+human-approved paper workflow. Eligibility is not an order approval and does
+not authorize execution. The lifecycle is an audit/research gate, not a broker
+permission.
+
+Example:
+
+```python
+from nexustrade.strategy.candidate import (
+    CandidateRegistry, CandidateStatus, StrategyCandidate,
+)
+
+candidate = StrategyCandidate(
+    name="RSI mean reversion",
+    market="us_equity",
+    symbols=("AAPL",),
+    timeframe="1h",
+    entry_rules=({"type": "indicator", "name": "rsi", "op": "<", "value": 30},),
+    exit_rules=({"type": "indicator", "name": "rsi", "op": ">", "value": 60},),
+)
+registry = CandidateRegistry(".nexustrade/strategy_candidates.json")
+registry.save(candidate)
+registry.transition(candidate.candidate_id, CandidateStatus.BACKTESTED)
+registry.transition(candidate.candidate_id, CandidateStatus.VALIDATED)
+strategy_definition = registry.get(candidate.candidate_id).to_strategy_definition()
+```
+
+### Research backtest
+
+`nexustrade.backtest.research` is a separate, deterministic research harness:
+
+- Strategy callbacks see only bars through the previous completed bar.
+- Orders fill at the next bar's open, with configurable commission and adverse
+  slippage.
+- Long-only, cash-funded simulation; no leverage or short selling.
+- Chronological train/validation/test split (no shuffling).
+- Walk-forward test windows with configurable step and embargo.
+- Input validation rejects mixed symbols, duplicate/out-of-order timestamps,
+  malformed OHLC, non-finite values and invalid cost assumptions.
+
+The existing `BacktestEngine` remains unchanged for backward compatibility.
+Use the research harness when you need next-open fills and chronological
+out-of-sample folds.
+
+## Important research limitations
+
+This is a foundation, not a claim that a strategy is profitable or ready for
+paper deployment. The caller must supply realistic market-specific commission,
+spread (currently represented conservatively through the slippage assumption),
+and market-impact assumptions. The harness does not model corporate actions,
+borrow costs, financing, partial fills, market halts, exchange lot sizes,
+currency conversion, or market-specific trading calendars. Forex/crypto/Indian
+equity cost models need explicit follow-up work before interpreting results.
+
+Walk-forward evaluation here tests a fixed callback across chronological
+windows; it does not automatically optimize parameters inside each training
+fold. Parameter search, multiple-testing controls, bootstrap robustness,
+benchmark comparison and untouched final holdout remain future work.
+
+## TradingKit and external research
+
+No TradingKit connector is added in this change. Before implementing one, verify
+current official API/MCP documentation, account access, rate limits, licensing,
+AI/data-use permissions and retention terms. If approved, the integration must
+be optional and read-only. Imported ideas must become draft candidates and be
+independently re-tested on NexusTrade data; third-party backtest scores are not
+validation evidence by themselves.
+
+## Safety boundary
+
+- This layer never connects to a broker.
+- It never places or approves an order.
+- A validated candidate is not an approved trade.
+- Existing paper-only configuration and manual approval remain authoritative.
+- Keep `NEXUSTRADE_AUTOSTART_LOOP=0` during development and testing.
+- Do not add live credentials or enable live brokerage while integrating this
+  work.
+
+## Local verification
+
+Run the focused tests first:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_backtest/test_research.py tests/unit/test_strategy/test_candidate.py -v
+```
+
+Then run the existing backtest/strategy suites and finally the full suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_backtest tests/unit/test_strategy -q
+.\.venv\Scripts\python.exe -m pytest -q
+```
