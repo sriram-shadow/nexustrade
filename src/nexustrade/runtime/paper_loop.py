@@ -266,6 +266,10 @@ class PaperTradingLoop:
             market = item["market"]
             correlation_id = item["correlation_id"]
 
+            set_symbol_market = getattr(self.data_provider, "set_symbol_market", None)
+            if callable(set_symbol_market):
+                set_symbol_market(order.symbol, market)
+
             # A market order must be explicitly re-approved if its quote moved.
             quote = await self.data_provider.get_quote(order.symbol)
             if quote is None or not math.isfinite(float(quote.last)) or quote.last <= 0:
@@ -477,6 +481,13 @@ class PaperTradingLoop:
         self, symbol: str, market: str, correlation_id: str
     ) -> CompositeSignal | None:
         """Build a context, run agents, and aggregate."""
+        # Explicit market metadata is required for symbols such as NSE
+        # tickers (for example, RELIANCE.NS) that cannot be inferred from
+        # their textual format by the router.
+        set_symbol_market = getattr(self.data_provider, "set_symbol_market", None)
+        if callable(set_symbol_market):
+            set_symbol_market(symbol, market)
+
         try:
             quote = await self.data_provider.get_quote(symbol)
         except Exception:
@@ -672,16 +683,43 @@ class PaperTradingLoop:
 
 
 def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderInterface:
-    """Instantiate a known data provider by name."""
+    """Instantiate a known data provider by name.
+
+    Provider imports stay lazy so optional integrations do not become
+    mandatory dependencies for users who do not configure them.
+    """
     if name == "yahoo":
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
         return YahooFinanceAdapter(cfg)
+    if name == "deriv":
+        from nexustrade.data.adapters.deriv import DerivForexAdapter
+        return DerivForexAdapter(cfg)
     if name == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
-        return CCXTDataAdapter(cfg)
+        exchange_id = str(cfg.get("exchange_id", "binance"))
+        exchange_config = cfg.get("config", {})
+        return CCXTDataAdapter(exchange_id=exchange_id, config=exchange_config)
     if name == "openbb":
         from nexustrade.data.adapters.openbb_adapter import OpenBBAdapter
         return OpenBBAdapter(cfg)
+    if name == "tradingview_mcp":
+        from nexustrade.data.adapters.tradingview_mcp import TradingViewMCPAdapter
+        return TradingViewMCPAdapter(cfg)
+    if name == "broker_data":
+        import os
+        from nexustrade.data.adapters.broker_data import BrokerDataAdapter
+        return BrokerDataAdapter(
+            host=str(
+                cfg.get("host")
+                or os.getenv("OPENALGO_HOST")
+                or "http://localhost:5000"
+            ),
+            api_key=str(
+                cfg.get("api_key")
+                or os.getenv("OPENALGO_API_KEY")
+                or ""
+            ),
+        )
     raise ValueError(f"Unknown data provider: {name}")
 
 

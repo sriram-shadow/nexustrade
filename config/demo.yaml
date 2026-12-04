@@ -57,7 +57,7 @@ execution:
   brokers:
     - name: paper
       enabled: true
-      markets: ["us_equity"]
+      markets: ["us_equity", "india_equity", "forex"]
       config:
         initial_cash: 100000.0
         slippage_pct: 0.001
@@ -71,6 +71,14 @@ execution:
 markets:
   us_equity:
     symbols: ["AAPL", "MSFT", "GOOGL", "TSLA", "NVDA"]
+    data_provider: yahoo
+  india_equity:
+    # Yahoo-style suffix is also normalized by the OpenAlgo adapter.
+    symbols: ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ICICIBANK.NS"]
+    data_provider: broker_data
+  forex:
+    # Yahoo Finance FX ticker format.
+    symbols: ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"]
     data_provider: yahoo
 
 risk:
@@ -88,11 +96,25 @@ scheduler:
 
 data:
   providers:
-    - name: yahoo
+    - name: broker_data
       enabled: true
       priority: 1
+      config:
+        # Defaults to http://localhost:5000. Override with OPENALGO_HOST.
+        # Set OPENALGO_API_KEY in the backend environment; never commit keys here.
+        host: "http://localhost:5000"
+    - name: yahoo
+      enabled: true
+      priority: 2
+    - name: deriv
+      enabled: true
+      priority: 1
+      config: {}
   routing:
     us_equity: ["yahoo"]
+    india_equity: ["broker_data", "yahoo"]
+    # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
+    forex: ["deriv", "yahoo"]
   cache:
     enabled: true
 

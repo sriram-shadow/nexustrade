@@ -84,7 +84,11 @@ class OpenBBAdapter(DataProviderInterface):
                 if self._sub_provider:
                     kwargs["provider"] = self._sub_provider
 
-                result = obb.equity.price.historical(**kwargs)
+                if self._is_forex_symbol(symbol):
+                    kwargs["symbol"] = self._normalize_forex_symbol(symbol)
+                    result = obb.currency.price.historical(**kwargs)
+                else:
+                    result = obb.equity.price.historical(**kwargs)
                 df = result.to_dataframe()  # type: ignore[union-attr]
 
                 if df is None or df.empty:
@@ -140,6 +144,17 @@ class OpenBBAdapter(DataProviderInterface):
 
         def _fetch_quote() -> Quote:
             try:
+                if self._is_forex_symbol(symbol):
+                    # OpenBB's currency endpoints expose historical bars and
+                    # reference rates, but not a two-sided executable quote.
+                    # Do not route a currency pair through the equity quote
+                    # endpoint or fabricate a bid/ask spread.
+                    logger.warning(
+                        "OpenBB cannot provide a two-sided Forex quote for %s",
+                        symbol,
+                    )
+                    return self._empty_quote(symbol)
+
                 kwargs: dict[str, Any] = {"symbol": symbol}
                 if self._sub_provider:
                     kwargs["provider"] = self._sub_provider
@@ -286,7 +301,11 @@ class OpenBBAdapter(DataProviderInterface):
                 if self._sub_provider:
                     hist_kwargs["provider"] = self._sub_provider
 
-                result = obb.equity.price.historical(**hist_kwargs)
+                if self._is_forex_symbol(symbol):
+                    hist_kwargs["symbol"] = self._normalize_forex_symbol(symbol)
+                    result = obb.currency.price.historical(**hist_kwargs)
+                else:
+                    result = obb.equity.price.historical(**hist_kwargs)
                 df = result.to_dataframe()  # type: ignore[union-attr]
 
                 if df is None or df.empty:
@@ -352,6 +371,24 @@ class OpenBBAdapter(DataProviderInterface):
         return await asyncio.to_thread(_check)
 
     # -- helpers -------------------------------------------------------------
+
+    @staticmethod
+    def _is_forex_symbol(symbol: str) -> bool:
+        normalized = symbol.strip().upper()
+        if "/" in normalized:
+            parts = normalized.split("/")
+            return len(parts) == 2 and all(len(part) == 3 and part.isalpha() for part in parts)
+        if normalized.endswith("=X"):
+            normalized = normalized[:-2]
+        return len(normalized) == 6 and normalized.isalpha()
+
+    @staticmethod
+    def _normalize_forex_symbol(symbol: str) -> str:
+        """Normalize common Yahoo/slash FX symbols for OpenBB currency APIs."""
+        normalized = symbol.strip().upper()
+        if normalized.endswith("=X"):
+            normalized = normalized[:-2]
+        return normalized.replace("/", "")
 
     @staticmethod
     def _empty_quote(symbol: str) -> Quote:

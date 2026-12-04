@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from nexustrade.data.adapters import yahoo
+from nexustrade.data.validation import validate_quote
 
 
 class FakeTicker:
@@ -53,12 +54,57 @@ async def test_get_quote_returns_invalid_sentinel_for_crossed_market(monkeypatch
             "ask": 199.0,
             "regularMarketPrice": 199.5,
             "regularMarketVolume": 1000,
+            "regularMarketTime": datetime.now(UTC).timestamp(),
         })),
     )
 
     quote = await yahoo.YahooFinanceAdapter().get_quote("AAPL")
 
     assert quote.symbol == "AAPL"
+    assert quote.bid == 0.0
+    assert quote.ask == 0.0
+    assert quote.last == 0.0
+
+
+@pytest.mark.asyncio
+async def test_get_quote_uses_yahoo_market_timestamp_not_fetch_time(monkeypatch):
+    market_timestamp = datetime.now(UTC) - timedelta(minutes=5)
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(
+        yahoo,
+        "yf",
+        SimpleNamespace(Ticker=lambda symbol: FakeTicker({
+            "bid": 199.0,
+            "ask": 200.0,
+            "regularMarketPrice": 199.5,
+            "regularMarketVolume": 1000,
+            "regularMarketTime": market_timestamp.timestamp(),
+        })),
+    )
+
+    quote = await yahoo.YahooFinanceAdapter().get_quote("AAPL")
+
+    assert quote.timestamp == market_timestamp
+    with pytest.raises(ValueError, match="stale"):
+        validate_quote(quote, symbol="AAPL", max_age_seconds=60)
+
+
+@pytest.mark.asyncio
+async def test_get_quote_rejects_missing_market_timestamp(monkeypatch):
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(
+        yahoo,
+        "yf",
+        SimpleNamespace(Ticker=lambda symbol: FakeTicker({
+            "bid": 199.0,
+            "ask": 200.0,
+            "regularMarketPrice": 199.5,
+            "regularMarketVolume": 1000,
+        })),
+    )
+
+    quote = await yahoo.YahooFinanceAdapter().get_quote("AAPL")
+
     assert quote.bid == 0.0
     assert quote.ask == 0.0
     assert quote.last == 0.0

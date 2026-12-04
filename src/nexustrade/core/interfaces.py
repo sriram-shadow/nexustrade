@@ -49,6 +49,15 @@ class DataProviderInterface(ABC):
     def supported_markets(self) -> list[str]:
         """Markets this provider can serve (e.g. ``['us_equity', 'crypto']``)."""
 
+    @property
+    def supports_quotes(self) -> bool:
+        """Whether this provider supplies a validated two-sided bid/ask quote.
+
+        OHLCV-only feeds must override this to False so the router never
+        mistakes a single reference price for an executable quote.
+        """
+        return True
+
     # -- required ---------------------------------------------------------
 
     @abstractmethod

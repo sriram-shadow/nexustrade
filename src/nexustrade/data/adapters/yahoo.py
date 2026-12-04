@@ -1,7 +1,7 @@
 """Yahoo Finance data adapter.
 
 Wraps the ``yfinance`` library to provide OHLCV bars, quotes, news,
-and fundamental data for US equities, crypto pairs, and forex.
+and fundamental data for US and Indian equities, crypto pairs, and forex.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class YahooFinanceAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["us_equity", "crypto", "forex"]
+        return ["us_equity", "india_equity", "crypto", "forex"]
 
     # -- required ------------------------------------------------------------
 
@@ -89,8 +89,8 @@ class YahooFinanceAdapter(DataProviderInterface):
                     return []
 
                 # yfinance >= 0.2.31 returns multi-level columns for
-                # single-ticker downloads.  Flatten them.
-                if isinstance(df.columns, __import__('pandas').MultiIndex):
+                # single-ticker downloads. Flatten them.
+                if isinstance(df.columns, __import__("pandas").MultiIndex):
                     df.columns = df.columns.get_level_values(0)
 
                 bars: list[OHLCV] = []
@@ -101,15 +101,12 @@ class YahooFinanceAdapter(DataProviderInterface):
                     c = float(row["Close"])
                     v = float(row["Volume"])
 
-                    # Ensure UTC-aware timestamp
                     bar_ts = ts.to_pydatetime()  # type: ignore[union-attr]
                     if bar_ts.tzinfo is None:
                         bar_ts = bar_ts.replace(tzinfo=UTC)
                     else:
                         bar_ts = bar_ts.astimezone(UTC)
 
-                    # Yahoo can occasionally return candles outside the exact
-                    # requested window. Filter them before canonical validation.
                     if bar_ts < start_utc or bar_ts > end_utc:
                         logger.debug(
                             "Skipping out-of-range Yahoo bar for %s at %s",
@@ -139,7 +136,7 @@ class YahooFinanceAdapter(DataProviderInterface):
         return await asyncio.to_thread(_download)
 
     async def get_quote(self, symbol: str) -> Quote:
-        """Return the latest quote for *symbol*."""
+        """Return the latest quote for *symbol* with Yahoo's market timestamp."""
         if not _YF_AVAILABLE:
             logger.warning("yfinance is not installed; returning stub Quote")
             return self._empty_quote(symbol)
@@ -163,9 +160,27 @@ class YahooFinanceAdapter(DataProviderInterface):
                     or 0.0
                 )
 
-                # Never repair a crossed or incomplete market by swapping prices
-                # or inventing a spread. Return an invalid sentinel quote so the
-                # DataRouter rejects/quarantines this provider and can fail over.
+                # Yahoo's regularMarketTime is the source timestamp. Never stamp
+                # a quote with local fetch time: that would make old prices look
+                # fresh to DataRouter's max-age validation.
+                raw_timestamp = info.get("regularMarketTime")
+                try:
+                    if isinstance(raw_timestamp, bool) or raw_timestamp is None:
+                        raise ValueError("missing regularMarketTime")
+                    timestamp_value = float(raw_timestamp)
+                    if not math.isfinite(timestamp_value) or timestamp_value <= 0:
+                        raise ValueError("invalid regularMarketTime")
+                    quote_timestamp = datetime.fromtimestamp(
+                        timestamp_value, tz=UTC
+                    )
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.warning(
+                        "Yahoo returned no usable market timestamp for %s; "
+                        "requesting provider failover",
+                        symbol,
+                    )
+                    return self._empty_quote(symbol)
+
                 if (
                     not all(math.isfinite(value) for value in (bid, ask, last, volume))
                     or bid <= 0
@@ -190,7 +205,7 @@ class YahooFinanceAdapter(DataProviderInterface):
                     ask=ask,
                     last=last,
                     volume=volume,
-                    timestamp=datetime.now(UTC),
+                    timestamp=quote_timestamp,
                     source=self.name,
                 )
             except Exception:
@@ -247,7 +262,6 @@ class YahooFinanceAdapter(DataProviderInterface):
             try:
                 ticker = yf.Ticker(symbol)
                 info = ticker.info or {}
-                # Extract a curated subset of fundamentals.
                 keys = [
                     "trailingPE",
                     "forwardPE",

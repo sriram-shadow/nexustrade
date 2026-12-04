@@ -8,6 +8,7 @@ from nexustrade.core.config import DataConfig, ProviderReliabilityConfig
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
+from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
 from nexustrade.data.router import DataRouter
 
 
@@ -54,7 +55,7 @@ class MockProvider(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["us_equity", "crypto"]
+        return ["us_equity", "india_equity", "crypto", "forex"]
 
     async def get_ohlcv(self, symbol, timeframe, start, end) -> list[OHLCV]:
         if self._data is not None:
@@ -192,6 +193,23 @@ class TestDataRouter:
         result = await router.get_ohlcv("EUR/USD", "4h", start, UTC_NOW)
         assert result[0].source == "openbb"
 
+    @pytest.mark.parametrize("symbol", ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"])
+    def test_yahoo_forex_symbols_are_detected(self, symbol):
+        router = DataRouter()
+        assert router._get_market_for_symbol(symbol) == "forex"
+
+    @pytest.mark.parametrize("symbol", ["EURUSD=X", "GBPUSD=X", "USDJPY=X"])
+    async def test_yahoo_forex_symbols_use_forex_provider_route(self, symbol):
+        router = DataRouter()
+        router.register_provider(MockProvider("yahoo"))
+        router.configure_routing({"forex": ["yahoo"]})
+
+        start = UTC_NOW - timedelta(days=7)
+        result = await router.get_ohlcv(symbol, "1d", start, UTC_NOW)
+
+        assert result[0].symbol == symbol
+        assert result[0].source == "yahoo"
+
     async def test_explicit_symbol_market_mapping(self):
         router = DataRouter()
         router.register_provider(MockProvider("broker"))
@@ -201,6 +219,53 @@ class TestDataRouter:
         start = UTC_NOW - timedelta(days=30)
         result = await router.get_ohlcv("RELIANCE", "1d", start, UTC_NOW)
         assert result[0].source == "broker"
+
+    def test_yahoo_declares_indian_equity_support(self):
+        assert "india_equity" in YahooFinanceAdapter().supported_markets
+
+    @pytest.mark.parametrize("symbol", ["RELIANCE.NS", "TCS.BO", "INFY.NS"])
+    def test_indian_exchange_suffixes_are_detected(self, symbol):
+        router = DataRouter()
+        assert router._get_market_for_symbol(symbol) == "india_equity"
+
+    async def test_missing_india_route_does_not_fall_back_to_us_only_provider(self):
+        router = DataRouter()
+        us_only = FailingProvider()
+        router.register_provider(us_only)
+
+        with pytest.raises(DataProviderError, match="no configured provider supports the market"):
+            await router.get_quote("RELIANCE.NS")
+
+        assert router.provider_health["failing"]["consecutive_failures"] == 0
+
+    async def test_configured_route_filters_provider_without_market_support(self):
+        router = DataRouter()
+        us_only = FailingProvider()
+        india_provider = MockProvider("india")
+        router.register_provider(us_only)
+        router.register_provider(india_provider)
+        router.configure_routing({"india_equity": ["failing", "india"]})
+
+        result = await router.get_quote("TCS.BO")
+
+        assert result.source == "india"
+        assert router.provider_health["failing"]["consecutive_failures"] == 0
+
+    async def test_indian_equity_quote_falls_back_from_openalgo_to_yahoo(self):
+        symbol = "RELIANCE.NS"
+        router = DataRouter(provider_failure_threshold=1)
+        openalgo = MockProvider("broker_data", healthy=False)
+        yahoo_quote = make_quote(symbol=symbol, source="yahoo")
+        yahoo = MockProvider("yahoo", quote_data=yahoo_quote)
+        router.register_provider(openalgo)
+        router.register_provider(yahoo)
+        router.configure_routing({"india_equity": ["broker_data", "yahoo"]})
+        router.set_symbol_market(symbol, "india_equity")
+
+        result = await router.get_quote(symbol)
+
+        assert result == yahoo_quote
+        assert router.provider_health["broker_data"]["cooling_down"] is True
 
     async def test_empty_result_tries_next_provider(self):
         router = DataRouter()
