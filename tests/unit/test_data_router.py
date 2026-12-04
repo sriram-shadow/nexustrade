@@ -193,6 +193,23 @@ class TestDataRouter:
         result = await router.get_ohlcv("EUR/USD", "4h", start, UTC_NOW)
         assert result[0].source == "openbb"
 
+    @pytest.mark.parametrize("symbol", ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"])
+    def test_yahoo_forex_symbols_are_detected(self, symbol):
+        router = DataRouter()
+        assert router._get_market_for_symbol(symbol) == "forex"
+
+    @pytest.mark.parametrize("symbol", ["EURUSD=X", "GBPUSD=X", "USDJPY=X"])
+    async def test_yahoo_forex_symbols_use_forex_provider_route(self, symbol):
+        router = DataRouter()
+        router.register_provider(MockProvider("yahoo"))
+        router.configure_routing({"forex": ["yahoo"]})
+
+        start = UTC_NOW - timedelta(days=7)
+        result = await router.get_ohlcv(symbol, "1d", start, UTC_NOW)
+
+        assert result[0].symbol == symbol
+        assert result[0].source == "yahoo"
+
     async def test_explicit_symbol_market_mapping(self):
         router = DataRouter()
         router.register_provider(MockProvider("broker"))
