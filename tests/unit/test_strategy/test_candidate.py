@@ -1,8 +1,8 @@
 import pytest
 
-pytestmark = pytest.mark.unit
-
 from nexustrade.strategy.candidate import (
+
+pytestmark = pytest.mark.unit
     CandidateRegistry,
     CandidateStatus,
     StrategyCandidate,
