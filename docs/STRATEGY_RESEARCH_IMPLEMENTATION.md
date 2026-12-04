@@ -58,20 +58,35 @@ strategy_definition = registry.get(candidate.candidate_id).to_strategy_definitio
 - Walk-forward test windows with configurable step and embargo.
 - Input validation rejects mixed symbols, duplicate/out-of-order timestamps,
   malformed OHLC, non-finite values and invalid cost assumptions.
+- `MarketCostProfile` and market-specific backtest helpers support US equity,
+  Indian equity, Forex and crypto using caller-supplied commission, spread,
+  slippage, quantity increments and minimum quantity.
+- Native quantity increments are applied by rounding affordable size down; an
+  order is skipped if the resulting size is below the configured minimum.
+- Market identity and quantity step are retained on research results.
 
 The existing `BacktestEngine` remains unchanged for backward compatibility.
 Use the research harness when you need next-open fills and chronological
-out-of-sample folds.
+out-of-sample folds. For explicit market assumptions, use
+`run_market_backtest(data, strategy, profile)` or
+`run_market_walk_forward(data, strategy, profile, train_size=..., test_size=...)`.
+For example, create a `MarketCostProfile` with the selected market and
+commission/spread/slippage fractions plus native quantity step and minimum.
+These values must come from a separately verified source or conservative
+documented research assumptions; this module does not fetch fee schedules.
 
 ## Important research limitations
 
 This is a foundation, not a claim that a strategy is profitable or ready for
-paper deployment. The caller must supply realistic market-specific commission,
-spread (currently represented conservatively through the slippage assumption),
-and market-impact assumptions. The harness does not model corporate actions,
-borrow costs, financing, partial fills, market halts, exchange lot sizes,
-currency conversion, or market-specific trading calendars. Forex/crypto/Indian
-equity cost models need explicit follow-up work before interpreting results.
+paper deployment. MarketCostProfile deliberately has no built-in fee, spread,
+slippage, or lot-size defaults: the caller must supply and document assumptions
+appropriate to the venue, instrument, data source, account tier and period.
+Quantity increments are user-supplied simulation constraints, not verified
+exchange metadata. Results are denominated in the input price series' currency;
+no FX conversion is performed. The harness still does not model corporate
+actions, borrow costs, financing, partial fills, market halts, market impact,
+exchange calendars, taxes, minimum notional rules, or venue-specific fee tiers.
+Do not interpret a profile as an official broker fee schedule.
 
 Walk-forward evaluation here tests a fixed callback across chronological
 windows; it does not automatically optimize parameters inside each training
