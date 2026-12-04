@@ -164,6 +164,10 @@ data:
       enabled: true
       priority: 10  # Fallback
       config: {}
+    - name: deriv
+      enabled: true
+      priority: 1
+      config: {}
     - name: ccxt
       enabled: true
       priority: 1
@@ -182,7 +186,9 @@ data:
     us_equity: ["openbb", "yahoo"]
     india_equity: ["broker_data", "openbb"]
     crypto: ["ccxt", "openbb"]
-    forex: ["openbb", "tradingview_mcp"]
+    # Deriv supplies Forex candles from its own single-price feed. It is
+    # intentionally excluded from quote routing by supports_quotes=False.
+    forex: ["deriv", "openbb", "yahoo", "tradingview_mcp"]
     options: ["openbb"]
     commodity: ["openbb"]
   provider_reliability:
