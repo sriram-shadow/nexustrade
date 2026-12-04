@@ -48,6 +48,8 @@ class StrategyCandidate:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if isinstance(self.status, str):
+            object.__setattr__(self, "status", CandidateStatus(self.status))
         if self.version != 1:
             raise ValueError("Unsupported strategy candidate schema version")
         if not self.name.strip():
