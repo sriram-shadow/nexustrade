@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
 from nexustrade.data.adapters.deriv import DerivForexAdapter
@@ -97,7 +96,21 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
 
     quote = await router.get_quote("EUR/USD")
     assert quote.source == "quote_fallback"
-    assert deriv.name in router.providers
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = int((now - timedelta(minutes=1)).timestamp())
+
+    async def fake_request(code, granularity, count):
+        return [{
+            "epoch": epoch, "open": 1.08, "high": 1.09,
+            "low": 1.07, "close": 1.085,
+        }]
+
+    monkeypatch.setattr(deriv, "_request_candles", fake_request)
+    bars = await router.get_ohlcv(
+        "EUR/USD", "1m", now - timedelta(minutes=3), now + timedelta(minutes=1)
+    )
+    assert bars[0].source == "deriv"
     assert deriv.supports_quotes is False
 
 
