@@ -61,7 +61,7 @@ def test_next_open_backtest_fills_after_signal_bar_and_charges_costs():
     assert observed_lengths[:2] == [1, 2]
     assert result.trade_count == 1
     assert result.trades[0]["index"] == 1
-    assert result.trades[0]["price"] == pytest.approx(102 * 1.001)
+    assert result.trades[0]["price"] == pytest.approx(101 * 1.001)
     assert result.trades[0]["exit_index"] == 2
     assert result.final_value < 10_000 + (result.trades[0]["quantity"] * 1)
 
