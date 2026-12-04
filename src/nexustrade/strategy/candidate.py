@@ -52,14 +52,16 @@ class StrategyCandidate:
             object.__setattr__(self, "status", CandidateStatus(self.status))
         if self.version != 1:
             raise ValueError("Unsupported strategy candidate schema version")
-        if not self.name.strip():
+        if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("Candidate name is required")
         if self.market not in _ALLOWED_MARKETS:
             raise ValueError(f"Unsupported market: {self.market}")
         if self.timeframe not in _ALLOWED_TIMEFRAMES:
             raise ValueError(f"Unsupported timeframe: {self.timeframe}")
-        if not self.symbols or any(not s.strip() for s in self.symbols):
-            raise ValueError("At least one non-empty symbol is required")
+        if not self.symbols or any(
+            not isinstance(symbol, str) or not symbol.strip() for symbol in self.symbols
+        ):
+            raise ValueError("At least one non-empty string symbol is required")
         if not self.entry_rules or not self.exit_rules:
             raise ValueError("Entry and exit rules are both required")
         for rule in (*self.entry_rules, *self.exit_rules):
@@ -116,6 +118,8 @@ class StrategyCandidate:
 
 
 def _validate_rule(rule: dict[str, Any], depth: int = 0) -> None:
+    if not isinstance(rule, dict):
+        raise ValueError("Strategy rules must be objects")
     if depth > 8:
         raise ValueError("Strategy rule nesting exceeds the maximum depth")
     kind = rule.get("type")
