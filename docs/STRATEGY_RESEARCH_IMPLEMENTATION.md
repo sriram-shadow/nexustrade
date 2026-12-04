@@ -51,7 +51,7 @@ strategy_definition = registry.get(candidate.candidate_id).to_strategy_definitio
 `nexustrade.backtest.research` is a separate, deterministic research harness:
 
 - Strategy callbacks see only bars through the previous completed bar.
-- Orders fill at the next bar's open, with configurable commission and adverse
+- Orders fill at the next bar's open, with configurable commission, half-spread, and adverse
   slippage.
 - Long-only, cash-funded simulation; no leverage or short selling.
 - Chronological train/validation/test split (no shuffling).
