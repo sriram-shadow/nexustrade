@@ -8,8 +8,8 @@ from nexustrade.core.config import DataConfig, ProviderReliabilityConfig
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
-from nexustrade.data.router import DataRouter
 from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
+from nexustrade.data.router import DataRouter
 
 
 UTC_NOW = datetime.now(timezone.utc)
