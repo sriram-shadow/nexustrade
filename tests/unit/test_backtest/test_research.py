@@ -97,7 +97,9 @@ def test_research_rejects_unsorted_or_duplicate_bars():
 
 
 def test_spread_is_charged_separately_from_slippage():
-    strategy = lambda history, has_position: "buy" if not has_position else None
+    def strategy(history, has_position):
+        return "buy" if not has_position else None
+
     no_spread = run_next_open_backtest(
         bars(5), strategy, commission_pct=0, slippage_pct=0, spread_pct=0
     )
