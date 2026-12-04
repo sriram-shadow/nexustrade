@@ -90,6 +90,21 @@ def test_walk_forward_returns_only_test_window_results():
     assert all(result.trade_count == 0 for result in results)
 
 
+def test_strategy_callback_cannot_mutate_source_bars():
+    data = bars(5)
+    data[0].metadata["nested"] = {"value": "original"}
+
+    def mutating_strategy(history, has_position):
+        history[0].close = 999
+        history[0].metadata["nested"]["value"] = "changed"
+        return None
+
+    run_next_open_backtest(data, mutating_strategy)
+
+    assert data[0].close == 101
+    assert data[0].metadata["nested"]["value"] == "original"
+
+
 def test_research_rejects_unsorted_or_duplicate_bars():
     data = bars(4)
     with pytest.raises(ValueError):
