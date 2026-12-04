@@ -75,10 +75,23 @@ commission/spread/slippage fractions plus native quantity step and minimum.
 These values must come from a separately verified source or conservative
 documented research assumptions; this module does not fetch fee schedules.
 
+### Benchmark comparison
+
+`nexustrade.backtest.comparison` provides
+`compare_market_strategy_to_buy_and_hold(data, strategy, profile)`.
+
+- Runs the candidate and a buy-and-hold benchmark over the same bars.
+- Applies the same initial capital, next-open fills, commission, spread,
+  slippage, quantity increment and minimum quantity to both runs.
+- Reports each `ResearchResult`, excess total return, and whether the candidate
+  outperformed the benchmark.
+- Does not label excess return as risk-adjusted alpha or a prediction of future
+  performance.
+
 ## Important research limitations
 
 This is a foundation, not a claim that a strategy is profitable or ready for
-paper deployment. MarketCostProfile deliberately has no built-in fee, spread,
+paper deployment. `MarketCostProfile` deliberately has no built-in fee, spread,
 slippage, or lot-size defaults: the caller must supply and document assumptions
 appropriate to the venue, instrument, data source, account tier and period.
 Quantity increments are user-supplied simulation constraints, not verified
@@ -90,8 +103,9 @@ Do not interpret a profile as an official broker fee schedule.
 
 Walk-forward evaluation here tests a fixed callback across chronological
 windows; it does not automatically optimize parameters inside each training
-fold. Parameter search, multiple-testing controls, bootstrap robustness,
-benchmark comparison and untouched final holdout remain future work.
+fold. Parameter search, multiple-testing controls, bootstrap robustness and an
+untouched final holdout remain future work. A buy-and-hold comparison is a
+baseline check, not proof of strategy quality.
 
 ## TradingKit and external research
 
@@ -117,7 +131,7 @@ validation evidence by themselves.
 Run the focused tests first:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/unit/test_backtest/test_research.py tests/unit/test_strategy/test_candidate.py -v
+.\.venv\Scripts\python.exe -m pytest tests/unit/test_backtest/test_research.py tests/unit/test_backtest/test_research_comparison.py tests/unit/test_strategy/test_candidate.py -v
 ```
 
 Then run the existing backtest/strategy suites and finally the full suite:
