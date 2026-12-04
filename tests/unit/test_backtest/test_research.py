@@ -2,13 +2,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nexustrade.core.models import OHLCV
 from nexustrade.backtest.research import (
     chronological_split,
     run_next_open_backtest,
     run_walk_forward,
     walk_forward_windows,
 )
+from nexustrade.core.models import OHLCV
 
 pytestmark = pytest.mark.unit
 
