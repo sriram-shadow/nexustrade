@@ -29,16 +29,19 @@ _SENSITIVE_PATTERNS = re.compile(
 )
 
 
-def _sanitize(config: dict[str, Any]) -> dict[str, Any]:
-    sanitized: dict[str, Any] = {}
-    for key, value in config.items():
-        if _SENSITIVE_PATTERNS.search(str(key)):
-            sanitized[key] = "***REDACTED***"
-        elif isinstance(value, dict):
-            sanitized[key] = _sanitize(value)
-        else:
-            sanitized[key] = value
-    return sanitized
+def _sanitize(config: Any) -> Any:
+    """Recursively redact sensitive keys in mappings, including mappings in lists."""
+    if isinstance(config, dict):
+        sanitized: dict[str, Any] = {}
+        for key, value in config.items():
+            if _SENSITIVE_PATTERNS.search(str(key)):
+                sanitized[key] = "***REDACTED***"
+            else:
+                sanitized[key] = _sanitize(value)
+        return sanitized
+    if isinstance(config, list):
+        return [_sanitize(item) for item in config]
+    return config
 
 
 _DEFAULT_CONFIG: dict[str, Any] = {
