@@ -14,6 +14,46 @@ from typing import Callable, Sequence
 from nexustrade.core.models import OHLCV
 
 
+SUPPORTED_MARKETS = frozenset({"us_equity", "india_equity", "forex", "crypto"})
+
+
+@dataclass(frozen=True)
+class MarketCostProfile:
+    """Caller-supplied research assumptions; no market defaults are implied.
+
+    Percentage fields are decimal fractions (0.001 means 0.1%). quantity_step
+    and minimum_quantity use the instrument's native units. For example, a
+    user may choose whole shares, a crypto increment, or a broker-specific FX
+    unit increment. These are simulation settings, not exchange rule discovery.
+    """
+
+    market: str
+    commission_pct: float
+    spread_pct: float
+    slippage_pct: float
+    quantity_step: float
+    minimum_quantity: float
+
+    def __post_init__(self) -> None:
+        if self.market not in SUPPORTED_MARKETS:
+            raise ValueError(f"Unsupported market: {self.market}")
+        values = (
+            self.commission_pct, self.spread_pct, self.slippage_pct,
+            self.quantity_step, self.minimum_quantity,
+        )
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("Market cost profile values must be finite")
+        if (
+            self.commission_pct < 0
+            or not 0 <= self.spread_pct < 1
+            or not 0 <= self.slippage_pct < 1
+            or self.spread_pct / 2 + self.slippage_pct >= 1
+            or self.quantity_step <= 0
+            or self.minimum_quantity <= 0
+        ):
+            raise ValueError("Invalid market cost profile values")
+
+
 @dataclass(frozen=True)
 class ChronologicalSplit:
     train: tuple[OHLCV, ...]
@@ -42,6 +82,8 @@ class ResearchResult:
     trades: list[dict[str, float | str | int]]
     start_index: int
     end_index: int
+    market: str | None = None
+    quantity_step: float = 0.0
 
 
 StrategyCallback = Callable[[Sequence[OHLCV], bool], str | None]
@@ -109,6 +151,8 @@ def run_next_open_backtest(
     commission_pct: float = 0.001,
     slippage_pct: float = 0.001,
     spread_pct: float = 0.0,
+    quantity_step: float = 0.0,
+    minimum_quantity: float = 0.0,
     start_index: int = 1,
     end_index: int | None = None,
 ) -> ResearchResult:
@@ -117,8 +161,12 @@ def run_next_open_backtest(
     strategy(history, has_position) is called before bar i opens and receives
     only data[:i]. It must return 'buy', 'sell', or None. Positions are sized
     with available cash; shorting and leverage are deliberately unsupported.
+    A zero quantity_step preserves the legacy fractional-quantity behavior.
     """
-    _validate_costs(initial_capital, commission_pct, slippage_pct, spread_pct)
+    _validate_costs(
+        initial_capital, commission_pct, slippage_pct, spread_pct,
+        quantity_step, minimum_quantity,
+    )
     bars = list(data)
     _validate_bars(bars)
     stop = len(bars) if end_index is None else end_index
@@ -132,8 +180,6 @@ def run_next_open_backtest(
     equity = [cash]
 
     for index in range(start_index, stop):
-        # Give callbacks isolated snapshots: OHLCV is mutable, so a strategy
-        # must not be able to alter the source bars used by later iterations.
         history = deepcopy(bars[:index])
         action = strategy(history, quantity > 0)
         if action not in (None, "buy", "sell"):
@@ -141,8 +187,9 @@ def run_next_open_backtest(
         open_price = bars[index].open
         if action == "buy" and quantity == 0:
             fill = open_price * (1 + spread_pct / 2 + slippage_pct)
-            quantity = cash / (fill * (1 + commission_pct))
-            if quantity > 0:
+            raw_quantity = cash / (fill * (1 + commission_pct))
+            quantity = _round_quantity(raw_quantity, quantity_step)
+            if quantity >= minimum_quantity and quantity > 0:
                 notional = quantity * fill
                 entry_fee = notional * commission_pct
                 cash -= notional + entry_fee
@@ -151,6 +198,8 @@ def run_next_open_backtest(
                     "side": "buy", "index": index, "price": fill,
                     "quantity": quantity, "commission": entry_fee,
                 })
+            else:
+                quantity = 0.0
         elif action == "sell" and quantity > 0:
             fill = open_price * (1 - spread_pct / 2 - slippage_pct)
             proceeds = quantity * fill
@@ -206,6 +255,32 @@ def run_next_open_backtest(
     )
 
 
+def run_market_backtest(
+    data: Sequence[OHLCV],
+    strategy: StrategyCallback,
+    profile: MarketCostProfile,
+    *,
+    initial_capital: float = 100_000.0,
+) -> ResearchResult:
+    """Run research using an explicit market cost and native quantity profile.
+
+    No fees, spreads, lot sizes, or minimum quantities are guessed. The caller
+    must supply assumptions appropriate to the data source and instrument.
+    """
+    result = run_next_open_backtest(
+        data, strategy,
+        initial_capital=initial_capital,
+        commission_pct=profile.commission_pct,
+        slippage_pct=profile.slippage_pct,
+        spread_pct=profile.spread_pct,
+        quantity_step=profile.quantity_step,
+        minimum_quantity=profile.minimum_quantity,
+    )
+    result.market = profile.market
+    result.quantity_step = profile.quantity_step
+    return result
+
+
 def run_walk_forward(
     data: Sequence[OHLCV],
     strategy: StrategyCallback,
@@ -228,7 +303,6 @@ def run_walk_forward(
     )
     results = []
     for window in windows:
-        # Include only past bars as warm-up; execution begins at the test open.
         fold = run_next_open_backtest(
             bars[:window.test_end], strategy,
             initial_capital=initial_capital,
@@ -242,16 +316,80 @@ def run_walk_forward(
     return results
 
 
+def run_market_walk_forward(
+    data: Sequence[OHLCV],
+    strategy: StrategyCallback,
+    profile: MarketCostProfile,
+    *,
+    train_size: int,
+    test_size: int,
+    step_size: int | None = None,
+    embargo_bars: int = 0,
+    initial_capital: float = 100_000.0,
+) -> list[ResearchResult]:
+    """Run chronological folds with the same explicit market profile per fold."""
+    results = run_walk_forward(
+        data, strategy,
+        train_size=train_size,
+        test_size=test_size,
+        step_size=step_size,
+        embargo_bars=embargo_bars,
+        initial_capital=initial_capital,
+        commission_pct=profile.commission_pct,
+        slippage_pct=profile.slippage_pct,
+        spread_pct=profile.spread_pct,
+    )
+    for result in results:
+        result.market = profile.market
+        result.quantity_step = profile.quantity_step
+    # Apply native quantity rounding consistently in each fold by rerunning
+    # through the low-level harness with the same fold boundaries.
+    bars = list(data)
+    windows = walk_forward_windows(
+        len(bars), train_size=train_size, test_size=test_size,
+        step_size=step_size, embargo_bars=embargo_bars,
+    )
+    rounded_results = []
+    for window in windows:
+        fold = run_next_open_backtest(
+            bars[:window.test_end], strategy,
+            initial_capital=initial_capital,
+            commission_pct=profile.commission_pct,
+            slippage_pct=profile.slippage_pct,
+            spread_pct=profile.spread_pct,
+            quantity_step=profile.quantity_step,
+            minimum_quantity=profile.minimum_quantity,
+            start_index=window.test_start,
+            end_index=window.test_end,
+        )
+        fold.market = profile.market
+        fold.quantity_step = profile.quantity_step
+        rounded_results.append(fold)
+    return rounded_results
+
+
+def _round_quantity(quantity: float, step: float) -> float:
+    if step == 0:
+        return quantity
+    # A tiny tolerance avoids losing a whole increment to binary float noise.
+    return math.floor(quantity / step + 1e-12) * step
+
+
 def _validate_costs(
-    capital: float, commission: float, slippage: float, spread: float
+    capital: float, commission: float, slippage: float, spread: float,
+    quantity_step: float = 0.0, minimum_quantity: float = 0.0,
 ) -> None:
-    if not all(math.isfinite(v) for v in (capital, commission, slippage, spread)):
-        raise ValueError("Capital and cost assumptions must be finite")
+    values = (capital, commission, slippage, spread, quantity_step, minimum_quantity)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Capital, costs, and quantity assumptions must be finite")
     if (
         capital <= 0 or commission < 0 or not 0 <= slippage < 1
         or not 0 <= spread < 1 or spread / 2 + slippage >= 1
+        or quantity_step < 0 or minimum_quantity < 0
+        or (quantity_step == 0 and minimum_quantity > 0)
+        or (quantity_step > 0 and minimum_quantity == 0)
     ):
-        raise ValueError("Invalid capital, commission, spread, or slippage assumption")
+        raise ValueError("Invalid capital, commission, spread, slippage, or quantity assumption")
 
 
 def _validate_bars(data: list[OHLCV]) -> None:
