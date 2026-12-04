@@ -1,4 +1,4 @@
-""""Smart data routing — selects the best provider per market/data-type.
+"""Smart data routing — selects the best provider per market/data-type.
 
 Reads routing config (market → provider priority list), checks provider
 health, and falls back on failure or invalid market data.
