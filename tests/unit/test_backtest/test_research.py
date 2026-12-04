@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 from nexustrade.core.models import OHLCV
 from nexustrade.backtest.research import (
     chronological_split,
