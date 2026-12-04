@@ -7,6 +7,7 @@ execution component.
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
@@ -131,8 +132,10 @@ def run_next_open_backtest(
     equity = [cash]
 
     for index in range(start_index, stop):
-        # No current/future bar data is passed to the strategy.
-        action = strategy(bars[:index], quantity > 0)
+        # Give callbacks isolated snapshots: OHLCV is mutable, so a strategy
+        # must not be able to alter the source bars used by later iterations.
+        history = deepcopy(bars[:index])
+        action = strategy(history, quantity > 0)
         if action not in (None, "buy", "sell"):
             raise ValueError("Strategy must return buy, sell, or None")
         open_price = bars[index].open
