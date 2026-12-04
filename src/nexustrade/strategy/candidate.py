@@ -66,12 +66,26 @@ class StrategyCandidate:
             raise ValueError("Entry and exit rules are both required")
         for rule in (*self.entry_rules, *self.exit_rules):
             _validate_rule(rule)
+        computed_id = self._calculate_id()
+        if self.candidate_id and self.candidate_id != computed_id:
+            raise ValueError("Candidate ID does not match its strategy definition")
         if not self.candidate_id:
-            canonical = json.dumps(
-                self.to_dict(include_id=False), sort_keys=True, separators=(",", ":")
-            )
-            object.__setattr__(
-                self, "candidate_id", hashlib.sha256(canonical.encode()).hexdigest()[:16]
+            object.__setattr__(self, "candidate_id", computed_id)
+
+    def _calculate_id(self) -> str:
+        # Lifecycle status is deliberately excluded: promotion must not change identity.
+        data = asdict(self)
+        data.pop("candidate_id", None)
+        data.pop("status", None)
+        canonical = json.dumps(
+            data, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+    def _assert_identity(self) -> None:
+        if self.candidate_id != self._calculate_id():
+            raise ValueError(
+                "Candidate definition changed after creation; create a new candidate version"
             )
 
     def to_strategy_definition(self) -> Any:
@@ -81,6 +95,7 @@ class StrategyCandidate:
         loaded by StrategyEngine.load_from_definition; this does not enable
         trading or bypass the candidate lifecycle.
         """
+        self._assert_identity()
         from nexustrade.strategy.parser import parse_strategy_from_dict
 
         return parse_strategy_from_dict({
@@ -98,6 +113,7 @@ class StrategyCandidate:
         })
 
     def to_dict(self, *, include_id: bool = True) -> dict[str, Any]:
+        self._assert_identity()
         data = asdict(self)
         data["status"] = self.status.value
         data["symbols"] = list(self.symbols)
@@ -193,6 +209,14 @@ class CandidateRegistry:
 
     def save(self, candidate: StrategyCandidate) -> None:
         items = {item.candidate_id: item for item in self.list()}
+        existing = items.get(candidate.candidate_id)
+        if existing is None and candidate.status != CandidateStatus.DRAFT:
+            raise ValueError("New candidates must start in draft status")
+        if existing is not None and candidate.status != existing.status:
+            raise ValueError("Use transition() to change candidate lifecycle status")
+        # Serialization also verifies that nested rule/metadata content has not
+        # been mutated since the candidate ID was calculated.
+        candidate.to_dict()
         items[candidate.candidate_id] = candidate
         self._write(items.values())
 
@@ -206,7 +230,9 @@ class CandidateRegistry:
                "entry_rules": tuple(current.entry_rules),
                "exit_rules": tuple(current.exit_rules)}
         )
-        self.save(updated)
+        items = {item.candidate_id: item for item in self.list()}
+        items[updated.candidate_id] = updated
+        self._write(items.values())
         return updated
 
     def execution_eligible(self, candidate_id: str) -> bool:
