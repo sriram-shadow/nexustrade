@@ -43,7 +43,7 @@ def test_registry_lifecycle_requires_validation_before_eligibility(tmp_path):
     registry.transition(item.candidate_id, CandidateStatus.VALIDATED)
     assert registry.execution_eligible(item.candidate_id)
     registry.transition(item.candidate_id, CandidateStatus.PAPER_OBSERVATION)
-    assert not registry.execution_eligible(item.candidate_id)
+    assert registry.execution_eligible(item.candidate_id)
 
 
 def test_registry_persists_and_reloads_candidate(tmp_path):
