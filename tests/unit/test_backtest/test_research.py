@@ -114,3 +114,8 @@ def test_research_rejects_invalid_spread_assumption():
         run_next_open_backtest(
             bars(5), lambda history, position: None, spread_pct=2.0
         )
+
+
+def test_walk_forward_rejects_overlapping_test_folds():
+    with pytest.raises(ValueError, match="overlapping"):
+        walk_forward_windows(30, train_size=10, test_size=8, step_size=4)
