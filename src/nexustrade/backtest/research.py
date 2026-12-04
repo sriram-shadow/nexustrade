@@ -293,6 +293,9 @@ def run_walk_forward(
     commission_pct: float = 0.001,
     slippage_pct: float = 0.001,
     spread_pct: float = 0.0,
+    quantity_step: float = 0.0,
+    minimum_quantity: float = 0.0,
+    market: str | None = None,
 ) -> list[ResearchResult]:
     """Evaluate fixed strategy rules on non-overlapping chronological test folds."""
     bars = list(data)
@@ -309,9 +312,13 @@ def run_walk_forward(
             commission_pct=commission_pct,
             slippage_pct=slippage_pct,
             spread_pct=spread_pct,
+            quantity_step=quantity_step,
+            minimum_quantity=minimum_quantity,
             start_index=window.test_start,
             end_index=window.test_end,
         )
+        fold.market = market
+        fold.quantity_step = quantity_step
         results.append(fold)
     return results
 
@@ -328,7 +335,7 @@ def run_market_walk_forward(
     initial_capital: float = 100_000.0,
 ) -> list[ResearchResult]:
     """Run chronological folds with the same explicit market profile per fold."""
-    results = run_walk_forward(
+    return run_walk_forward(
         data, strategy,
         train_size=train_size,
         test_size=test_size,
@@ -338,35 +345,10 @@ def run_market_walk_forward(
         commission_pct=profile.commission_pct,
         slippage_pct=profile.slippage_pct,
         spread_pct=profile.spread_pct,
+        quantity_step=profile.quantity_step,
+        minimum_quantity=profile.minimum_quantity,
+        market=profile.market,
     )
-    for result in results:
-        result.market = profile.market
-        result.quantity_step = profile.quantity_step
-    # Apply native quantity rounding consistently in each fold by rerunning
-    # through the low-level harness with the same fold boundaries.
-    bars = list(data)
-    windows = walk_forward_windows(
-        len(bars), train_size=train_size, test_size=test_size,
-        step_size=step_size, embargo_bars=embargo_bars,
-    )
-    rounded_results = []
-    for window in windows:
-        fold = run_next_open_backtest(
-            bars[:window.test_end], strategy,
-            initial_capital=initial_capital,
-            commission_pct=profile.commission_pct,
-            slippage_pct=profile.slippage_pct,
-            spread_pct=profile.spread_pct,
-            quantity_step=profile.quantity_step,
-            minimum_quantity=profile.minimum_quantity,
-            start_index=window.test_start,
-            end_index=window.test_end,
-        )
-        fold.market = profile.market
-        fold.quantity_step = profile.quantity_step
-        rounded_results.append(fold)
-    return rounded_results
-
 
 def _round_quantity(quantity: float, step: float) -> float:
     if step == 0:
