@@ -691,6 +691,9 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
     if name == "yahoo":
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
         return YahooFinanceAdapter(cfg)
+    if name == "deriv":
+        from nexustrade.data.adapters.deriv import DerivForexAdapter
+        return DerivForexAdapter(cfg)
     if name == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
         exchange_id = str(cfg.get("exchange_id", "binance"))
