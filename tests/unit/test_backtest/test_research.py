@@ -92,3 +92,21 @@ def test_research_rejects_unsorted_or_duplicate_bars():
     data = bars(4)
     with pytest.raises(ValueError):
         run_next_open_backtest([data[1], data[0], *data[2:]], lambda h, p: None)
+
+
+def test_spread_is_charged_separately_from_slippage():
+    strategy = lambda history, has_position: "buy" if not has_position else None
+    no_spread = run_next_open_backtest(
+        bars(5), strategy, commission_pct=0, slippage_pct=0, spread_pct=0
+    )
+    with_spread = run_next_open_backtest(
+        bars(5), strategy, commission_pct=0, slippage_pct=0, spread_pct=0.02
+    )
+    assert with_spread.final_value < no_spread.final_value
+
+
+def test_research_rejects_invalid_spread_assumption():
+    with pytest.raises(ValueError):
+        run_next_open_backtest(
+            bars(5), lambda history, position: None, spread_pct=2.0
+        )
