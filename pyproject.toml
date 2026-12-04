@@ -50,6 +50,7 @@ data = [
     "openbb>=4.3.0",
     "yfinance>=0.2.40",
     "ccxt>=4.4.0",
+    "websockets>=12.0",
 ]
 execution = [
     "alpaca-py>=0.30.0",
@@ -91,6 +92,7 @@ tradingview_mcp = "nexustrade.data.adapters.tradingview_mcp:TradingViewMCPAdapte
 ccxt = "nexustrade.data.adapters.ccxt_data:CCXTDataAdapter"
 broker_data = "nexustrade.data.adapters.broker_data:BrokerDataAdapter"
 yahoo = "nexustrade.data.adapters.yahoo:YahooFinanceAdapter"
+deriv = "nexustrade.data.adapters.deriv:DerivForexAdapter"
 
 [project.entry-points."nexustrade.brokers"]
 alpaca = "nexustrade.execution.backends.alpaca:AlpacaBackend"
