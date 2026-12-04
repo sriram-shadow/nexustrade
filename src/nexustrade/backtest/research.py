@@ -84,8 +84,8 @@ def walk_forward_windows(
     if min(n_bars, train_size, test_size) <= 0 or embargo_bars < 0:
         raise ValueError("Bar counts must be positive and embargo non-negative")
     step = test_size if step_size is None else step_size
-    if step <= 0:
-        raise ValueError("step_size must be positive")
+    if step < test_size:
+        raise ValueError("step_size must be at least test_size to avoid overlapping test folds")
     windows: list[WalkForwardWindow] = []
     train_start = 0
     train_end = train_size
