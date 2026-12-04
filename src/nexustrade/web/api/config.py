@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from nexustrade.core.config import load_config
 from nexustrade.runtime.state import get_runtime_state
 
 router = APIRouter()
@@ -51,10 +53,20 @@ _DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def _get_active_config() -> dict[str, Any]:
+    """Return runtime config, or load the selected YAML before runtime starts."""
     state = get_runtime_state()
     if state.config_snapshot:
         return state.config_snapshot
-    return copy.deepcopy(_DEFAULT_CONFIG)
+
+    config_path = os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
+    try:
+        return load_config(config_path).model_dump(mode="json")
+    except Exception:
+        logger.exception(
+            "Could not load configured YAML %s for the config endpoint",
+            config_path,
+        )
+        return copy.deepcopy(_DEFAULT_CONFIG)
 
 
 def _set_active_config(cfg: dict[str, Any]) -> None:
