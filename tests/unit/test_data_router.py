@@ -55,7 +55,7 @@ class MockProvider(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["us_equity", "crypto"]
+        return ["us_equity", "india_equity", "crypto", "forex"]
 
     async def get_ohlcv(self, symbol, timeframe, start, end) -> list[OHLCV]:
         if self._data is not None:
@@ -205,6 +205,34 @@ class TestDataRouter:
 
     def test_yahoo_declares_indian_equity_support(self):
         assert "india_equity" in YahooFinanceAdapter().supported_markets
+
+    @pytest.mark.parametrize("symbol", ["RELIANCE.NS", "TCS.BO", "INFY.NS"])
+    def test_indian_exchange_suffixes_are_detected(self, symbol):
+        router = DataRouter()
+        assert router._get_market_for_symbol(symbol) == "india_equity"
+
+    async def test_missing_india_route_does_not_fall_back_to_us_only_provider(self):
+        router = DataRouter()
+        us_only = FailingProvider()
+        router.register_provider(us_only)
+
+        with pytest.raises(DataProviderError, match="no configured provider supports the market"):
+            await router.get_quote("RELIANCE.NS")
+
+        assert router.provider_health["failing"]["consecutive_failures"] == 0
+
+    async def test_configured_route_filters_provider_without_market_support(self):
+        router = DataRouter()
+        us_only = FailingProvider()
+        india_provider = MockProvider("india")
+        router.register_provider(us_only)
+        router.register_provider(india_provider)
+        router.configure_routing({"india_equity": ["failing", "india"]})
+
+        result = await router.get_quote("TCS.BO")
+
+        assert result.source == "india"
+        assert router.provider_health["failing"]["consecutive_failures"] == 0
 
     async def test_indian_equity_quote_falls_back_from_openalgo_to_yahoo(self):
         symbol = "RELIANCE.NS"
