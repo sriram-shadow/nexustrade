@@ -127,6 +127,14 @@ class DataRouter(DataProviderInterface):
         normalized = symbol.strip().upper()
         if normalized.endswith((".NS", ".BO")):
             return "india_equity"
+        # Yahoo Finance encodes major FX pairs as six currency letters + "=X",
+        # for example EURUSD=X. Detect this before the generic US-equity default.
+        if (
+            len(normalized) == 8
+            and normalized.endswith("=X")
+            and normalized[:6].isalpha()
+        ):
+            return "forex"
         if "/" in normalized:
             parts = normalized.split("/")
             if len(parts) == 2 and len(parts[0]) == 3 and len(parts[1]) == 3:
