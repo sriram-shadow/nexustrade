@@ -19,8 +19,8 @@ order submission.
 - `to_strategy_definition()` to adapt a candidate to the existing YAML strategy
   engine without evaluating arbitrary Python or expressions.
 
-Only the `validated` state is eligible for consideration by a future
-human-approved paper workflow. Eligibility is not an order approval and does
+The `validated` and `paper_observation` states are eligible for consideration
+by a future human-approved paper workflow. Eligibility is not an order approval and does
 not authorize execution. The lifecycle is an audit/research gate, not a broker
 permission.
 
