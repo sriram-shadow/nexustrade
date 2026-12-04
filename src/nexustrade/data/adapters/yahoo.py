@@ -1,7 +1,7 @@
 """Yahoo Finance data adapter.
 
 Wraps the ``yfinance`` library to provide OHLCV bars, quotes, news,
-and fundamental data for US equities, crypto pairs, and forex.
+and fundamental data for US and Indian equities, crypto pairs, and forex.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class YahooFinanceAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["us_equity", "crypto", "forex"]
+        return ["us_equity", "india_equity", "crypto", "forex"]
 
     # -- required ------------------------------------------------------------
 
