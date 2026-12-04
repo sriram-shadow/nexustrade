@@ -9,6 +9,7 @@ from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
 from nexustrade.data.router import DataRouter
+from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
 
 
 UTC_NOW = datetime.now(timezone.utc)
@@ -201,6 +202,25 @@ class TestDataRouter:
         start = UTC_NOW - timedelta(days=30)
         result = await router.get_ohlcv("RELIANCE", "1d", start, UTC_NOW)
         assert result[0].source == "broker"
+
+    def test_yahoo_declares_indian_equity_support(self):
+        assert "india_equity" in YahooFinanceAdapter().supported_markets
+
+    async def test_indian_equity_quote_falls_back_from_openalgo_to_yahoo(self):
+        symbol = "RELIANCE.NS"
+        router = DataRouter(provider_failure_threshold=1)
+        openalgo = MockProvider("broker_data", healthy=False)
+        yahoo_quote = make_quote(symbol=symbol, source="yahoo")
+        yahoo = MockProvider("yahoo", quote_data=yahoo_quote)
+        router.register_provider(openalgo)
+        router.register_provider(yahoo)
+        router.configure_routing({"india_equity": ["broker_data", "yahoo"]})
+        router.set_symbol_market(symbol, "india_equity")
+
+        result = await router.get_quote(symbol)
+
+        assert result == yahoo_quote
+        assert router.provider_health["broker_data"]["cooling_down"] is True
 
     async def test_empty_result_tries_next_provider(self):
         router = DataRouter()
