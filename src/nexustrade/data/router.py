@@ -198,7 +198,10 @@ class DataRouter(DataProviderInterface):
 
     async def get_quote(self, symbol: str) -> Quote:
         failures: list[str] = []
-        providers = self._get_providers_for_symbol(symbol)
+        providers = [
+            provider for provider in self._get_providers_for_symbol(symbol)
+            if getattr(provider, "supports_quotes", True)
+        ]
         for provider in providers:
             try:
                 if not await self._provider_is_healthy(provider):
