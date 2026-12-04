@@ -48,6 +48,27 @@ def test_registry_lifecycle_requires_validation_before_eligibility(tmp_path):
     assert registry.execution_eligible(item.candidate_id)
 
 
+def test_registry_rejects_lifecycle_bypass_and_status_edits(tmp_path):
+    registry = CandidateRegistry(tmp_path / "candidates.json")
+    draft = candidate()
+    validated = StrategyCandidate(**{**draft.to_dict(), "status": "validated"})
+
+    with pytest.raises(ValueError, match="draft status"):
+        registry.save(validated)
+
+    registry.save(draft)
+    with pytest.raises(ValueError, match="transition"):
+        registry.save(validated)
+
+
+def test_candidate_detects_mutated_nested_rules():
+    item = candidate()
+    item.entry_rules[0]["value"] = 25
+
+    with pytest.raises(ValueError, match="changed after creation"):
+        item.to_dict()
+
+
 def test_registry_persists_and_reloads_candidate(tmp_path):
     path = tmp_path / "registry" / "candidates.json"
     registry = CandidateRegistry(path)
