@@ -106,10 +106,15 @@ data:
     - name: yahoo
       enabled: true
       priority: 2
+    - name: deriv
+      enabled: true
+      priority: 1
+      config: {}
   routing:
     us_equity: ["yahoo"]
     india_equity: ["broker_data", "yahoo"]
-    forex: ["yahoo"]
+    # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
+    forex: ["deriv", "yahoo"]
   cache:
     enabled: true
 
