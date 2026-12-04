@@ -207,7 +207,9 @@ class CandidateRegistry:
 
     def execution_eligible(self, candidate_id: str) -> bool:
         """Only validated candidates can be considered by a human-approved paper flow."""
-        return self.get(candidate_id).status == CandidateStatus.VALIDATED
+        return self.get(candidate_id).status in {
+            CandidateStatus.VALIDATED, CandidateStatus.PAPER_OBSERVATION
+        }
 
     def _write(self, candidates: Any) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
