@@ -65,3 +65,11 @@ def test_candidate_rejects_non_finite_rule_values():
             entry_rules=({"type": "indicator", "name": "rsi", "op": "<", "value": float("nan")},),
             exit_rules=({"type": "agent", "name": "risk", "direction": "sell"},),
         )
+
+
+def test_candidate_converts_to_existing_strategy_definition():
+    definition = candidate().to_strategy_definition()
+    assert definition.name == "RSI mean reversion"
+    assert definition.rules[0].symbols == ["AAPL"]
+    assert definition.rules[0].timeframes == ["1h"]
+    assert definition.rules[0].entry_conditions[0]["name"] == "rsi"
