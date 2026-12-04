@@ -1,12 +1,12 @@
 import pytest
 
 from nexustrade.strategy.candidate import (
-
-pytestmark = pytest.mark.unit
     CandidateRegistry,
     CandidateStatus,
     StrategyCandidate,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def candidate():
