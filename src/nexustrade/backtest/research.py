@@ -350,6 +350,7 @@ def run_market_walk_forward(
         market=profile.market,
     )
 
+
 def _round_quantity(quantity: float, step: float) -> float:
     if step == 0:
         return quantity
