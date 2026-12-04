@@ -72,6 +72,29 @@ class StrategyCandidate:
                 self, "candidate_id", hashlib.sha256(canonical.encode()).hexdigest()[:16]
             )
 
+    def to_strategy_definition(self) -> Any:
+        """Convert this candidate into the existing YAML strategy model.
+
+        Import is local to avoid a module cycle. The returned definition can be
+        loaded by StrategyEngine.load_from_definition; this does not enable
+        trading or bypass the candidate lifecycle.
+        """
+        from nexustrade.strategy.parser import parse_strategy_from_dict
+
+        return parse_strategy_from_dict({
+            "name": self.name,
+            "version": str(self.version),
+            "description": self.description,
+            "rules": [{
+                "name": self.name,
+                "description": self.description,
+                "entry_conditions": list(self.entry_rules),
+                "exit_conditions": list(self.exit_rules),
+                "symbols": list(self.symbols),
+                "timeframes": [self.timeframe],
+            }],
+        })
+
     def to_dict(self, *, include_id: bool = True) -> dict[str, Any]:
         data = asdict(self)
         data["status"] = self.status.value
@@ -110,8 +133,13 @@ def _validate_rule(rule: dict[str, Any], depth: int = 0) -> None:
             if not math.isfinite(float(rule["value"])):
                 raise ValueError("Rule values must be finite")
     elif kind == "agent":
-        if not isinstance(rule.get("name"), str) or not isinstance(rule.get("direction"), str):
-            raise ValueError("Agent rules require name and direction")
+        if not isinstance(rule.get("name"), str) or rule.get("direction") not in {
+            "buy", "strong_buy", "sell", "strong_sell", "hold"
+        }:
+            raise ValueError("Agent rules require a name and supported direction")
+        confidence = float(rule.get("min_confidence", 0.0))
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("Agent min_confidence must be between 0 and 1")
     elif kind == "signal_count":
         if rule.get("direction", "buy") not in {"buy", "sell"}:
             raise ValueError("signal_count direction must be buy or sell")
