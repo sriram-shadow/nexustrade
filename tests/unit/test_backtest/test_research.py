@@ -209,6 +209,7 @@ def test_market_walk_forward_uses_same_profile_and_does_not_replay_callback():
     from nexustrade.backtest.research import MarketCostProfile, run_market_walk_forward
 
     calls = []
+
     def strategy(history, has_position):
         calls.append(len(history))
         return "buy" if not has_position else None
@@ -229,3 +230,24 @@ def test_market_walk_forward_uses_same_profile_and_does_not_replay_callback():
     assert all(result.quantity_step == 1000.0 for result in results)
     # Each fold calls the callback only for its own test bars.
     assert len(calls) == sum(len(result.equity_curve) - 1 for result in results)
+
+
+def test_market_profile_skips_trade_below_minimum_native_quantity():
+    from nexustrade.backtest.research import MarketCostProfile, run_market_backtest
+
+    profile = MarketCostProfile(
+        market="forex",
+        commission_pct=0.0,
+        spread_pct=0.0,
+        slippage_pct=0.0,
+        quantity_step=1000.0,
+        minimum_quantity=1000.0,
+    )
+    result = run_market_backtest(
+        bars(4),
+        lambda history, has_position: "buy" if not has_position else None,
+        profile,
+        initial_capital=100.0,
+    )
+    assert result.trade_count == 0
+    assert result.final_value == 100.0
