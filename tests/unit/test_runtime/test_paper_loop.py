@@ -7,6 +7,7 @@ is hermetic (no network, no LLM).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -735,7 +736,6 @@ async def test_expired_persisted_pending_approval_is_not_restored(tmp_path):
 
     assert restored_loop.list_pending_approvals() == []
     assert restored_loop._approval_database_path is not None
-    import sqlite3
     with sqlite3.connect(restored_loop._approval_database_path) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM pending_approvals WHERE approval_id = ?",
