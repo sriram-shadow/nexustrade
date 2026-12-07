@@ -27,7 +27,9 @@ from nexustrade.core.config import (
     DataProviderEntry,
     ProviderReliabilityConfig,
 )
-from nexustrade.core.models import CompositeSignal, OHLCV, Quote, SignalDirection
+from nexustrade.core.models import (
+    CompositeSignal, OHLCV, Order, OrderSide, OrderType, Quote, SignalDirection,
+)
 from nexustrade.data.router import DataRouter
 from nexustrade.runtime.paper_loop import PaperTradingLoop
 from nexustrade.runtime.state import reset_runtime_state
@@ -649,3 +651,94 @@ async def test_pending_order_guard_allows_opposite_side_for_same_symbol():
     assert await loop._maybe_execute(sell, "us_equity", "corr-sell") == "pending"
     assert [item["side"] for item in loop.list_pending_approvals()] == ["buy", "sell"]
     loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pending_approvals_survive_loop_recreation_and_reject_removes_from_store(tmp_path):
+    cfg = _minimal_config()
+    cfg.execution.brokers[0].config["approval_database_path"] = str(
+        tmp_path / "pending-approvals.sqlite3"
+    )
+    first_loop = PaperTradingLoop(cfg, config_path="persistence-test.yaml")
+    first_loop.execution_engine.execute = AsyncMock()
+    first_loop.state.update_quote("AAPL", {"last": 100.0})
+    first_loop._portfolio_snapshot = AsyncMock(
+        return_value=SimpleNamespace(total_value=100_000.0)
+    )
+    first_loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
+        symbol="AAPL", approved=True, position_size=5.0,
+        stop_loss_price=98.0, take_profit_price=106.0,
+        risk_reward_ratio=3.0, max_loss_amount=10.0,
+        sizing_model="fixed_fraction", risk_debate_summary=None, warnings=[],
+    ))
+    first_loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+    first_loop.alerts.dispatch = AsyncMock()
+    composite = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="persist this approval", timestamp=datetime.now(UTC),
+    )
+
+    assert await first_loop._maybe_execute(composite, "us_equity", "persist-correlation") == "pending"
+    original = first_loop.list_pending_approvals()[0]
+
+    restored_loop = PaperTradingLoop(cfg, config_path="persistence-test.yaml")
+    restored = restored_loop.list_pending_approvals()
+
+    assert len(restored) == 1
+    assert restored[0]["approval_id"] == original["approval_id"]
+    assert restored[0]["symbol"] == "AAPL"
+    assert restored[0]["side"] == "buy"
+    assert restored[0]["quantity"] == 5.0
+    assert restored[0]["reasoning"] == "persist this approval"
+    assert restored_loop._find_pending_order("aapl", restored_loop._pending_approvals[
+        original["approval_id"]
+    ]["order"].side) == original["approval_id"]
+
+    result = await restored_loop.reject_pending_approval(original["approval_id"])
+    assert result["status"] == "rejected"
+
+    after_rejection = PaperTradingLoop(cfg, config_path="persistence-test.yaml")
+    assert after_rejection.list_pending_approvals() == []
+    first_loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_expired_persisted_pending_approval_is_not_restored(tmp_path):
+    cfg = _minimal_config()
+    cfg.execution.brokers[0].config["approval_database_path"] = str(
+        tmp_path / "expired-approvals.sqlite3"
+    )
+    loop = PaperTradingLoop(cfg, config_path="expiry-persistence-test.yaml")
+    order = Order(
+        symbol="AAPL", side=OrderSide.BUY, order_type=OrderType.MARKET,
+        quantity=1.0, price=100.0,
+    )
+    composite = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="expired approval", timestamp=datetime.now(UTC),
+    )
+    approval_id = "expired-approval"
+    item = {
+        "order": order,
+        "composite": composite,
+        "market": "us_equity",
+        "correlation_id": "expired-correlation",
+        "created_at": (datetime.now(UTC) - timedelta(minutes=31)).isoformat(),
+    }
+    loop._persist_pending_approval(approval_id, item)
+
+    restored_loop = PaperTradingLoop(cfg, config_path="expiry-persistence-test.yaml")
+
+    assert restored_loop.list_pending_approvals() == []
+    assert restored_loop._approval_database_path is not None
+    import sqlite3
+    with sqlite3.connect(restored_loop._approval_database_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM pending_approvals WHERE approval_id = ?",
+            (approval_id,),
+        ).fetchone()[0]
+    assert count == 0
