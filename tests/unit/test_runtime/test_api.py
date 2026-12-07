@@ -392,10 +392,24 @@ def test_runtime_initialize_constructs_runtime_without_starting_or_ticking(clien
     monkeypatch.setattr(config_module, "load_config", lambda path: config)
     monkeypatch.setattr(runtime_api, "get_running_loop", lambda: None)
 
+    runtime_state = SimpleNamespace()
+    runtime_state.update_account = lambda account: setattr(runtime_state, "account", account)
+    runtime_state.update_positions = lambda positions: setattr(runtime_state, "positions", positions)
+    broker = SimpleNamespace(
+        get_account=AsyncMock(return_value={
+            "cash": 100000.0, "initial_cash": 100000.0,
+            "positions_value": 0.0, "total_value": 100000.0,
+            "total_pnl": 0.0, "daily_pnl": 0.0,
+            "num_positions": 0, "num_trades": 0,
+        }),
+        get_positions=AsyncMock(return_value=[]),
+    )
     loop = SimpleNamespace(
         config_path="tests/fixtures/paper.yaml",
         is_running=False,
         list_pending_approvals=lambda: [],
+        broker=broker,
+        state=runtime_state,
     )
     create_loop = AsyncMock(return_value=loop)
     monkeypatch.setattr(runtime_api, "get_or_create_loop", create_loop)
@@ -415,16 +429,29 @@ def test_runtime_initialize_constructs_runtime_without_starting_or_ticking(clien
     create_loop.assert_awaited_once_with(
         config, config_path="tests/fixtures/paper.yaml"
     )
+    broker.get_account.assert_awaited_once_with()
+    broker.get_positions.assert_awaited_once_with()
+    assert runtime_state.account["cash"] == 100000.0
+    assert runtime_state.positions == []
     assert not hasattr(loop, "tick_once")
 
 
 def test_runtime_initialize_reuses_existing_runtime_without_starting_it(client, monkeypatch):
     from nexustrade.web.api import runtime as runtime_api
 
+    runtime_state = SimpleNamespace()
+    runtime_state.update_account = lambda account: setattr(runtime_state, "account", account)
+    runtime_state.update_positions = lambda positions: setattr(runtime_state, "positions", positions)
+    broker = SimpleNamespace(
+        get_account=AsyncMock(return_value={"cash": 100000.0, "initial_cash": 100000.0}),
+        get_positions=AsyncMock(return_value=[]),
+    )
     loop = SimpleNamespace(
         config_path="config/demo.yaml",
         is_running=False,
         list_pending_approvals=lambda: [{"approval_id": "approval-1"}],
+        broker=broker,
+        state=runtime_state,
     )
     monkeypatch.setattr(runtime_api, "get_running_loop", lambda: loop)
     create_loop = AsyncMock()
@@ -440,3 +467,6 @@ def test_runtime_initialize_reuses_existing_runtime_without_starting_it(client, 
         "pending_approvals": 1,
     }
     create_loop.assert_not_awaited()
+    broker.get_account.assert_awaited_once_with()
+    broker.get_positions.assert_awaited_once_with()
+    assert runtime_state.account["cash"] == 100000.0
