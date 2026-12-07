@@ -167,7 +167,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
     "unit: runs without any external service",
-    "integration: needs Redis, maybe Ollama, maybe broker APIs",
+    "integration: cross-component flows; external services are mocked unless explicitly opted in",
     "e2e: needs full stack running",
     "slow: takes > 30 seconds (LLM calls)",
 ]
