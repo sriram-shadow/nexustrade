@@ -204,15 +204,56 @@ def test_audit_log_and_alerts_feed(client):
     assert r.json()[0]["total_value"] == 100
 
 
-def test_runtime_status_and_tick_without_loop(client):
+def test_runtime_status_and_tick_without_loop(client, monkeypatch):
+    from nexustrade.core import config as config_module
+    from nexustrade.web.api import runtime as runtime_api
+
     r = client.get("/runtime")
     assert r.status_code == 200
     data = r.json()
     assert "is_running" in data
     assert data["loop_running"] is False
 
-    r = client.post("/runtime/tick")
-    assert r.status_code == 400
+    summary = SimpleNamespace(
+        correlation_id="tick-1",
+        symbols=1,
+        signals_emitted=0,
+        composite_signals=0,
+        orders_placed=0,
+        orders_blocked=0,
+        orders_pending=0,
+        duration_ms=1,
+        error=None,
+    )
+    loop = SimpleNamespace(
+        is_running=False,
+        state=SimpleNamespace(kill_switch_engaged=False, is_paused=False),
+        tick_once=AsyncMock(return_value=summary),
+    )
+    config = object()
+    monkeypatch.setattr(config_module, "load_config", lambda path: config)
+    monkeypatch.setattr(runtime_api, "get_running_loop", lambda: None)
+    create_loop = AsyncMock(return_value=loop)
+    monkeypatch.setattr(runtime_api, "get_or_create_loop", create_loop)
+
+    r = client.post("/runtime/tick", json={"config_path": "tests/fixtures/paper.yaml"})
+
+    assert r.status_code == 200
+    assert r.json() == {
+        "correlation_id": "tick-1",
+        "symbols": 1,
+        "signals_emitted": 0,
+        "composite_signals": 0,
+        "orders_placed": 0,
+        "orders_blocked": 0,
+        "orders_pending": 0,
+        "duration_ms": 1,
+        "error": None,
+    }
+    create_loop.assert_awaited_once_with(
+        config, config_path="tests/fixtures/paper.yaml"
+    )
+    loop.tick_once.assert_awaited_once_with()
 
 
 def test_kill_switch_endpoints(client):
