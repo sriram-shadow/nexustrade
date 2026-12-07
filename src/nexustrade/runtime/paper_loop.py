@@ -216,6 +216,21 @@ class PaperTradingLoop:
                 metadata={"approval_id": approval_id, "correlation_id": item["correlation_id"]},
             )
 
+    def _find_pending_order(self, symbol: str, side: OrderSide) -> str | None:
+        """Return the approval ID for an existing same-symbol, same-side order."""
+        normalized_symbol = symbol.strip().casefold()
+        for approval_id, item in self._pending_approvals.items():
+            pending_order = item["order"]
+            pending_side = pending_order.side
+            if isinstance(pending_side, str):
+                pending_side = OrderSide(pending_side.lower())
+            if (
+                pending_order.symbol.strip().casefold() == normalized_symbol
+                and pending_side == side
+            ):
+                return approval_id
+        return None
+
     def list_pending_approvals(self) -> list[dict[str, Any]]:
         """Return safe, JSON-ready summaries; executable objects stay private."""
         self._expire_pending_approvals()
@@ -692,6 +707,19 @@ class PaperTradingLoop:
 
         approval_id = uuid.uuid4().hex
         async with self._approval_lock:
+            self._expire_pending_approvals()
+            duplicate_id = self._find_pending_order(order.symbol, order.side)
+            if duplicate_id is not None:
+                self.state.record_audit(
+                    "order", "warn",
+                    f"Duplicate strategy order blocked: {side.value} {order.symbol} "
+                    f"already has pending approval {duplicate_id}",
+                    metadata={
+                        "correlation_id": correlation_id,
+                        "existing_approval_id": duplicate_id,
+                    },
+                )
+                return False
             if len(self._pending_approvals) >= 200:
                 self.state.record_audit(
                     "order", "warn",
@@ -930,6 +958,21 @@ async def submit_manual_order(
     approval_id = uuid.uuid4().hex
     async with loop._approval_lock:
         loop._expire_pending_approvals()
+        duplicate_id = loop._find_pending_order(order.symbol, order.side)
+        if duplicate_id is not None:
+            loop.state.record_audit(
+                "order", "warn",
+                f"Duplicate manual order blocked: {normalized_side} {symbol} "
+                f"already has pending approval {duplicate_id}",
+                metadata={
+                    "correlation_id": correlation_id,
+                    "existing_approval_id": duplicate_id,
+                },
+            )
+            raise ValueError(
+                f"A {normalized_side.upper()} order for {symbol} is already awaiting approval. "
+                "Review or reject the existing ticket before submitting another."
+            )
         if len(loop._pending_approvals) >= 200:
             raise RuntimeError("Pending approval queue is full; manual order was not queued.")
         loop._pending_approvals[approval_id] = {
