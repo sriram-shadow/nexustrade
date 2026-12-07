@@ -103,6 +103,17 @@ def _minimal_config() -> NexusTradeConfig:
     )
 
 
+def test_loop_passes_configured_portfolio_risk_to_validator():
+    cfg = _minimal_config()
+    cfg.risk.max_position_pct = 0.05
+    cfg.risk.max_portfolio_risk = 0.20
+
+    loop = PaperTradingLoop(cfg, config_path="portfolio-risk-config-test.yaml")
+
+    assert loop.risk_engine.config["max_portfolio_risk"] == pytest.approx(0.20)
+    assert loop.pre_trade_validator.max_portfolio_risk == pytest.approx(0.20)
+
+
 def test_loop_builds_data_router_from_application_config(monkeypatch):
     cfg = _minimal_config()
     cfg.data.providers = [DataProviderEntry(name="stub")]
