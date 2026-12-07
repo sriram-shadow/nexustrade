@@ -57,6 +57,51 @@ async def runtime_start(payload: StartPayload) -> dict[str, Any]:
     return {"status": "started", "config_path": payload.config_path}
 
 
+@router.post("/initialize")
+async def runtime_initialize(payload: StartPayload | None = None) -> dict[str, Any]:
+    """Construct the paper runtime without starting its scheduler or running a tick.
+
+    This initializes configured durable stores (including pending approvals)
+    and restores valid approval tickets. It does not fetch market data, create
+    signals, queue orders, or execute trades.
+    """
+    from nexustrade.core.config import load_config
+
+    existing = get_running_loop()
+    if existing is not None:
+        return {
+            "status": "already_initialized",
+            "config_path": existing.config_path,
+            "loop_running": existing.is_running,
+            "pending_approvals": len(existing.list_pending_approvals()),
+        }
+
+    config_path = (
+        payload.config_path
+        if payload is not None
+        else os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
+    )
+    try:
+        cfg = load_config(config_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"Config not found: {config_path}") from exc
+    except Exception as exc:
+        raise HTTPException(400, f"Invalid config: {exc}") from exc
+
+    try:
+        loop = await get_or_create_loop(cfg, config_path=config_path)
+    except Exception:
+        logger.exception("Failed to initialize paper runtime with config: %s", config_path)
+        raise HTTPException(500, "Paper runtime initialization failed") from None
+
+    return {
+        "status": "initialized",
+        "config_path": config_path,
+        "loop_running": loop.is_running,
+        "pending_approvals": len(loop.list_pending_approvals()),
+    }
+
+
 @router.post("/stop")
 async def runtime_stop() -> dict[str, Any]:
     loop = get_running_loop()
