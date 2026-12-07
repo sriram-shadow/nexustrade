@@ -488,23 +488,6 @@ class PaperTradingLoop:
         if callable(set_symbol_market):
             set_symbol_market(symbol, market)
 
-        try:
-            quote = await self.data_provider.get_quote(symbol)
-        except Exception:
-            logger.exception("Quote fetch failed for %s", symbol)
-            return None
-
-        if not quote or not math.isfinite(float(quote.last)) or quote.last <= 0:
-            self.state.record_audit(
-                "tick", "warn", f"No valid price for {symbol} from {self.data_provider.name}",
-                metadata={"correlation_id": correlation_id},
-            )
-            return None
-
-        self.state.update_quote(symbol, quote.to_dict())
-        mark_to_market = getattr(self.broker, "mark_to_market", None)
-        if callable(mark_to_market):
-            mark_to_market({symbol: float(quote.last)})
         timeframe = (
             self.config.scheduler.timeframes[0]
             if self.config.scheduler.timeframes else "1d"
@@ -517,10 +500,65 @@ class PaperTradingLoop:
             logger.exception("OHLCV fetch failed for %s", symbol)
             bars = []
 
+        # Candle-only feeds (for example, Deriv's public Forex feed) can
+        # support analysis, but must never be promoted into executable quotes.
+        # Prefer a validated live quote; otherwise use a recent candle close
+        # for agent context only and clear any older cached quote so that the
+        # order path cannot accidentally reuse it.
+        quote = None
+        try:
+            quote = await self.data_provider.get_quote(symbol)
+            if (
+                quote is None
+                or not math.isfinite(float(quote.last))
+                or quote.last <= 0
+            ):
+                quote = None
+        except Exception as exc:
+            logger.info("No executable quote for %s; checking candle-only analysis: %s", symbol, exc)
+
+        if quote is not None:
+            current_price = float(quote.last)
+            self.state.update_quote(symbol, quote.to_dict())
+            mark_to_market = getattr(self.broker, "mark_to_market", None)
+            if callable(mark_to_market):
+                mark_to_market({symbol: current_price})
+        else:
+            self.state.clear_quote(symbol)
+            latest_bar = bars[-1] if bars else None
+            max_bar_age = max(_interval_to_seconds(timeframe) * 4, 15 * 60)
+            bar_age = (
+                (end - latest_bar.timestamp).total_seconds()
+                if latest_bar is not None else float("inf")
+            )
+            if (
+                latest_bar is None
+                or not math.isfinite(float(latest_bar.close))
+                or latest_bar.close <= 0
+                or bar_age > max_bar_age
+                or bar_age < -60
+            ):
+                self.state.record_audit(
+                    "tick", "warn",
+                    f"No fresh quote or recent candle available for {symbol}; analysis skipped",
+                    metadata={"correlation_id": correlation_id},
+                )
+                return None
+            current_price = float(latest_bar.close)
+            self.state.record_audit(
+                "tick", "info",
+                f"Analysis-only candle price used for {symbol}; order placement disabled without a fresh quote",
+                metadata={
+                    "correlation_id": correlation_id,
+                    "source": latest_bar.source,
+                    "candle_timestamp": latest_bar.timestamp.isoformat(),
+                },
+            )
+
         portfolio = await self._portfolio_snapshot()
         context = MarketContext(
             symbol=symbol,
-            current_price=quote.last,
+            current_price=current_price,
             ohlcv={timeframe: bars},
             technicals={},
             news=[],
