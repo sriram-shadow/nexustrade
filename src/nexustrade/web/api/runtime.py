@@ -35,8 +35,21 @@ async def runtime_snapshot() -> dict[str, Any]:
     """Return a top-level snapshot of the runtime state."""
     state = get_runtime_state()
     snapshot = state.snapshot()
-    snapshot["loop_running"] = bool(get_running_loop() and get_running_loop().is_running)
+    loop = get_running_loop()
+    loop_running = bool(loop and loop.is_running)
+    # RuntimeState.is_running currently means constructed; expose scheduler
+    # activity consistently through both status fields.
+    snapshot["is_running"] = loop_running
+    snapshot["loop_running"] = loop_running
     return snapshot
+
+
+async def _refresh_initialized_account(loop: Any) -> None:
+    """Populate the dashboard snapshot from the broker without running a tick."""
+    account = await loop.broker.get_account()
+    positions = await loop.broker.get_positions()
+    loop.state.update_account(account)
+    loop.state.update_positions(positions)
 
 
 @router.post("/start")
@@ -69,6 +82,11 @@ async def runtime_initialize(payload: StartPayload | None = None) -> dict[str, A
 
     existing = get_running_loop()
     if existing is not None:
+        try:
+            await _refresh_initialized_account(existing)
+        except Exception:
+            logger.exception("Failed to refresh initialized paper account snapshot")
+            raise HTTPException(500, "Paper account snapshot refresh failed") from None
         return {
             "status": "already_initialized",
             "config_path": existing.config_path,
@@ -93,6 +111,12 @@ async def runtime_initialize(payload: StartPayload | None = None) -> dict[str, A
     except Exception:
         logger.exception("Failed to initialize paper runtime with config: %s", config_path)
         raise HTTPException(500, "Paper runtime initialization failed") from None
+
+    try:
+        await _refresh_initialized_account(loop)
+    except Exception:
+        logger.exception("Failed to refresh initialized paper account snapshot")
+        raise HTTPException(500, "Paper account snapshot initialization failed") from None
 
     return {
         "status": "initialized",
