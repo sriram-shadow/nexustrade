@@ -234,10 +234,16 @@ class MetricsCollector:
             with metrics.timer("order_latency", broker="alpaca"):
                 place_order(...)
         """
-        start = time.monotonic()
-        yield
-        duration = time.monotonic() - start
-        self.observe_latency(metric_name, labels, duration)
+        start_ns = time.perf_counter_ns()
+        try:
+            yield
+        finally:
+            # Use integer nanoseconds to avoid floating-point cancellation for
+            # very short operations. Keep the observation strictly positive,
+            # even on platforms where the measured interval is below clock
+            # resolution.
+            elapsed_ns = max(1, time.perf_counter_ns() - start_ns)
+            self.observe_latency(metric_name, labels, elapsed_ns / 1_000_000_000)
 
     # ------------------------------------------------------------------
     # Portfolio gauges

@@ -108,6 +108,7 @@ async def runtime_tick() -> dict[str, Any]:
         "composite_signals": summary.composite_signals,
         "orders_placed": summary.orders_placed,
         "orders_blocked": summary.orders_blocked,
+        "orders_pending": summary.orders_pending,
         "duration_ms": summary.duration_ms,
         "error": summary.error,
     }

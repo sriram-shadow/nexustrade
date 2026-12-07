@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # --- Sub-models ---
@@ -124,9 +124,33 @@ class CacheConfig(BaseModel):
     warm_on_start: bool = True
 
 
+class ProviderReliabilityConfig(BaseModel):
+    """Validation and failover tuning for market-data providers."""
+
+    quote_max_age_seconds: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False
+    )
+    failure_threshold: int = Field(default=2, ge=1)
+    cooldown_seconds: float = Field(
+        default=30.0, gt=0, allow_inf_nan=False
+    )
+
+    @field_validator(
+        "quote_max_age_seconds", "failure_threshold", "cooldown_seconds", mode="before"
+    )
+    @classmethod
+    def reject_boolean_values(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("provider reliability settings must not be boolean")
+        return value
+
+
 class DataConfig(BaseModel):
     providers: list[DataProviderEntry] = []
     routing: dict[str, list[str]] = {}  # market → provider priority list
+    provider_reliability: ProviderReliabilityConfig = Field(
+        default_factory=ProviderReliabilityConfig
+    )
     cache: CacheConfig = CacheConfig()
 
 

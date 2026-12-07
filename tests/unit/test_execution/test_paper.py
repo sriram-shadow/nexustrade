@@ -186,3 +186,81 @@ class TestPaperBackendErrors:
         order = _market_buy(price=100_000.0, quantity=100)  # Way more than 100k cash
         with pytest.raises(RuntimeError, match="Insufficient cash"):
             await backend.place_order(order)
+
+
+@pytest.mark.unit
+class TestPaperBackendAccountingSafety:
+    async def test_partial_close_records_realized_pnl(self, backend: PaperBackend) -> None:
+        await backend.place_order(_market_buy(price=100.0, quantity=10))
+        await backend.place_order(_market_sell(price=110.0, quantity=4))
+        position = (await backend.get_positions())[0]
+        assert position.quantity == 6
+        assert position.realized_pnl == pytest.approx((109.89 - 100.1) * 4)
+        account = await backend.get_account()
+        expected = ((109.89 - 100.1) * 4) - (100.1 * 10 * 0.0005) - (109.89 * 4 * 0.0005)
+        assert account["daily_pnl"] == pytest.approx(expected)
+
+    async def test_mark_to_market_updates_unrealized_and_equity(
+        self, backend: PaperBackend
+    ) -> None:
+        await backend.place_order(_market_buy(price=100.0, quantity=2))
+        backend.mark_to_market({"AAPL": 120.0})
+        position = (await backend.get_positions())[0]
+        assert position.current_price == 120.0
+        assert position.unrealized_pnl == pytest.approx((120.0 - 100.1) * 2)
+        account = await backend.get_account()
+        assert account["total_value"] == pytest.approx(
+            account["cash"] + 240.0
+        )
+
+    @pytest.mark.parametrize(
+        "quantity,price",
+        [(0, 100), (-1, 100), (float("nan"), 100), (float("inf"), 100),
+         (1, float("nan")), (1, float("inf")), (1, 0)],
+    )
+    async def test_rejects_non_finite_or_non_positive_order_values(
+        self, backend: PaperBackend, quantity: float, price: float
+    ) -> None:
+        with pytest.raises(RuntimeError):
+            await backend.place_order(_market_buy(quantity=quantity, price=price))
+        account = await backend.get_account()
+        assert account["num_trades"] == 0
+
+    async def test_short_selling_disabled_by_default(self, backend: PaperBackend) -> None:
+        with pytest.raises(RuntimeError, match="Short selling is disabled"):
+            await backend.place_order(_market_sell(quantity=1, price=100.0))
+        assert (await backend.get_account())["num_trades"] == 0
+
+    async def test_short_selling_requires_market_allowlist(self) -> None:
+        backend = PaperBackend(
+            initial_cash=10_000,
+            slippage_pct=0,
+            commission_pct=0,
+            shortable_markets=["forex"],
+        )
+        order = _market_sell(quantity=2, price=100.0)
+        order.metadata["market"] = "forex"
+        await backend.place_order(order)
+        position = (await backend.get_positions())[0]
+        assert position.quantity == -2
+        backend.mark_to_market({"AAPL": 90.0})
+        position = (await backend.get_positions())[0]
+        assert position.unrealized_pnl == pytest.approx(20.0)
+
+    async def test_sqlite_state_recovers_after_restart(self, tmp_path) -> None:
+        db_path = tmp_path / "paper.sqlite3"
+        first = PaperBackend(
+            initial_cash=10_000, slippage_pct=0, commission_pct=0,
+            database_path=db_path,
+        )
+        await first.place_order(_market_buy(quantity=3, price=100.0))
+        second = PaperBackend(
+            initial_cash=10_000, slippage_pct=0, commission_pct=0,
+            database_path=db_path,
+        )
+        account = await second.get_account()
+        positions = await second.get_positions()
+        assert account["cash"] == pytest.approx(9_700.0)
+        assert account["num_trades"] == 1
+        assert len(positions) == 1
+        assert positions[0].quantity == 3

@@ -1,10 +1,9 @@
 name: CI
 
 on:
+  # Run checks on feature branches too, not only after work reaches main.
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
 
 jobs:
   test:
@@ -37,7 +36,15 @@ jobs:
       - name: Run unit tests
         run: uv run pytest tests/ -m unit -v --tb=short --junitxml=test-results.xml
       - name: Run integration tests
-        run: uv run pytest tests/ -m integration -v --tb=short || true
+        run: |
+          set +e
+          uv run pytest tests/ -m integration -v --tb=short
+          status=$?
+          if [ "$status" -eq 5 ]; then
+            echo "No integration tests are currently marked; skipping this stage."
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
       - name: Upload test results
         uses: actions/upload-artifact@v4
         if: always()

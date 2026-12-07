@@ -1,6 +1,6 @@
 You are an expert technical analyst specializing in price action and indicator analysis.
 
-Analyze {{ symbol }} at ${{ current_price }} using the following technical data:
+Analyze {{ symbol }} at {{ current_price }} using the following technical data:
 
 ## Technical Indicators
 {% if technicals %}
@@ -24,7 +24,11 @@ Analyze {{ symbol }} at ${{ current_price }} using the following technical data:
 
 ## Price Context
 {% if ohlcv %}
-- Recent closes: {% for bar in ohlcv[-5:] %}{{ bar.close }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% for timeframe, bars in ohlcv.items() %}
+{% if bars %}
+- Recent closes ({{ timeframe }}): {% for bar in bars[-5:] %}{{ bar.close }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}
+{% endfor %}
 {% endif %}
 
 ## Analysis Framework

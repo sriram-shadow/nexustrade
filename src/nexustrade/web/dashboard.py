@@ -287,7 +287,7 @@ def page_live() -> None:
                     c for c in [
                         "timestamp", "correlation_id", "symbols",
                         "signals_emitted", "composite_signals",
-                        "orders_placed", "orders_blocked",
+                        "orders_placed", "orders_pending", "orders_blocked",
                         "duration_ms", "error",
                     ]
                     if c in df.columns
@@ -466,7 +466,7 @@ def page_agents() -> None:
 def page_orders() -> None:
     st.title("Orders & Trades")
 
-    tabs = st.tabs(["📋 Manual ticket", "📜 Order book", "✅ Fills (CSV export)"])
+    tabs = st.tabs(["📋 Manual ticket", "⏳ Pending approvals", "📜 Order book", "✅ Fills (CSV export)"])
 
     with tabs[0]:
         st.subheader("Manual order")
@@ -481,7 +481,7 @@ def page_orders() -> None:
             )
             market = st.selectbox("Market", ["us_equity", "crypto", "india_equity", "forex"])
             confirmed = st.checkbox(
-                "I confirm this is a paper-trading order. Real money requires explicit live mode."
+                "I confirm this is a simulated paper-trading order. No real orders are sent."
             )
             submitted = st.form_submit_button("Submit order", type="primary")
             if submitted:
@@ -498,9 +498,45 @@ def page_orders() -> None:
                         payload["price"] = float(price)
                     r = _api_post("/orders/manual", payload)
                     if not _show_error(r):
-                        st.success(f"Filled: {r}")
+                        st.success(f"Order submitted for approval: {r}")
 
     with tabs[1]:
+        st.subheader("Orders awaiting your approval")
+        st.warning("Manual and strategy orders will not execute unless you approve them. Approval rechecks the quote, portfolio, and risk limits.")
+        pending = _api_get("/orders/pending")
+        if isinstance(pending, list) and pending:
+            for item in pending:
+                approval_id = item.get("approval_id", "")
+                with st.container(border=True):
+                    cols = st.columns([1, 1, 1, 1, 1])
+                    cols[0].markdown(f"**{item.get('symbol', '—')}**")
+                    cols[1].markdown(f"{str(item.get('side', '—')).upper()} · {item.get('quantity', 0)}")
+                    cols[2].markdown(f"Price: {item.get('price', '—')}")
+                    cols[3].markdown(f"Confidence: {item.get('confidence', 0):.2f}")
+                    cols[4].caption(f"Market: {item.get('market', '—')}")
+                    st.caption(
+                        f"Stop loss: {item.get('stop_loss') or '—'} · "
+                        f"Take profit: {item.get('take_profit') or '—'} · "
+                        f"Created: {_ts_short(item.get('created_at'))}"
+                    )
+                    st.caption(item.get("reasoning", ""))
+                    actions = st.columns(2)
+                    if actions[0].button("Approve & paper fill", key=f"approve_{approval_id}", type="primary"):
+                        result = _api_post(f"/orders/pending/{approval_id}/approve")
+                        if not _show_error(result):
+                            st.success(f"Paper fill completed: {result}")
+                            st.rerun()
+                    if actions[1].button("Reject", key=f"reject_{approval_id}"):
+                        result = _api_post(f"/orders/pending/{approval_id}/reject")
+                        if not _show_error(result):
+                            st.info("Pending order rejected.")
+                            st.rerun()
+        elif isinstance(pending, dict) and _show_error(pending):
+            pass
+        else:
+            st.info("No strategy orders are waiting for approval.")
+
+    with tabs[2]:
         orders = _api_get("/orders", limit=200)
         if isinstance(orders, list) and orders:
             df = pd.DataFrame(orders)
@@ -511,7 +547,7 @@ def page_orders() -> None:
         else:
             st.info("No orders yet.")
 
-    with tabs[2]:
+    with tabs[3]:
         fills = _api_get("/orders/fills", limit=500)
         if isinstance(fills, list) and fills:
             df = pd.DataFrame(fills)
@@ -837,8 +873,65 @@ def page_health() -> None:
     )
 
     st.divider()
+    st.subheader("Market-data providers")
+    provider_health = _api_get("/health/providers")
+    if isinstance(provider_health, dict) and "_error" not in provider_health:
+        st.caption(
+            f"Provider status: {provider_health.get('status', 'unknown')} · "
+            f"{provider_health.get('provider_count', 0)} registered"
+        )
+        providers = provider_health.get("providers", {})
+        if providers:
+            rows = [
+                {
+                    "Provider": name,
+                    "Status": details.get("status", "unknown"),
+                    "Consecutive failures": details.get("consecutive_failures", 0),
+                    "Cooldown remaining (s)": details.get("cooldown_remaining_seconds", 0),
+                    "Last error": details.get("last_error") or "—",
+                }
+                for name, details in providers.items()
+            ]
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        elif provider_health.get("status") == "not_started":
+            st.info("Start the paper-trading loop to inspect registered data providers.")
+        else:
+            st.info("No provider health data is available yet.")
+    else:
+        _show_error(provider_health)
+
+    st.subheader("Recent provider events")
+    provider_events = _api_get("/health/providers/events", limit=50)
+    if isinstance(provider_events, dict) and "_error" not in provider_events:
+        events = provider_events.get("events", [])
+        if events:
+            event_rows = [
+                {
+                    "Time (UTC)": event.get("timestamp", ""),
+                    "Provider": event.get("provider", ""),
+                    "Event": event.get("event", ""),
+                    "Status": event.get("status", ""),
+                    "Failures": event.get("consecutive_failures", 0),
+                    "Details": event.get("message", ""),
+                }
+                for event in events
+            ]
+            st.dataframe(
+                pd.DataFrame(event_rows),
+                use_container_width=True,
+                hide_index=True,
+            )
+        elif provider_events.get("status") == "not_started":
+            st.info("Provider event history will appear after the paper loop starts.")
+        else:
+            st.info("No provider health events recorded.")
+    else:
+        _show_error(provider_events)
+
+    st.divider()
     st.subheader("Service detail")
-    st.json({"overall": overall, "redis": redis, "llm": llm})
+    st.json({"overall": overall, "redis": redis, "llm": llm,
+             "providers": provider_health, "provider_events": provider_events})
 
 
 # ---------------------------------------------------------------------------

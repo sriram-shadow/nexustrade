@@ -37,6 +37,7 @@ dependencies = [
     "rich>=13.7.0",
     "httpx>=0.27.0",
     "tenacity>=9.0.0",
+    "websockets>=12.0",
 ]
 
 [project.optional-dependencies]
@@ -91,6 +92,7 @@ tradingview_mcp = "nexustrade.data.adapters.tradingview_mcp:TradingViewMCPAdapte
 ccxt = "nexustrade.data.adapters.ccxt_data:CCXTDataAdapter"
 broker_data = "nexustrade.data.adapters.broker_data:BrokerDataAdapter"
 yahoo = "nexustrade.data.adapters.yahoo:YahooFinanceAdapter"
+deriv = "nexustrade.data.adapters.deriv:DerivForexAdapter"
 
 [project.entry-points."nexustrade.brokers"]
 alpaca = "nexustrade.execution.backends.alpaca:AlpacaBackend"
@@ -165,7 +167,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
     "unit: runs without any external service",
-    "integration: needs Redis, maybe Ollama, maybe broker APIs",
+    "integration: cross-component flows; external services are mocked unless explicitly opted in",
     "e2e: needs full stack running",
     "slow: takes > 30 seconds (LLM calls)",
 ]

@@ -123,7 +123,7 @@ class TestIBBackendNoLibrary:
         from nexustrade.execution.backends.ib import IBBackend
 
         backend = IBBackend()
-        result = asyncio.get_event_loop().run_until_complete(backend.health_check())
+        result = asyncio.run(backend.health_check())
         # Either _HAS_IB is False or _ib is None — both return False
         assert result is False
 

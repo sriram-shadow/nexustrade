@@ -23,6 +23,27 @@ class TestPromptLoader:
         assert "AAPL" in prompt
         assert "185.5" in prompt
 
+    def test_technical_analyst_accepts_timeframe_keyed_ohlcv(self):
+        loader = PromptLoader(PROMPTS_DIR)
+        prompt = loader.render_agent_prompt(
+            "technical_analyst",
+            symbol="AAPL",
+            current_price=101.0,
+            technicals={},
+            fundamentals={},
+            news=[],
+            ohlcv={
+                "1d": [
+                    {"close": 100.0},
+                    {"close": 101.0},
+                ],
+                "1h": [{"close": 99.5}],
+            },
+        )
+
+        assert "Recent closes (1d): 100.0, 101.0" in prompt
+        assert "Recent closes (1h): 99.5" in prompt
+
     def test_load_debate_template(self):
         loader = PromptLoader(PROMPTS_DIR)
         prompt = loader.render_debate_prompt(

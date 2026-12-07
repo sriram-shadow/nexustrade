@@ -133,3 +133,27 @@ class TestPreTradeValidator:
 
         assert approved is False
         assert any("positive" in w for w in warnings)
+
+    def test_nan_quantity_rejected(self):
+        validator = PreTradeValidator({})
+        order = _make_order(quantity=float("nan"))
+        approved, warnings = validator.validate(
+            order, _make_portfolio(), {"current_price": 150.0}
+        )
+        assert approved is False
+
+    def test_infinite_quantity_rejected(self):
+        validator = PreTradeValidator({})
+        order = _make_order(quantity=float("inf"))
+        approved, warnings = validator.validate(
+            order, _make_portfolio(), {"current_price": 150.0}
+        )
+        assert approved is False
+
+    def test_invalid_market_price_rejected(self):
+        validator = PreTradeValidator({})
+        order = _make_order(quantity=10)
+        approved, warnings = validator.validate(
+            order, _make_portfolio(), {"current_price": float("nan")}
+        )
+        assert approved is False

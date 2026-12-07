@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from unittest.mock import AsyncMock
+from types import SimpleNamespace
 
 from nexustrade.runtime.state import (
     AlertRecord,
@@ -135,6 +137,30 @@ def test_orders_endpoints(client):
     assert r.json()[0]["order_id"] == "o1"
 
 
+def test_manual_order_endpoint_returns_pending_not_filled(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    monkeypatch.setattr(
+        orders_api, "submit_manual_order",
+        AsyncMock(return_value={
+            "approval_id": "approval-manual-1",
+            "status": "pending",
+            "symbol": "AAPL",
+            "side": "buy",
+            "quantity": 1.0,
+            "price": 100.0,
+        }),
+    )
+
+    response = client.post("/orders/manual", json={
+        "symbol": "AAPL", "side": "buy", "quantity": 1,
+    })
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["approval_id"] == "approval-manual-1"
+
+
 def test_manual_order_rejected_without_running_loop(client):
     r = client.post("/orders/manual", json={
         "symbol": "AAPL", "side": "buy", "quantity": 1,
@@ -204,3 +230,113 @@ def test_backtest_list_empty(client):
     r = client.get("/backtest")
     assert r.status_code == 200
     assert r.json() == {}
+
+
+def test_provider_health_endpoint_reports_not_started(client, monkeypatch):
+    from nexustrade.runtime import paper_loop
+
+    monkeypatch.setattr(paper_loop, "get_running_loop", lambda: None)
+    response = client.get("/health/providers")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_started",
+        "provider_count": 0,
+        "providers": {},
+    }
+
+
+
+def test_provider_health_events_endpoint_reports_not_started(client, monkeypatch):
+    from nexustrade.runtime import paper_loop
+
+    monkeypatch.setattr(paper_loop, "get_running_loop", lambda: None)
+    response = client.get("/health/providers/events")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_started",
+        "event_count": 0,
+        "events": [],
+    }
+
+
+def test_provider_health_events_endpoint_returns_recent_events(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from nexustrade.data.router import DataRouter
+    from nexustrade.runtime import paper_loop
+
+    router = DataRouter(provider_failure_threshold=2)
+    router._provider_health.record_failure("primary", "network timeout")
+    monkeypatch.setattr(
+        paper_loop, "get_running_loop",
+        lambda: SimpleNamespace(data_provider=router),
+    )
+
+    response = client.get("/health/providers/events?limit=1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["event_count"] == 1
+    assert payload["events"][0]["provider"] == "primary"
+    assert payload["events"][0]["event"] == "failure"
+
+
+@pytest.mark.parametrize("limit", [0, 201])
+def test_provider_health_events_endpoint_rejects_invalid_limit(client, limit):
+    response = client.get("/health/providers/events", params={"limit": limit})
+    assert response.status_code == 400
+
+
+@pytest.mark.unit
+def test_pending_approval_list_endpoint(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    pending = [{"approval_id": "approval-1", "symbol": "AAPL", "side": "buy"}]
+    monkeypatch.setattr(
+        orders_api, "get_running_loop",
+        lambda: SimpleNamespace(list_pending_approvals=lambda: pending),
+    )
+
+    response = client.get("/orders/pending")
+
+    assert response.status_code == 200
+    assert response.json() == pending
+
+
+@pytest.mark.unit
+def test_pending_approval_endpoint_calls_runtime_gate(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    runtime = SimpleNamespace(
+        approve_pending_approval=AsyncMock(return_value={
+            "approval_id": "approval-1", "status": "filled",
+        })
+    )
+    monkeypatch.setattr(orders_api, "get_running_loop", lambda: runtime)
+
+    response = client.post("/orders/pending/approval-1/approve")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "filled"
+    runtime.approve_pending_approval.assert_awaited_once_with("approval-1")
+
+
+@pytest.mark.unit
+def test_pending_approval_reject_endpoint_calls_runtime_gate(client, monkeypatch):
+    from nexustrade.web.api import orders as orders_api
+
+    runtime = SimpleNamespace(
+        reject_pending_approval=AsyncMock(return_value={
+            "approval_id": "approval-1", "status": "rejected",
+        })
+    )
+    monkeypatch.setattr(orders_api, "get_running_loop", lambda: runtime)
+
+    response = client.post("/orders/pending/approval-1/reject")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "rejected"
+    runtime.reject_pending_approval.assert_awaited_once_with("approval-1")

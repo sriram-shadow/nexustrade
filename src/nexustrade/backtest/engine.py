@@ -1,28 +1,19 @@
-"""Backtest engine — historical replay through the full pipeline.
-
-Replays historical data through the agent → risk → execution pipeline,
-tracking positions and computing performance metrics.
-"""
+"""Backtest engine — historical replay with explicit trading-cost accounting."""
 
 from __future__ import annotations
 
-import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from nexustrade.backtest.metrics import BacktestMetrics, compute_metrics
-from nexustrade.core.models import (
-    OHLCV,
-    PortfolioState,
-    Position,
-)
-
-logger = logging.getLogger(__name__)
+from nexustrade.core.models import OHLCV, PortfolioState, Position
 
 
 @dataclass
 class BacktestResult:
     """Result of a backtest run."""
+
     strategy_name: str
     symbol: str
     start_date: str
@@ -36,14 +27,11 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """Replays historical data and executes the trading pipeline.
+    """Replay one symbol with long-only entries, exits, fees, and slippage.
 
-    For each decision point:
-    1. Build MarketContext from historical data
-    2. Run agents to generate signals (optional — can use pre-computed)
-    3. Apply strategy rules
-    4. Execute through paper backend
-    5. Track portfolio state
+    Strategy callbacks are evaluated once per bar and may return buy, sell,
+    or None. Open positions are marked to close and liquidated at the final
+    bar, with exit costs reflected in final equity.
     """
 
     def __init__(
@@ -52,9 +40,41 @@ class BacktestEngine:
         commission_pct: float = 0.001,
         slippage_pct: float = 0.001,
     ) -> None:
-        self._initial_capital = initial_capital
-        self._commission_pct = commission_pct
-        self._slippage_pct = slippage_pct
+        values = {
+            "initial_capital": initial_capital,
+            "commission_pct": commission_pct,
+            "slippage_pct": slippage_pct,
+        }
+        for name, value in values.items():
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+        if initial_capital <= 0:
+            raise ValueError("initial_capital must be positive")
+        if commission_pct < 0:
+            raise ValueError("commission_pct cannot be negative")
+        if not 0 <= slippage_pct < 1:
+            raise ValueError("slippage_pct must be between 0 and 1")
+        self._initial_capital = float(initial_capital)
+        self._commission_pct = float(commission_pct)
+        self._slippage_pct = float(slippage_pct)
+
+    @staticmethod
+    def _validate_data(data: list[OHLCV]) -> None:
+        """Reject malformed bars before they can corrupt accounting."""
+        if len({bar.symbol for bar in data}) != 1:
+            raise ValueError("A backtest run must contain exactly one symbol")
+        for index, bar in enumerate(data):
+            for field_name in ("open", "high", "low", "close", "volume"):
+                if not math.isfinite(getattr(bar, field_name)):
+                    raise ValueError(f"Bar {index} has non-finite {field_name}")
+            if min(bar.open, bar.high, bar.low, bar.close) <= 0:
+                raise ValueError(f"Bar {index} has a non-positive price")
+            if bar.volume < 0:
+                raise ValueError(f"Bar {index} has negative volume")
+            if bar.high < max(bar.open, bar.close, bar.low):
+                raise ValueError(f"Bar {index} has an invalid high")
+            if bar.low > min(bar.open, bar.close, bar.high):
+                raise ValueError(f"Bar {index} has an invalid low")
 
     def run(
         self,
@@ -62,135 +82,117 @@ class BacktestEngine:
         strategy_fn: Any = None,
         strategy_name: str = "backtest",
     ) -> BacktestResult:
-        """Run a backtest on historical OHLCV data.
-
-        Args:
-            data: List of OHLCV bars sorted by timestamp
-            strategy_fn: Optional callable(bar, position, portfolio) -> "buy"|"sell"|None
-            strategy_name: Name for the backtest result
-
-        Returns:
-            BacktestResult with metrics
-        """
+        """Run a backtest on historical OHLCV bars for a single symbol."""
         if not data:
             return self._empty_result(strategy_name)
 
-        data = sorted(data, key=lambda b: b.timestamp)
+        data = sorted(data, key=lambda bar: bar.timestamp)
+        self._validate_data(data)
         symbol = data[0].symbol
-
         cash = self._initial_capital
         position: Position | None = None
         equity_curve = [self._initial_capital]
         trades: list[dict[str, Any]] = []
 
         for i, bar in enumerate(data):
-            # Default strategy: use provided function or buy-and-hold
             action = None
-            if strategy_fn:
+            if strategy_fn is not None:
                 portfolio = PortfolioState(
                     cash=cash,
                     positions=[position] if position else [],
-                    total_value=cash + (position.quantity * bar.close if position else 0),
-                    daily_pnl=0, total_pnl=0, open_orders=[],
+                    total_value=cash + (position.quantity * bar.close if position else 0.0),
+                    daily_pnl=0.0, total_pnl=0.0, open_orders=[],
                 )
                 action = strategy_fn(bar, position, portfolio)
+                if action not in (None, "buy", "sell"):
+                    raise ValueError(
+                        "strategy_fn must return buy, sell, or None; "
+                        f"got {action!r}"
+                    )
 
-            # Execute action
             if action == "buy" and position is None:
-                # Buy
-                price = bar.close * (1 + self._slippage_pct)
-                max_qty = (cash * 0.95) / price  # Use 95% of cash
-                qty = int(max_qty)
-                if qty > 0:
-                    cost = qty * price
-                    commission = cost * self._commission_pct
-                    cash -= cost + commission
+                execution_price = bar.close * (1 + self._slippage_pct)
+                max_qty = (cash * 0.95) / (
+                    execution_price * (1 + self._commission_pct)
+                )
+                quantity = int(max_qty)
+                if quantity > 0:
+                    notional = quantity * execution_price
+                    entry_commission = notional * self._commission_pct
+                    cash -= notional + entry_commission
                     position = Position(
-                        symbol=symbol, quantity=qty,
-                        avg_entry_price=price, current_price=bar.close,
-                        unrealized_pnl=0, broker="backtest", market="",
+                        symbol=symbol, quantity=quantity,
+                        avg_entry_price=execution_price, current_price=bar.close,
+                        unrealized_pnl=0.0, broker="backtest", market="",
                     )
                     trades.append({
-                        "type": "buy", "price": price, "qty": qty,
-                        "commission": commission,
-                        "entry_date": bar.timestamp.isoformat(),
-                        "bar_index": i,
+                        "type": "buy", "price": execution_price, "qty": quantity,
+                        "commission": entry_commission,
+                        "entry_date": bar.timestamp.isoformat(), "bar_index": i,
                     })
 
             elif action == "sell" and position is not None:
-                # Sell
-                price = bar.close * (1 - self._slippage_pct)
-                revenue = position.quantity * price
-                commission = revenue * self._commission_pct
-                pnl = revenue - (position.quantity * position.avg_entry_price) - commission
-                cash += revenue - commission
+                cash, position = self._close_position(cash, position, bar, trades)
 
-                # Find matching buy trade and update
-                for t in reversed(trades):
-                    if t["type"] == "buy" and "pnl" not in t:
-                        t["exit_date"] = bar.timestamp.isoformat()
-                        t["exit_price"] = price
-                        t["pnl"] = pnl
-                        break
-
-                position = None
-
-            # Update equity curve
             portfolio_value = cash
             if position is not None:
                 position.current_price = bar.close
-                position.unrealized_pnl = (bar.close - position.avg_entry_price) * position.quantity
+                position.unrealized_pnl = (
+                    bar.close - position.avg_entry_price
+                ) * position.quantity
                 portfolio_value += position.quantity * bar.close
-
             equity_curve.append(portfolio_value)
 
-        # Close any open position at last bar
-        if position is not None and data:
-            last_bar = data[-1]
-            price = last_bar.close * (1 - self._slippage_pct)
-            revenue = position.quantity * price
-            commission = revenue * self._commission_pct
-            pnl = revenue - (position.quantity * position.avg_entry_price) - commission
-            cash += revenue - commission
+        # Replace the last close mark with actual liquidation value, including costs.
+        if position is not None:
+            cash, position = self._close_position(cash, position, data[-1], trades)
+            equity_curve[-1] = cash
 
-            for t in reversed(trades):
-                if t["type"] == "buy" and "pnl" not in t:
-                    t["exit_date"] = last_bar.timestamp.isoformat()
-                    t["exit_price"] = price
-                    t["pnl"] = pnl
-                    break
-
-        final_value = equity_curve[-1]
-        completed_trades = [t for t in trades if "pnl" in t]
+        completed_trades = [trade for trade in trades if "pnl" in trade]
         metrics = compute_metrics(equity_curve, completed_trades, self._initial_capital)
-
         return BacktestResult(
-            strategy_name=strategy_name,
-            symbol=symbol,
+            strategy_name=strategy_name, symbol=symbol,
             start_date=data[0].timestamp.isoformat(),
             end_date=data[-1].timestamp.isoformat(),
-            initial_capital=self._initial_capital,
-            final_value=final_value,
-            metrics=metrics,
-            equity_curve=equity_curve,
-            trades=completed_trades,
+            initial_capital=self._initial_capital, final_value=cash,
+            metrics=metrics, equity_curve=equity_curve, trades=completed_trades,
         )
+
+    def _close_position(
+        self, cash: float, position: Position, bar: OHLCV,
+        trades: list[dict[str, Any]],
+    ) -> tuple[float, None]:
+        """Close a long position and record P&L net of both entry and exit fees."""
+        execution_price = bar.close * (1 - self._slippage_pct)
+        revenue = position.quantity * execution_price
+        exit_commission = revenue * self._commission_pct
+        entry_notional = position.quantity * position.avg_entry_price
+        cash += revenue - exit_commission
+        for trade in reversed(trades):
+            if trade["type"] == "buy" and "pnl" not in trade:
+                trade.update({
+                    "exit_date": bar.timestamp.isoformat(),
+                    "exit_price": execution_price,
+                    "exit_commission": exit_commission,
+                    "pnl": (
+                        revenue - exit_commission - entry_notional
+                        - trade["commission"]
+                    ),
+                })
+                break
+        return cash, None
 
     def run_buy_and_hold(
         self, data: list[OHLCV], strategy_name: str = "buy_and_hold"
     ) -> BacktestResult:
         """Run a buy-and-hold backtest (buy on first bar, sell on last)."""
         def strategy(bar, position, portfolio):
-            if position is None:
-                return "buy"
-            return None
-
+            return "buy" if position is None else None
         return self.run(data, strategy_fn=strategy, strategy_name=strategy_name)
 
     def _empty_result(self, name: str) -> BacktestResult:
         return BacktestResult(
             strategy_name=name, symbol="", start_date="", end_date="",
-            initial_capital=self._initial_capital,
-            final_value=self._initial_capital,
+            initial_capital=self._initial_capital, final_value=self._initial_capital,
             metrics=BacktestMetrics(), equity_curve=[], trades=[],
         )

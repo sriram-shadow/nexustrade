@@ -25,15 +25,7 @@ except ImportError:
 
 
 class BrokerDataAdapter(DataProviderInterface):
-    """Indian market data via the OpenAlgo REST API.
-
-    Parameters
-    ----------
-    host:
-        Base URL of the OpenAlgo instance (e.g. ``"http://localhost:5000"``).
-    api_key:
-        OpenAlgo API key for authentication.
-    """
+    """Indian market data via the OpenAlgo REST API."""
 
     def __init__(
         self,
@@ -47,8 +39,6 @@ class BrokerDataAdapter(DataProviderInterface):
         self._host = host.rstrip("/")
         self._api_key = api_key
 
-    # -- properties ----------------------------------------------------------
-
     @property
     def name(self) -> str:
         return "broker_data"
@@ -57,8 +47,6 @@ class BrokerDataAdapter(DataProviderInterface):
     def supported_markets(self) -> list[str]:
         return ["india_equity", "india_fno"]
 
-    # -- required methods ----------------------------------------------------
-
     async def get_ohlcv(
         self,
         symbol: str,
@@ -66,106 +54,155 @@ class BrokerDataAdapter(DataProviderInterface):
         start: datetime,
         end: datetime,
     ) -> list[OHLCV]:
-        """Fetch historical OHLCV data from OpenAlgo.
-
-        Calls ``GET {host}/api/v1/history`` with query parameters.
-        """
-        params: dict[str, Any] = {
-            "symbol": symbol,
+        """Fetch historical bars using POST /api/v1/history."""
+        interval = {"1d": "D", "1w": "W", "1M": "M"}.get(
+            timeframe, timeframe
+        )
+        payload = {
+            "apikey": self._api_key,
+            "symbol": self._normalize_symbol(symbol),
             "exchange": "NSE",
-            "timeframe": timeframe,
-            "start": start.strftime("%Y-%m-%d"),
-            "end": end.strftime("%Y-%m-%d"),
+            "interval": interval,
+            "start_date": start.strftime("%Y-%m-%d"),
+            "end_date": end.strftime("%Y-%m-%d"),
         }
-        data = await self._get("/api/v1/history", params)
-        if data is None:
+        response = await self._post("/api/v1/history", payload)
+        if response is None:
             return []
+        self._check_success(response, "history")
+
+        records = response.get("data", [])
+        if not isinstance(records, list):
+            raise ValueError("OpenAlgo history response data must be a list")
 
         bars: list[OHLCV] = []
-        records = data if isinstance(data, list) else data.get("data", [])
         for row in records:
-            ts = row.get("timestamp") or row.get("date") or row.get("time")
-            if isinstance(ts, str):
-                dt = datetime.fromisoformat(ts)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=UTC)
-            elif isinstance(ts, (int, float)):
-                dt = datetime.fromtimestamp(ts / 1000, tz=UTC)
-            else:
+            if not isinstance(row, dict):
+                continue
+            raw_timestamp = row.get("timestamp")
+            if raw_timestamp is None:
+                raw_timestamp = row.get("date") or row.get("time")
+            try:
+                timestamp = self._parse_timestamp(raw_timestamp)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("Skipping OpenAlgo bar with invalid timestamp: %r", raw_timestamp)
                 continue
 
-            bar = OHLCV(
-                timestamp=dt,
-                open=float(row.get("open", 0)),
-                high=float(row.get("high", 0)),
-                low=float(row.get("low", 0)),
-                close=float(row.get("close", 0)),
-                volume=float(row.get("volume", 0)),
-                symbol=symbol,
-                timeframe=timeframe,
-                source="broker_data:openalgo",
+            bars.append(
+                OHLCV(
+                    timestamp=timestamp,
+                    open=float(row.get("open", 0)),
+                    high=float(row.get("high", 0)),
+                    low=float(row.get("low", 0)),
+                    close=float(row.get("close", 0)),
+                    volume=float(row.get("volume", 0)),
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    source="broker_data:openalgo",
+                )
             )
-            bars.append(bar)
-
         return bars
 
     async def get_quote(self, symbol: str) -> Quote:
-        """Fetch the latest quote from OpenAlgo.
+        """Fetch a quote using POST /api/v1/quotes.
 
-        Calls ``GET {host}/api/v1/quote`` with query parameters.
+        OpenAlgo's documented standard quote response does not guarantee a
+        market timestamp. Such responses are rejected rather than stamped
+        with local fetch time, which would falsely imply freshness.
         """
-        params: dict[str, Any] = {
-            "symbol": symbol,
+        payload = {
+            "apikey": self._api_key,
+            "symbol": self._normalize_symbol(symbol),
             "exchange": "NSE",
         }
-        data = await self._get("/api/v1/quote", params)
-        if data is None:
+        response = await self._post("/api/v1/quotes", payload)
+        if response is None:
             raise ConnectionError(
                 f"Failed to fetch quote for {symbol} from OpenAlgo"
             )
+        self._check_success(response, "quote")
 
-        quote_data = data if not isinstance(data, dict) else data.get("data", data)
+        quote_data = response.get("data", {})
+        if not isinstance(quote_data, dict):
+            raise ValueError("OpenAlgo quote response data must be an object")
+        raw_timestamp = quote_data.get("timestamp")
+        if raw_timestamp is None:
+            raise ValueError(
+                "OpenAlgo quote response has no trustworthy market timestamp"
+            )
+        try:
+            timestamp = self._parse_timestamp(raw_timestamp)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                "OpenAlgo quote response has an invalid market timestamp"
+            ) from exc
+
         return Quote(
             symbol=symbol,
             bid=float(quote_data.get("bid", 0)),
             ask=float(quote_data.get("ask", 0)),
             last=float(quote_data.get("ltp", 0) or quote_data.get("last", 0)),
             volume=float(quote_data.get("volume", 0)),
-            timestamp=datetime.now(UTC),
+            timestamp=timestamp,
             source="broker_data:openalgo",
         )
 
-    # -- optional overrides --------------------------------------------------
-
     async def health_check(self) -> bool:
-        """Check if the OpenAlgo instance is reachable."""
+        """Check whether the OpenAlgo web service is reachable."""
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(f"{self._host}/")
-                return resp.status_code == 200
+                response = await client.get(f"{self._host}/")
+                return response.status_code == 200
         except Exception:
             logger.warning("OpenAlgo health check failed at %s", self._host)
             return False
 
-    # -- internal helpers ----------------------------------------------------
+    @staticmethod
+    def _normalize_symbol(symbol: str) -> str:
+        """Convert Yahoo-style NSE tickers to OpenAlgo symbol format."""
+        return symbol[:-3] if symbol.upper().endswith(".NS") else symbol
 
-    async def _get(
-        self, path: str, params: dict[str, Any]
-    ) -> Any | None:
-        """Execute an authenticated GET request against OpenAlgo."""
-        headers: dict[str, str] = {}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
+    @staticmethod
+    def _parse_timestamp(value: Any) -> datetime:
+        """Parse ISO timestamps or Unix epoch timestamps (seconds)."""
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, (int, float)):
+            parsed = datetime.fromtimestamp(value, tz=UTC)
+        elif isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = datetime.fromtimestamp(float(value), tz=UTC)
+        else:
+            raise TypeError(f"Unsupported timestamp: {value!r}")
 
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
+    @staticmethod
+    def _check_success(response: dict[str, Any], endpoint: str) -> None:
+        status = response.get("status")
+        if status not in (None, "success", True):
+            message = response.get("message") or response.get("error") or status
+            raise RuntimeError(f"OpenAlgo {endpoint} request failed: {message}")
+
+    async def _post(
+        self, path: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Execute an OpenAlgo API POST with its documented JSON auth field."""
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.get(
+                response = await client.post(
                     f"{self._host}{path}",
-                    params=params,
-                    headers=headers,
+                    json=payload,
                 )
-                resp.raise_for_status()
-                return resp.json()
+                response.raise_for_status()
+                body = response.json()
+                if not isinstance(body, dict):
+                    raise ValueError("OpenAlgo response must be a JSON object")
+                return body
         except httpx.HTTPStatusError as exc:
             logger.error(
                 "OpenAlgo request failed: %s %s -> %s",
@@ -175,9 +212,7 @@ class BrokerDataAdapter(DataProviderInterface):
             )
             return None
         except httpx.ConnectError:
-            logger.error(
-                "Cannot connect to OpenAlgo at %s", self._host
-            )
+            logger.error("Cannot connect to OpenAlgo at %s", self._host)
             return None
         except Exception:
             logger.exception("Unexpected error calling OpenAlgo")
