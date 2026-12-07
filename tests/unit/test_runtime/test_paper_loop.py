@@ -159,6 +159,38 @@ async def test_tick_generates_signal_without_automatic_execution():
 
 
 @pytest.mark.asyncio
+async def test_candle_only_provider_allows_analysis_but_never_queues_an_order():
+    class CandleOnlyProvider(_StubDataProvider):
+        async def get_quote(self, symbol: str) -> Quote:
+            raise NotImplementedError("provider exposes candles only")
+
+        async def get_ohlcv(self, symbol, timeframe, start, end):
+            bars = await super().get_ohlcv(symbol, timeframe, start, end)
+            recent_timestamp = datetime.now(UTC) - timedelta(minutes=1)
+            for bar in bars:
+                bar.timestamp = recent_timestamp
+            return bars
+
+    loop = PaperTradingLoop(_minimal_config(), config_path="candle-only-test.yaml")
+    loop.data_provider = CandleOnlyProvider(trending_up=True)
+
+    summary = await loop.tick_once()
+
+    assert summary.error is None
+    assert summary.signals_emitted >= 1
+    assert summary.composite_signals >= 1
+    assert summary.orders_pending == 0
+    assert summary.orders_placed == 0
+    assert loop.state.latest_quote.get("AAPL") is None
+    assert loop.list_pending_approvals() == []
+    assert len(loop.state.fills) == 0
+    assert any(
+        "Analysis-only candle price used" in event.message
+        for event in loop.state.audit
+    )
+
+
+@pytest.mark.asyncio
 async def test_tick_records_risk_assessment_for_non_hold():
     cfg = _minimal_config()
     loop = PaperTradingLoop(cfg, config_path="test.yaml")

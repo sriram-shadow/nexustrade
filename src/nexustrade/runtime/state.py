@@ -315,6 +315,11 @@ class RuntimeState:
         with self._lock:
             self.latest_quote[symbol] = {**quote_dict, "as_of": _now()}
 
+    def clear_quote(self, symbol: str) -> None:
+        """Remove a quote that failed the current tick's freshness validation."""
+        with self._lock:
+            self.latest_quote.pop(symbol, None)
+
     def set_agents(self, agents: list[dict[str, Any]]) -> None:
         with self._lock:
             self.agents = list(agents)
