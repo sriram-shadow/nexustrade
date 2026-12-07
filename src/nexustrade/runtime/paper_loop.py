@@ -186,6 +186,7 @@ class PaperTradingLoop:
             "max_open_positions": self.config.risk.circuit_breaker.max_open_positions,
             "cooldown_minutes": self.config.risk.circuit_breaker.cooldown_minutes,
             "max_position_pct": self.config.risk.max_position_pct,
+            "max_portfolio_risk": self.config.risk.max_portfolio_risk,
             "risk_pct": self.config.risk.max_position_pct / 5.0,
             "atr_stop_multiple": 2.0,
             "atr_tp_multiple": 3.0,
