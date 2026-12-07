@@ -62,7 +62,10 @@ execution:
         initial_cash: 100000.0
         slippage_pct: 0.001
         commission_pct: 0.0005
-        # Optional local recovery; uncomment to persist paper account state:
+        # Durable approval tickets survive backend restarts; they still require
+        # explicit human approval and are revalidated before any paper fill.
+        approval_database_path: ./.nexustrade/pending_approvals.sqlite3
+        # Optional paper-account recovery; uncomment to persist cash/positions:
         # database_path: ./.nexustrade/paper.sqlite3
         # Short selling is disabled unless a market is explicitly allow-listed:
         # shortable_markets: []
