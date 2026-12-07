@@ -10,6 +10,7 @@ waiting for the scheduler.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -95,11 +96,36 @@ async def runtime_kill_switch_release() -> dict[str, Any]:
 
 
 @router.post("/tick")
-async def runtime_tick() -> dict[str, Any]:
-    """Run one orchestrator tick on demand."""
+async def runtime_tick(payload: StartPayload | None = None) -> dict[str, Any]:
+    """Run exactly one tick, creating the paper runtime without starting its scheduler."""
     loop = get_running_loop()
     if loop is None:
-        raise HTTPException(400, "Loop is not running. POST /runtime/start first.")
+        from nexustrade.core.config import load_config
+
+        config_path = (
+            payload.config_path
+            if payload is not None
+            else os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
+        )
+        try:
+            cfg = load_config(config_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, f"Config not found: {config_path}") from exc
+        except Exception as exc:
+            raise HTTPException(400, f"Invalid config: {exc}") from exc
+        loop = await get_or_create_loop(cfg, config_path=config_path)
+
+    if loop.is_running:
+        raise HTTPException(
+            409,
+            "The continuous loop is already running; wait for its scheduled tick instead.",
+        )
+    if loop.state.kill_switch_engaged or loop.state.is_paused:
+        raise HTTPException(
+            409,
+            "One-shot analysis is blocked while the runtime is paused or the kill switch is engaged.",
+        )
+
     summary = await loop.tick_once()
     return {
         "correlation_id": summary.correlation_id,
