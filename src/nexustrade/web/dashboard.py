@@ -190,8 +190,11 @@ def _sidebar() -> tuple[str, int]:
         if not _show_error(r):
             st.toast("Loop stopped")
     if st.sidebar.button("⚡ Run one tick", use_container_width=True):
-        with st.spinner("Ticking…"):
-            r = _api_post("/runtime/tick")
+        with st.spinner("Running one paper-analysis tick…"):
+            r = _api_post(
+                "/runtime/tick",
+                {"config_path": DEFAULT_CONFIG_PATH},
+            )
             if not _show_error(r):
                 st.toast(
                     f"Tick complete — {r.get('signals_emitted', 0)} signals, "
