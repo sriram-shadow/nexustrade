@@ -8,9 +8,12 @@ existing implementations.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
+import sqlite3
 import uuid
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Any
@@ -31,6 +34,7 @@ from nexustrade.core.models import (
     MarketContext,
     Order,
     OrderSide,
+    OrderType,
     OrderType,
     PortfolioState,
     Position,
@@ -115,9 +119,17 @@ class PaperTradingLoop:
         # Keep executable Order/CompositeSignal objects server-side only.
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._approval_lock = asyncio.Lock()
+        self._approval_database_path = self._get_approval_database_path()
+        self._initialize_approval_store()
 
         snapshot = config.model_dump(mode="json")
         self.state.start(config_path, snapshot)
+        restored_count = self._load_pending_approvals()
+        if restored_count:
+            self.state.record_audit(
+                "order", "info",
+                f"Restored {restored_count} pending paper approval(s) from SQLite",
+            )
         self.state.set_risk_status({
             "circuit_breaker_active": False,
             "circuit_breaker_reason": None,
@@ -210,11 +222,112 @@ class PaperTradingLoop:
             if now - datetime.fromisoformat(item["created_at"]) > timedelta(minutes=30)
         ]
         for approval_id in expired:
-            item = self._pending_approvals.pop(approval_id)
+            item = self._pending_approvals[approval_id]
+            try:
+                self._delete_pending_approval(approval_id)
+            except sqlite3.Error:
+                logger.exception("Could not persist expiry of pending approval %s", approval_id)
+                continue
+            self._pending_approvals.pop(approval_id, None)
             self.state.record_audit(
                 "order", "warn", f"Pending paper approval expired for {item['order'].symbol}",
                 metadata={"approval_id": approval_id, "correlation_id": item["correlation_id"]},
             )
+
+    def _get_approval_database_path(self) -> Path | None:
+        """Return the configured durable store path for manual approval tickets."""
+        for entry in self.config.execution.brokers:
+            if entry.enabled and entry.name in {"paper", "paper_broker"}:
+                raw_path = (entry.config or {}).get("approval_database_path")
+                if raw_path:
+                    return Path(str(raw_path)).expanduser()
+        return None
+
+    def _initialize_approval_store(self) -> None:
+        if self._approval_database_path is None:
+            return
+        self._approval_database_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self._approval_database_path, timeout=5.0) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS pending_approvals ("
+                "approval_id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+
+    def _serialize_pending_approval(self, item: dict[str, Any]) -> str:
+        return json.dumps({
+            "order": item["order"].to_dict(),
+            "composite": item["composite"].to_dict(),
+            "market": item["market"],
+            "correlation_id": item["correlation_id"],
+            "created_at": item["created_at"],
+        })
+
+    def _deserialize_pending_approval(self, payload: str) -> dict[str, Any]:
+        data = json.loads(payload)
+        order_data = dict(data["order"])
+        if order_data.get("legs"):
+            order_data["legs"] = [Order(**leg) for leg in order_data["legs"]]
+        order = Order(**order_data)
+
+        composite_data = dict(data["composite"])
+        timestamp = composite_data.get("timestamp")
+        if isinstance(timestamp, str):
+            composite_data["timestamp"] = datetime.fromisoformat(timestamp)
+        composite_data["contributing_signals"] = [
+            AgentSignal.from_dict(signal)
+            for signal in composite_data.get("contributing_signals", [])
+        ]
+        composite = CompositeSignal(**composite_data)
+        return {
+            "order": order,
+            "composite": composite,
+            "market": str(data["market"]),
+            "correlation_id": str(data["correlation_id"]),
+            "created_at": str(data["created_at"]),
+        }
+
+    def _persist_pending_approval(self, approval_id: str, item: dict[str, Any]) -> None:
+        if self._approval_database_path is None:
+            return
+        payload = self._serialize_pending_approval(item)
+        with sqlite3.connect(self._approval_database_path, timeout=5.0) as conn:
+            conn.execute(
+                "INSERT INTO pending_approvals (approval_id, payload, created_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(approval_id) DO UPDATE SET "
+                "payload=excluded.payload, created_at=excluded.created_at",
+                (approval_id, payload, item["created_at"]),
+            )
+
+    def _delete_pending_approval(self, approval_id: str) -> None:
+        if self._approval_database_path is None:
+            return
+        with sqlite3.connect(self._approval_database_path, timeout=5.0) as conn:
+            conn.execute(
+                "DELETE FROM pending_approvals WHERE approval_id = ?", (approval_id,)
+            )
+
+    def _load_pending_approvals(self) -> int:
+        if self._approval_database_path is None:
+            return 0
+        with sqlite3.connect(self._approval_database_path, timeout=5.0) as conn:
+            rows = conn.execute(
+                "SELECT approval_id, payload FROM pending_approvals ORDER BY created_at"
+            ).fetchall()
+        restored = 0
+        for approval_id, payload in rows:
+            try:
+                item = self._deserialize_pending_approval(payload)
+                created_at = datetime.fromisoformat(item["created_at"])
+                if datetime.now(UTC) - created_at > timedelta(minutes=30):
+                    self._delete_pending_approval(approval_id)
+                    continue
+                self._pending_approvals[str(approval_id)] = item
+                restored += 1
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                logger.exception(
+                    "Skipping invalid persisted pending approval %s", approval_id
+                )
+        return restored
 
     def _find_pending_order(self, symbol: str, side: OrderSide) -> str | None:
         """Return the approval ID for an existing same-symbol, same-side order."""
@@ -255,7 +368,13 @@ class PaperTradingLoop:
 
     async def reject_pending_approval(self, approval_id: str) -> dict[str, Any]:
         async with self._approval_lock:
-            item = self._pending_approvals.pop(approval_id, None)
+            item = self._pending_approvals.get(approval_id)
+            if item is not None:
+                try:
+                    self._delete_pending_approval(approval_id)
+                except sqlite3.Error as exc:
+                    raise RuntimeError("Could not safely persist pending-order rejection") from exc
+                self._pending_approvals.pop(approval_id, None)
         if item is None:
             raise KeyError("Pending approval not found or already processed")
         order = item["order"]
@@ -317,8 +436,12 @@ class PaperTradingLoop:
                     "Approval blocked by pre-trade validation: " + "; ".join(warnings)
                 )
 
-            # Consume before calling the broker. If a backend fails after a
-            # partial side effect, retrying could duplicate a paper fill.
+            # Consume the durable ticket before calling the broker. If a backend
+            # fails after a partial side effect, retrying could duplicate a fill.
+            try:
+                self._delete_pending_approval(approval_id)
+            except sqlite3.Error as exc:
+                raise RuntimeError("Approval blocked: could not safely consume pending ticket") from exc
             self._pending_approvals.pop(approval_id, None)
             try:
                 fill = await self.execution_engine.execute(order, market=market)
@@ -727,13 +850,19 @@ class PaperTradingLoop:
                     metadata={"correlation_id": correlation_id},
                 )
                 return False
-            self._pending_approvals[approval_id] = {
+            pending_item = {
                 "order": order,
                 "composite": composite,
                 "market": market,
                 "correlation_id": correlation_id,
                 "created_at": datetime.now(UTC).isoformat(),
             }
+            try:
+                self._persist_pending_approval(approval_id, pending_item)
+            except sqlite3.Error:
+                logger.exception("Could not persist strategy approval for %s", order.symbol)
+                return False
+            self._pending_approvals[approval_id] = pending_item
         self.state.record_audit(
             "order", "info", f"Paper order awaiting manual approval: "
             f"{side.value} {order.quantity} {order.symbol}",
@@ -975,13 +1104,19 @@ async def submit_manual_order(
             )
         if len(loop._pending_approvals) >= 200:
             raise RuntimeError("Pending approval queue is full; manual order was not queued.")
-        loop._pending_approvals[approval_id] = {
+        pending_item = {
             "order": order,
             "composite": composite,
             "market": market,
             "correlation_id": correlation_id,
             "created_at": datetime.now(UTC).isoformat(),
         }
+        try:
+            loop._persist_pending_approval(approval_id, pending_item)
+        except sqlite3.Error as exc:
+            logger.exception("Could not persist manual approval for %s", symbol)
+            raise RuntimeError("Manual order was not queued because durable approval storage failed") from exc
+        loop._pending_approvals[approval_id] = pending_item
 
     loop.state.record_audit(
         "order", "info",
