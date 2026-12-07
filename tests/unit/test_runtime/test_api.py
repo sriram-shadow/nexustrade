@@ -381,3 +381,62 @@ def test_pending_approval_reject_endpoint_calls_runtime_gate(client, monkeypatch
     assert response.status_code == 200
     assert response.json()["status"] == "rejected"
     runtime.reject_pending_approval.assert_awaited_once_with("approval-1")
+
+
+
+def test_runtime_initialize_constructs_runtime_without_starting_or_ticking(client, monkeypatch):
+    from nexustrade.core import config as config_module
+    from nexustrade.web.api import runtime as runtime_api
+
+    config = object()
+    monkeypatch.setattr(config_module, "load_config", lambda path: config)
+    monkeypatch.setattr(runtime_api, "get_running_loop", lambda: None)
+
+    loop = SimpleNamespace(
+        config_path="tests/fixtures/paper.yaml",
+        is_running=False,
+        list_pending_approvals=lambda: [],
+    )
+    create_loop = AsyncMock(return_value=loop)
+    monkeypatch.setattr(runtime_api, "get_or_create_loop", create_loop)
+
+    response = client.post(
+        "/runtime/initialize",
+        json={"config_path": "tests/fixtures/paper.yaml"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "initialized",
+        "config_path": "tests/fixtures/paper.yaml",
+        "loop_running": False,
+        "pending_approvals": 0,
+    }
+    create_loop.assert_awaited_once_with(
+        config, config_path="tests/fixtures/paper.yaml"
+    )
+    assert not hasattr(loop, "tick_once")
+
+
+def test_runtime_initialize_reuses_existing_runtime_without_starting_it(client, monkeypatch):
+    from nexustrade.web.api import runtime as runtime_api
+
+    loop = SimpleNamespace(
+        config_path="config/demo.yaml",
+        is_running=False,
+        list_pending_approvals=lambda: [{"approval_id": "approval-1"}],
+    )
+    monkeypatch.setattr(runtime_api, "get_running_loop", lambda: loop)
+    create_loop = AsyncMock()
+    monkeypatch.setattr(runtime_api, "get_or_create_loop", create_loop)
+
+    response = client.post("/runtime/initialize")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "already_initialized",
+        "config_path": "config/demo.yaml",
+        "loop_running": False,
+        "pending_approvals": 1,
+    }
+    create_loop.assert_not_awaited()
