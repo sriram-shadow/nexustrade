@@ -35,7 +35,6 @@ from nexustrade.core.models import (
     Order,
     OrderSide,
     OrderType,
-    OrderType,
     PortfolioState,
     Position,
     SignalDirection,
