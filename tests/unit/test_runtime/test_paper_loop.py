@@ -563,3 +563,89 @@ def test_openalgo_adapter_normalizes_yahoo_nse_symbols():
 
     assert BrokerDataAdapter._normalize_symbol("RELIANCE.NS") == "RELIANCE"
     assert BrokerDataAdapter._normalize_symbol("TCS") == "TCS"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_strategy_order_duplicate_same_symbol_and_side_is_blocked():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
+    loop.state.update_quote("AAPL", {"last": 100.0})
+    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
+        symbol="AAPL", approved=True, position_size=5.0,
+        stop_loss_price=98.0, take_profit_price=106.0,
+        risk_reward_ratio=3.0, max_loss_amount=10.0,
+        sizing_model="fixed_fraction", risk_debate_summary=None, warnings=[],
+    ))
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+    loop.alerts.dispatch = AsyncMock()
+    composite = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="test strategy signal", timestamp=datetime.now(UTC),
+    )
+
+    first = await loop._maybe_execute(composite, "us_equity", "corr-first")
+    second = await loop._maybe_execute(composite, "us_equity", "corr-second")
+
+    assert first == "pending"
+    assert second is False
+    pending = loop.list_pending_approvals()
+    assert len(pending) == 1
+    assert pending[0]["symbol"] == "AAPL"
+    assert pending[0]["side"] == "buy"
+    assert any("Duplicate strategy order blocked" in event.message for event in loop.state.audit)
+    loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_manual_order_duplicate_same_symbol_and_side_is_rejected(monkeypatch):
+    loop = _manual_order_test_loop(monkeypatch)
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+
+    first = await paper_loop_module.submit_manual_order(
+        "AAPL", "buy", 1, price=100.0
+    )
+    with pytest.raises(ValueError, match="already awaiting approval"):
+        await paper_loop_module.submit_manual_order(
+            "AAPL", "BUY", 1, price=100.0
+        )
+
+    assert first["status"] == "pending"
+    assert len(loop.list_pending_approvals()) == 1
+    assert any("Duplicate manual order blocked" in event.message for event in loop.state.audit)
+    loop.execution_engine.execute.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pending_order_guard_allows_opposite_side_for_same_symbol():
+    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    loop.execution_engine.execute = AsyncMock()
+    loop.state.update_quote("AAPL", {"last": 100.0})
+    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
+        symbol="AAPL", approved=True, position_size=5.0,
+        stop_loss_price=98.0, take_profit_price=106.0,
+        risk_reward_ratio=3.0, max_loss_amount=10.0,
+        sizing_model="fixed_fraction", risk_debate_summary=None, warnings=[],
+    ))
+    loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
+    loop.alerts.dispatch = AsyncMock()
+    buy = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="buy", timestamp=datetime.now(UTC),
+    )
+    sell = CompositeSignal(
+        symbol="AAPL", direction=SignalDirection.SELL, confidence=0.8,
+        contributing_signals=[], aggregation_mode="weighted_confidence",
+        reasoning="sell", timestamp=datetime.now(UTC),
+    )
+
+    assert await loop._maybe_execute(buy, "us_equity", "corr-buy") == "pending"
+    assert await loop._maybe_execute(sell, "us_equity", "corr-sell") == "pending"
+    assert [item["side"] for item in loop.list_pending_approvals()] == ["buy", "sell"]
+    loop.execution_engine.execute.assert_not_awaited()
