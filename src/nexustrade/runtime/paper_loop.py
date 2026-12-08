@@ -922,6 +922,7 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
             ),
             exchange=str(cfg.get("exchange") or ("MCX" if is_mcx else "NSE")),
             market="india_commodity" if is_mcx else "india_equity",
+            provider_name="broker_data_mcx" if is_mcx else "broker_data",
         )
     raise ValueError(f"Unknown data provider: {name}")
 
