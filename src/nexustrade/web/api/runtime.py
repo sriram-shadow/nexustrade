@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -243,10 +245,17 @@ async def runtime_readiness() -> dict[str, Any]:
     config = loop.config
     state = loop.state
     broker_name = str(getattr(loop.broker, "name", "unknown"))
-    paper_only = broker_name in {"paper", "paper_broker"}
+    paper_only = (
+        broker_name in {"paper", "paper_broker"}
+        and bool(getattr(loop.broker, "is_paper", False))
+    )
+    manual_approval_required = bool(
+        getattr(loop, "manual_approval_required", False)
+    )
     kill_switch_engaged = bool(state.kill_switch_engaged)
     is_paused = bool(state.is_paused)
-    approval_store_enabled = getattr(loop, "_approval_database_path", None) is not None
+    approval_database_path = getattr(loop, "_approval_database_path", None)
+    approval_store_enabled = _approval_store_is_durable(approval_database_path)
     pending_approvals = len(getattr(loop, "_pending_approvals", {}))
 
     risk = config.risk
@@ -265,32 +274,50 @@ async def runtime_readiness() -> dict[str, Any]:
         and risk_limits["max_open_positions"] > 0
     )
 
-    markets = {
-        name: {
-            "symbols": list(market.symbols),
-            "symbol_count": len(market.symbols),
-        }
-        for name, market in config.markets.items()
-    }
     registered_providers = getattr(loop.data_provider, "providers", {})
-    provider_names = sorted(registered_providers) if isinstance(
-        registered_providers, dict
-    ) else []
+    registered_providers = (
+        registered_providers if isinstance(registered_providers, dict) else {}
+    )
+    provider_names = sorted(registered_providers)
     configured_providers = sorted(
         entry.name for entry in config.data.providers if entry.enabled
     )
+    markets: dict[str, dict[str, Any]] = {}
+    for market_name, market in config.markets.items():
+        symbols = list(market.symbols)
+        supporting_providers = sorted(
+            provider_name
+            for provider_name, provider in registered_providers.items()
+            if market_name in getattr(provider, "supported_markets", [])
+        )
+        markets[market_name] = {
+            "symbols": symbols,
+            "symbol_count": len(symbols),
+            "providers": supporting_providers,
+            "provider_count": len(supporting_providers),
+            "covered": bool(symbols and supporting_providers),
+        }
 
     configured_symbol_count = sum(item["symbol_count"] for item in markets.values())
+    uncovered_markets = [
+        name for name, item in markets.items() if not item["covered"]
+    ]
+    market_data_ready = bool(markets) and not uncovered_markets
 
     checks = [
         {
             "name": "market_data",
-            "status": "pass" if provider_names and configured_symbol_count else "blocked",
+            "status": "pass" if market_data_ready else "blocked",
             "detail": (
-                f"{len(provider_names)} provider(s) registered for "
-                f"{configured_symbol_count} configured symbol(s)."
-                if provider_names and configured_symbol_count
-                else "At least one data provider and one configured market symbol are required."
+                f"{configured_symbol_count} configured symbol(s) have at least one "
+                "registered provider supporting each configured market."
+                if market_data_ready
+                else (
+                    "No markets are configured."
+                    if not markets
+                    else "No registered provider supports configured market(s): "
+                    + ", ".join(uncovered_markets)
+                )
             ),
         },
         {
@@ -304,8 +331,12 @@ async def runtime_readiness() -> dict[str, Any]:
         },
         {
             "name": "manual_approval_required",
-            "status": "pass",
-            "detail": "Orders remain pending until a person explicitly approves them.",
+            "status": "pass" if manual_approval_required else "blocked",
+            "detail": (
+                "Orders remain pending until a person explicitly approves them."
+                if manual_approval_required
+                else "The runtime does not confirm a mandatory human approval gate."
+            ),
         },
         {
             "name": "risk_limits",
@@ -328,15 +359,15 @@ async def runtime_readiness() -> dict[str, Any]:
         },
         {
             "name": "approval_persistence",
-            "status": "pass" if approval_store_enabled else "warning",
+            "status": "pass" if approval_store_enabled else "blocked",
             "detail": (
-                "Pending approvals use durable storage."
+                "The pending-approval SQLite database and required table are readable."
                 if approval_store_enabled
-                else "Pending approvals are in memory and will not survive a backend restart."
+                else "Durable pending-approval storage is missing or unreadable."
             ),
         },
     ]
-    ready = all(check["status"] != "blocked" for check in checks)
+    ready = all(check["status"] == "pass" for check in checks)
 
     return {
         "status": "ready" if ready else "blocked",
@@ -351,7 +382,7 @@ async def runtime_readiness() -> dict[str, Any]:
         "execution": {
             "effective_broker": broker_name,
             "paper_only": paper_only,
-            "manual_approval_required": True,
+            "manual_approval_required": manual_approval_required,
         },
         "risk_limits": risk_limits,
         "approvals": {
@@ -364,7 +395,28 @@ async def runtime_readiness() -> dict[str, Any]:
             "registered_providers": provider_names,
             "registered_provider_count": len(provider_names),
             "configured_symbol_count": configured_symbol_count,
+            "uncovered_markets": uncovered_markets,
+            "market_coverage": markets,
         },
         "checks": checks,
     }
 
+
+
+def _approval_store_is_durable(database_path: Any) -> bool:
+    """Check the approval database without creating or modifying it."""
+    if not database_path:
+        return False
+    try:
+        path = Path(database_path).expanduser()
+        if not path.is_file():
+            return False
+        uri = f"file:{path.resolve().as_posix()}?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=1.0) as connection:
+            row = connection.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'pending_approvals'"
+            ).fetchone()
+        return row is not None
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return False
