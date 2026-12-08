@@ -118,3 +118,43 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
 async def test_deriv_quote_is_never_synthesized():
     with pytest.raises(NotImplementedError, match="two-sided bid/ask"):
         await DerivForexAdapter().get_quote("EUR/USD")
+
+
+@pytest.mark.asyncio
+async def test_deriv_request_omits_unsupported_adjust_start(monkeypatch):
+    import json
+    import websockets
+
+    adapter = DerivForexAdapter()
+    sent = {}
+
+    class FakeSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def send(self, message):
+            sent.update(json.loads(message))
+
+        async def recv(self):
+            return json.dumps({"candles": []})
+
+    def fake_connect(*args, **kwargs):
+        return FakeSocket()
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+
+    candles = await adapter._request_candles("frxEURUSD", 86400, 14)
+
+    assert candles == []
+    assert sent == {
+        "ticks_history": "frxEURUSD",
+        "count": 14,
+        "end": "latest",
+        "start": 1,
+        "style": "candles",
+        "granularity": 86400,
+    }
+    assert "adjust_start" not in sent
