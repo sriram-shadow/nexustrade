@@ -229,8 +229,9 @@ class DataRouter(DataProviderInterface):
     async def get_quote(self, symbol: str) -> Quote:
         """Fetch a fresh quote using configured provider priority and failover."""
         failures: list[str] = []
+        market_providers = self._get_providers_for_symbol(symbol)
         providers = [
-            provider for provider in self._get_providers_for_symbol(symbol)
+            provider for provider in market_providers
             if getattr(provider, "supports_quotes", True)
         ]
         for provider in providers:
@@ -238,7 +239,12 @@ class DataRouter(DataProviderInterface):
                 return await self._fetch_valid_quote(provider, symbol)
             except Exception as exc:
                 failures.append(f"{provider.name}: {exc}")
-        detail = "; ".join(failures) if failures else "no configured provider supports quotes for the market"
+        if failures:
+            detail = "; ".join(failures)
+        elif not market_providers:
+            detail = "no configured provider supports the market"
+        else:
+            detail = "no configured provider supports quotes for the market"
         raise DataProviderError(
             f"All providers failed to fetch valid quote for {symbol} ({detail})"
         )
