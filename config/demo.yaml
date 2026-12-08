@@ -83,6 +83,12 @@ markets:
     # Yahoo Finance FX ticker format.
     symbols: ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"]
     data_provider: yahoo
+  india_commodity:
+    # Add the exact active MCX contract symbol from the OpenAlgo symbol master.
+    # Use the NexusTrade prefix format MCX:<OpenAlgo-symbol>; do not use a
+    # continuous futures alias or an expired contract.
+    symbols: []
+    data_provider: broker_data_mcx
 
 risk:
   max_position_pct: 0.05
@@ -109,6 +115,13 @@ data:
     - name: yahoo
       enabled: true
       priority: 2
+    - name: broker_data_mcx
+      # Enable only after OpenAlgo is configured with MCX market data access.
+      enabled: false
+      priority: 1
+      config:
+        host: "http://localhost:5000"
+        exchange: "MCX"
     - name: deriv
       enabled: true
       priority: 1
@@ -118,6 +131,7 @@ data:
     india_equity: ["broker_data", "yahoo"]
     # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
     forex: ["deriv", "yahoo"]
+    india_commodity: ["broker_data_mcx"]
   cache:
     enabled: true
 
