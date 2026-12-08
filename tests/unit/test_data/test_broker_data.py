@@ -144,3 +144,61 @@ async def test_history_maps_weekly_interval_to_openalgo_format():
     )
 
     assert FakeAsyncClient.last_request["json"]["interval"] == "W"
+
+
+
+def test_mcx_adapter_exposes_only_india_commodity_market():
+    adapter = broker_data.BrokerDataAdapter(exchange="MCX")
+
+    assert adapter.supported_markets == ["india_commodity"]
+    assert adapter._normalize_symbol("MCX:GOLD_SAMPLE_FUT") == "GOLD_SAMPLE_FUT"
+
+
+def test_openalgo_rejects_unknown_exchange():
+    with pytest.raises(ValueError, match="Unsupported OpenAlgo exchange"):
+        broker_data.BrokerDataAdapter(exchange="UNKNOWN")
+
+
+@pytest.mark.asyncio
+async def test_mcx_quote_uses_mcx_exchange_and_exchange_qualified_symbol():
+    FakeAsyncClient.response_body = {
+        "status": "success",
+        "data": {
+            "bid": 70000.0,
+            "ask": 70001.0,
+            "ltp": 70000.5,
+            "volume": 10,
+            "timestamp": "2026-12-04T04:30:00Z",
+        },
+    }
+    adapter = broker_data.BrokerDataAdapter(
+        host="http://localhost:5000", api_key="test-key", exchange="MCX"
+    )
+
+    quote = await adapter.get_quote("MCX:GOLD_SAMPLE_FUT")
+
+    assert FakeAsyncClient.last_request["json"] == {
+        "apikey": "test-key",
+        "symbol": "GOLD_SAMPLE_FUT",
+        "exchange": "MCX",
+    }
+    assert quote.symbol == "MCX:GOLD_SAMPLE_FUT"
+    assert quote.source == "broker_data:openalgo"
+
+
+@pytest.mark.asyncio
+async def test_mcx_history_uses_mcx_exchange_and_contract_symbol():
+    FakeAsyncClient.response_body = {"status": "success", "data": []}
+    adapter = broker_data.BrokerDataAdapter(
+        api_key="test-key", exchange="MCX"
+    )
+
+    await adapter.get_ohlcv(
+        "MCX:GOLD_SAMPLE_FUT",
+        "1d",
+        datetime(2026, 12, 1, tzinfo=UTC),
+        datetime(2026, 12, 8, tzinfo=UTC),
+    )
+
+    assert FakeAsyncClient.last_request["json"]["symbol"] == "GOLD_SAMPLE_FUT"
+    assert FakeAsyncClient.last_request["json"]["exchange"] == "MCX"
