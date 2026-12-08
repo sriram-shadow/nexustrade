@@ -75,6 +75,7 @@ class DerivForexAdapter(DataProviderInterface):
 
     async def _request_candles(
         self, code: str, granularity: int, count: int,
+        end_epoch: int | None = None,
     ) -> list[dict[str, Any]]:
         try:
             import websockets
@@ -86,7 +87,7 @@ class DerivForexAdapter(DataProviderInterface):
         request = {
             "ticks_history": code,
             "count": count,
-            "end": "latest",
+            "end": end_epoch if end_epoch is not None else "latest",
             "start": 1,
             "style": "candles",
             "granularity": granularity,
@@ -116,12 +117,25 @@ class DerivForexAdapter(DataProviderInterface):
             raise ValueError("Deriv candle start must be before end")
 
         seconds = _GRANULARITY[timeframe]
-        count = min(
-            self._max_candles,
-            max(1, math.ceil((end - start).total_seconds() / seconds) + 2),
+        required_count = max(
+            1, math.ceil((end - start).total_seconds() / seconds) + 2,
         )
+        if required_count > self._max_candles:
+            raise ValueError(
+                f"Requested {required_count} candles exceeds Deriv maximum of "
+                f"{self._max_candles}; split the requested time range"
+            )
+        count = required_count
         code = self._symbol_code(symbol)
-        candles = await self._request_candles(code, seconds, count)
+        # Ask Deriv for candles ending at the requested time. A future end is
+        # clamped to the live feed by using "latest"; historical backtests must
+        # not silently receive only the most recent candles.
+        end_epoch = (
+            int(end.timestamp())
+            if end.timestamp() <= datetime.now(UTC).timestamp()
+            else None
+        )
+        candles = await self._request_candles(code, seconds, count, end_epoch)
 
         bars: list[OHLCV] = []
         for candle in candles:
