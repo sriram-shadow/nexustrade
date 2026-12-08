@@ -116,10 +116,15 @@ class DerivForexAdapter(DataProviderInterface):
             raise ValueError("Deriv candle start must be before end")
 
         seconds = _GRANULARITY[timeframe]
-        count = min(
-            self._max_candles,
-            max(1, math.ceil((end - start).total_seconds() / seconds) + 2),
+        required_count = max(
+            1, math.ceil((end - start).total_seconds() / seconds) + 2,
         )
+        if required_count > self._max_candles:
+            raise ValueError(
+                f"Requested {required_count} candles exceeds Deriv maximum of "
+                f"{self._max_candles}; split the requested time range"
+            )
+        count = required_count
         code = self._symbol_code(symbol)
         # Ask Deriv for candles ending at the requested time. A future end is
         # clamped to the live feed by using "latest"; historical backtests must
