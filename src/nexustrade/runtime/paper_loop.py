@@ -68,6 +68,11 @@ def _interval_to_seconds(interval: str) -> int:
 class PaperTradingLoop:
     """Asynchronous paper-trading orchestrator."""
 
+    @property
+    def manual_approval_required(self) -> bool:
+        """Strategy and manual orders are queued; fills require explicit approval."""
+        return True
+
     def __init__(
         self,
         config: NexusTradeConfig,
