@@ -45,8 +45,11 @@ class BrokerDataAdapter(DataProviderInterface):
         self._host = host.rstrip("/")
         self._api_key = api_key
         self._exchange = normalized_exchange
-        default_market = "india_commodity" if normalized_exchange == "MCX" else "india_equity"
-        self._market = market or default_market
+        default_markets = (
+            ["india_commodity"] if normalized_exchange == "MCX"
+            else ["india_equity", "india_fno"]
+        )
+        self._markets = [market] if market else default_markets
         self._name = provider_name.strip() or "broker_data"
 
     @property
@@ -55,7 +58,7 @@ class BrokerDataAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return [self._market]
+        return list(self._markets)
 
     async def get_ohlcv(
         self,
