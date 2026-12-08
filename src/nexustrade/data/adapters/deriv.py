@@ -84,7 +84,6 @@ class DerivForexAdapter(DataProviderInterface):
 
         request = {
             "ticks_history": code,
-            "adjust_start": 1,
             "count": count,
             "end": "latest",
             "start": 1,
