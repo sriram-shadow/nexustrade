@@ -106,3 +106,19 @@ async def test_explicit_provider_rejects_unknown_and_ohlcv_only_sources():
     with pytest.raises(ValueError, match="does not provide two-sided quotes"):
         await router.get_quote_from_provider("EURUSD=X", "deriv")
     assert deriv.calls == 0
+
+@pytest.mark.asyncio
+async def test_quote_error_distinguishes_market_without_provider_from_quote_unsupported():
+    router = DataRouter()
+    deriv = _Provider("deriv", None, supports_quotes=False)
+    router.register_provider(deriv)
+    router.configure_routing({"forex": ["deriv"]})
+
+    with pytest.raises(DataProviderError, match="no configured provider supports quotes for the market"):
+        await router.get_quote("EURUSD=X")
+
+    with pytest.raises(DataProviderError, match="no configured provider supports the market"):
+        await router.get_quote("RELIANCE.NS")
+
+    assert deriv.calls == 0
+
