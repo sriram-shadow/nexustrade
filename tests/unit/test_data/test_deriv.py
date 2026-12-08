@@ -19,7 +19,7 @@ async def test_deriv_candles_are_normalized_and_marked_single_price(monkeypatch)
     epoch = int((now - timedelta(minutes=1)).timestamp())
     requested = {}
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         requested.update(code=code, granularity=granularity, count=count)
         return [{
             "epoch": epoch, "open": "1.08", "high": "1.09",
@@ -54,7 +54,7 @@ def test_deriv_rejects_unsupported_symbol():
 async def test_deriv_rejects_bad_ohlc(monkeypatch):
     adapter = DerivForexAdapter()
 
-    async def fake_request(*args):
+    async def fake_request(*args, **kwargs):
         return [{
             "epoch": int(datetime.now(UTC).timestamp()),
             "open": 1.08, "high": 1.07, "low": 1.06, "close": 1.09,
@@ -100,7 +100,7 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
     now = datetime.now(UTC).replace(microsecond=0)
     epoch = int((now - timedelta(minutes=1)).timestamp())
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         return [{
             "epoch": epoch, "open": 1.08, "high": 1.09,
             "low": 1.07, "close": 1.085,
@@ -198,7 +198,7 @@ async def test_supported_forex_timeframes_request_expected_granularity(
     now = datetime.now(UTC).replace(microsecond=0)
     requested = {}
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         requested.update(code=code, granularity=granularity, count=count)
         return []
 
@@ -231,7 +231,7 @@ async def test_deriv_filters_candles_to_requested_time_window(monkeypatch):
     inside = int((now - timedelta(minutes=1)).timestamp())
     after = int((now + timedelta(minutes=2)).timestamp())
 
-    async def fake_request(*args):
+    async def fake_request(*args, **kwargs):
         return [
             {"epoch": after, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
             {"epoch": before, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
@@ -266,7 +266,7 @@ async def test_deriv_rejects_non_finite_or_non_positive_prices(monkeypatch):
     adapter = DerivForexAdapter()
     now = datetime.now(UTC)
 
-    async def fake_request(*args):
+    async def fake_request(*args, **kwargs):
         return [{
             "epoch": int(now.timestamp()),
             "open": 1.08, "high": float("inf"), "low": 1.07, "close": 1.085,
@@ -277,3 +277,33 @@ async def test_deriv_rejects_non_finite_or_non_positive_prices(monkeypatch):
         await adapter.get_ohlcv(
             "EURUSD=X", "1m", now - timedelta(minutes=2), now + timedelta(minutes=1)
         )
+
+
+
+@pytest.mark.asyncio
+async def test_deriv_request_uses_requested_historical_end_epoch(monkeypatch):
+    import json
+    import websockets
+
+    adapter = DerivForexAdapter()
+    requested = {}
+    end_epoch = 1_798_000_000
+
+    class FakeSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def send(self, message):
+            requested.update(json.loads(message))
+
+        async def recv(self):
+            return json.dumps({"candles": []})
+
+    monkeypatch.setattr(websockets, "connect", lambda *args, **kwargs: FakeSocket())
+    await adapter._request_candles("frxEURUSD", 3600, 24, end_epoch)
+
+    assert requested["end"] == end_epoch
+    assert requested["count"] == 24
