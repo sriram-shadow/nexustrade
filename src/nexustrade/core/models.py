@@ -375,7 +375,7 @@ class Position(SerializableMixin):
     unrealized_pnl: float
     realized_pnl: float = 0.0
     broker: str = ""
-    market: str = ""  # "us_equity", "india_equity", "crypto", "forex"
+    market: str = ""  # us_equity, india_equity, india_commodity, precious_metals, crypto, forex
 
 
 # --- Risk Models ---
