@@ -330,3 +330,24 @@ async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypa
     )
 
     assert requested["end_epoch"] == int(end.timestamp())
+
+
+
+@pytest.mark.asyncio
+async def test_deriv_rejects_history_ranges_over_provider_limit(monkeypatch):
+    adapter = DerivForexAdapter()
+    now = datetime.now(UTC)
+    request_called = False
+
+    async def fake_request(*args, **kwargs):
+        nonlocal request_called
+        request_called = True
+        return []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    with pytest.raises(ValueError, match="exceeds Deriv maximum"):
+        await adapter.get_ohlcv(
+            "EURUSD=X", "1m", now - timedelta(minutes=5000), now
+        )
+
+    assert request_called is False
