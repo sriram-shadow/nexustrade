@@ -130,6 +130,8 @@ class DataRouter(DataProviderInterface):
         if symbol in self._symbol_market:
             return self._symbol_market[symbol]
         normalized = symbol.strip().upper()
+        if normalized.startswith("MCX:"):
+            return "india_commodity"
         if normalized.endswith((".NS", ".BO")):
             return "india_equity"
         # Yahoo Finance encodes major FX pairs as six currency letters + "=X",
