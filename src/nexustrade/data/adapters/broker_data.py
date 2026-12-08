@@ -33,6 +33,7 @@ class BrokerDataAdapter(DataProviderInterface):
         api_key: str = "",
         exchange: str = "NSE",
         market: str | None = None,
+        provider_name: str = "broker_data",
     ) -> None:
         if not _HTTPX_AVAILABLE:
             raise ImportError(
@@ -46,10 +47,11 @@ class BrokerDataAdapter(DataProviderInterface):
         self._exchange = normalized_exchange
         default_market = "india_commodity" if normalized_exchange == "MCX" else "india_equity"
         self._market = market or default_market
+        self._name = provider_name.strip() or "broker_data"
 
     @property
     def name(self) -> str:
-        return "broker_data"
+        return self._name
 
     @property
     def supported_markets(self) -> list[str]:
