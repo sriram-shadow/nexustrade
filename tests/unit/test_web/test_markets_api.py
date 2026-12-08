@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from nexustrade.core.models import OHLCV
+from nexustrade.runtime import paper_loop
 from nexustrade.web.api import markets
 
 
@@ -60,7 +61,7 @@ async def test_bars_use_configured_router_when_provider_is_omitted(monkeypatch):
     provider = _Provider([_bar()])
     router = _Router([_bar()], provider)
     monkeypatch.setattr(
-        markets, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
+        paper_loop, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
     )
 
     result = await markets.get_bars("eurusd=x", timeframe="1d", days=14)
@@ -76,7 +77,7 @@ async def test_bars_can_pin_an_explicit_registered_provider(monkeypatch):
     provider = _Provider([_bar()])
     router = _Router([], provider)
     monkeypatch.setattr(
-        markets, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
+        paper_loop, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
     )
 
     result = await markets.get_bars(
@@ -93,7 +94,7 @@ async def test_explicit_provider_still_rejects_invalid_ohlc(monkeypatch):
     provider = _Provider([_bar(high=1.09)])
     router = _Router([], provider)
     monkeypatch.setattr(
-        markets, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
+        paper_loop, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -107,7 +108,7 @@ async def test_explicit_provider_still_rejects_invalid_ohlc(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bars_require_initialized_runtime(monkeypatch):
-    monkeypatch.setattr(markets, "get_running_loop", lambda: None)
+    monkeypatch.setattr(paper_loop, "get_running_loop", lambda: None)
 
     with pytest.raises(HTTPException) as exc_info:
         await markets.get_bars("EURUSD=X")
@@ -120,7 +121,7 @@ async def test_bars_reject_out_of_range_days_before_provider_call(monkeypatch):
     provider = _Provider([])
     router = _Router([], provider)
     monkeypatch.setattr(
-        markets, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
+        paper_loop, "get_running_loop", lambda: SimpleNamespace(data_provider=router)
     )
 
     with pytest.raises(HTTPException) as exc_info:
