@@ -222,3 +222,135 @@ def _asdict(obj: Any) -> dict[str, Any]:
     if is_dataclass(obj):
         return asdict(obj)
     return dict(obj)
+
+@router.get("/readiness")
+async def runtime_readiness() -> dict[str, Any]:
+    """Report paper-trading guardrails without changing runtime state or fetching data."""
+    loop = get_running_loop()
+    if loop is None:
+        return {
+            "status": "not_initialized",
+            "ready": False,
+            "runtime": {"initialized": False, "loop_running": False},
+            "checks": [{
+                "name": "runtime_initialized",
+                "status": "blocked",
+                "detail": "Initialize the paper runtime before assessing readiness.",
+            }],
+        }
+
+    config = loop.config
+    state = loop.state
+    broker_name = str(getattr(loop.broker, "name", "unknown"))
+    paper_only = broker_name in {"paper", "paper_broker"}
+    kill_switch_engaged = bool(state.kill_switch_engaged)
+    is_paused = bool(state.is_paused)
+    approval_store_enabled = getattr(loop, "_approval_database_path", None) is not None
+    pending_approvals = len(getattr(loop, "_pending_approvals", {}))
+
+    risk = config.risk
+    risk_limits = {
+        "max_position_pct": float(risk.max_position_pct),
+        "max_portfolio_risk": float(risk.max_portfolio_risk),
+        "max_daily_loss_pct": float(risk.circuit_breaker.max_daily_loss_pct),
+        "max_consecutive_losses": int(risk.circuit_breaker.max_consecutive_losses),
+        "max_open_positions": int(risk.circuit_breaker.max_open_positions),
+    }
+    risk_limits_valid = (
+        0 < risk_limits["max_position_pct"] <= 1
+        and 0 < risk_limits["max_portfolio_risk"] <= 1
+        and 0 < risk_limits["max_daily_loss_pct"] <= 1
+        and risk_limits["max_consecutive_losses"] > 0
+        and risk_limits["max_open_positions"] > 0
+    )
+
+    markets = {
+        name: {
+            "symbols": list(market.symbols),
+            "symbol_count": len(market.symbols),
+        }
+        for name, market in config.markets.items()
+    }
+    registered_providers = getattr(loop.data_provider, "providers", {})
+    provider_names = sorted(registered_providers) if isinstance(
+        registered_providers, dict
+    ) else []
+    configured_providers = sorted(
+        entry.name for entry in config.data.providers if entry.enabled
+    )
+
+    checks = [
+        {
+            "name": "paper_execution",
+            "status": "pass" if paper_only else "blocked",
+            "detail": (
+                f"Effective broker is {broker_name}."
+                if paper_only
+                else f"Expected paper broker; found {broker_name}."
+            ),
+        },
+        {
+            "name": "manual_approval_required",
+            "status": "pass",
+            "detail": "Orders remain pending until a person explicitly approves them.",
+        },
+        {
+            "name": "risk_limits",
+            "status": "pass" if risk_limits_valid else "blocked",
+            "detail": (
+                "Configured risk limits are positive and within valid percentage bounds."
+                if risk_limits_valid
+                else "One or more configured risk limits are invalid."
+            ),
+        },
+        {
+            "name": "kill_switch",
+            "status": "blocked" if kill_switch_engaged else "pass",
+            "detail": "Kill switch is engaged." if kill_switch_engaged else "Kill switch is clear.",
+        },
+        {
+            "name": "runtime_pause",
+            "status": "blocked" if is_paused else "pass",
+            "detail": "Runtime is paused." if is_paused else "Runtime is not paused.",
+        },
+        {
+            "name": "approval_persistence",
+            "status": "pass" if approval_store_enabled else "warning",
+            "detail": (
+                "Pending approvals use durable storage."
+                if approval_store_enabled
+                else "Pending approvals are in memory and will not survive a backend restart."
+            ),
+        },
+    ]
+    ready = all(check["status"] != "blocked" for check in checks)
+
+    return {
+        "status": "ready" if ready else "blocked",
+        "ready": ready,
+        "runtime": {
+            "initialized": True,
+            "loop_running": bool(loop.is_running),
+            "is_paused": is_paused,
+            "kill_switch_engaged": kill_switch_engaged,
+            "config_path": loop.config_path,
+        },
+        "execution": {
+            "effective_broker": broker_name,
+            "paper_only": paper_only,
+            "manual_approval_required": True,
+        },
+        "risk_limits": risk_limits,
+        "approvals": {
+            "pending_count": pending_approvals,
+            "durable_storage_enabled": approval_store_enabled,
+        },
+        "markets": markets,
+        "data": {
+            "configured_providers": configured_providers,
+            "registered_providers": provider_names,
+            "registered_provider_count": len(provider_names),
+        },
+        "checks": checks,
+    }
+
