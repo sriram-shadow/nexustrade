@@ -83,6 +83,10 @@ markets:
     # Yahoo Finance FX ticker format.
     symbols: ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"]
     data_provider: yahoo
+  precious_metals:
+    # International spot gold quoted in USD (not COMEX futures).
+    symbols: ["XAUUSD=X"]
+    data_provider: yahoo
 
 risk:
   max_position_pct: 0.05
@@ -118,6 +122,7 @@ data:
     india_equity: ["broker_data", "yahoo"]
     # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
     forex: ["deriv", "yahoo"]
+    precious_metals: ["yahoo"]
   cache:
     enabled: true
 
