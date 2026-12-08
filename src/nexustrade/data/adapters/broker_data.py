@@ -31,13 +31,21 @@ class BrokerDataAdapter(DataProviderInterface):
         self,
         host: str = "http://localhost:5000",
         api_key: str = "",
+        exchange: str = "NSE",
+        market: str | None = None,
     ) -> None:
         if not _HTTPX_AVAILABLE:
             raise ImportError(
                 "httpx is not installed. Install it with: pip install httpx"
             )
+        normalized_exchange = exchange.strip().upper()
+        if normalized_exchange not in {"NSE", "BSE", "MCX"}:
+            raise ValueError(f"Unsupported OpenAlgo exchange: {exchange}")
         self._host = host.rstrip("/")
         self._api_key = api_key
+        self._exchange = normalized_exchange
+        default_market = "india_commodity" if normalized_exchange == "MCX" else "india_equity"
+        self._market = market or default_market
 
     @property
     def name(self) -> str:
@@ -45,7 +53,7 @@ class BrokerDataAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["india_equity", "india_fno"]
+        return [self._market]
 
     async def get_ohlcv(
         self,
@@ -61,7 +69,7 @@ class BrokerDataAdapter(DataProviderInterface):
         payload = {
             "apikey": self._api_key,
             "symbol": self._normalize_symbol(symbol),
-            "exchange": "NSE",
+            "exchange": self._exchange,
             "interval": interval,
             "start_date": start.strftime("%Y-%m-%d"),
             "end_date": end.strftime("%Y-%m-%d"),
@@ -113,7 +121,7 @@ class BrokerDataAdapter(DataProviderInterface):
         payload = {
             "apikey": self._api_key,
             "symbol": self._normalize_symbol(symbol),
-            "exchange": "NSE",
+            "exchange": self._exchange,
         }
         response = await self._post("/api/v1/quotes", payload)
         if response is None:
@@ -159,8 +167,13 @@ class BrokerDataAdapter(DataProviderInterface):
 
     @staticmethod
     def _normalize_symbol(symbol: str) -> str:
-        """Convert Yahoo-style NSE tickers to OpenAlgo symbol format."""
-        return symbol[:-3] if symbol.upper().endswith(".NS") else symbol
+        """Convert NexusTrade's exchange-qualified symbol to OpenAlgo format."""
+        normalized = symbol.strip()
+        if normalized.upper().startswith("MCX:"):
+            return normalized.split(":", 1)[1]
+        if normalized.upper().endswith((".NS", ".BO")):
+            return normalized[:-3]
+        return normalized
 
     @staticmethod
     def _parse_timestamp(value: Any) -> datetime:
