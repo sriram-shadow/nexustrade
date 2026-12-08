@@ -14,26 +14,58 @@ router = APIRouter()
 
 
 @router.get("/{symbol}/quote")
-async def get_quote(symbol: str, provider: str = "yahoo") -> dict[str, Any]:
-    state = get_runtime_state()
-    cached = state.latest_quote.get(symbol.upper())
-    if cached:
-        return cached
+async def get_quote(symbol: str, provider: str | None = None) -> dict[str, Any]:
+    """Return a fresh, validated quote through the initialized data router.
 
-    if provider == "yahoo":
-        from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
-        adapter = YahooFinanceAdapter({})
-    else:
-        raise HTTPException(400, f"Unknown provider: {provider}")
+    Cached dashboard quotes are not served as live API responses because their
+    provider timestamp may have become stale. Omitting provider uses configured
+    routing and failover; supplying it pins the request for diagnostics.
+    """
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        raise HTTPException(
+            503,
+            "Market data runtime is not initialized; initialize the runtime first",
+        )
+
+    normalized_symbol = symbol.strip().upper()
+    if not normalized_symbol:
+        raise HTTPException(400, "symbol must not be empty")
+
+    state = get_runtime_state()
     try:
-        q = await adapter.get_quote(symbol.upper())
+        if provider is None:
+            quote = await loop.data_provider.get_quote(normalized_symbol)
+        else:
+            requested_provider = provider.strip().lower()
+            if not requested_provider:
+                raise HTTPException(400, "provider must not be empty")
+            get_pinned_quote = getattr(
+                loop.data_provider, "get_quote_from_provider", None
+            )
+            if not callable(get_pinned_quote):
+                raise HTTPException(
+                    400,
+                    "The configured data router does not support explicit provider selection",
+                )
+            quote = await get_pinned_quote(normalized_symbol, requested_provider)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
+        # Remove any old quote so other consumers cannot mistake it for current data.
+        state.clear_quote(normalized_symbol)
         raise HTTPException(502, str(exc)) from exc
-    if q.last <= 0:
-        raise HTTPException(404, f"No quote available for {symbol}")
-    payload = q.to_dict()
-    state.update_quote(symbol.upper(), payload)
-    return payload
+
+    state.update_quote(normalized_symbol, quote.to_dict())
+    response = dict(state.latest_quote[normalized_symbol])
+    response["age_seconds"] = round(
+        max(0.0, (datetime.now(UTC) - quote.timestamp).total_seconds()), 3
+    )
+    return response
 
 
 @router.get("/{symbol}/bars")

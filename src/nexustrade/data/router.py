@@ -39,6 +39,11 @@ class DataRouter(DataProviderInterface):
         return "data_router"
 
     @property
+    def quote_max_age_seconds(self) -> float:
+        """Maximum accepted provider quote age, in seconds."""
+        return self._quote_max_age_seconds
+
+    @property
     def supported_markets(self) -> list[str]:
         return sorted({
             market
@@ -196,7 +201,33 @@ class DataRouter(DataProviderInterface):
             f"All providers failed to fetch valid OHLCV for {symbol} ({detail})"
         )
 
+    async def _fetch_valid_quote(
+        self, provider: DataProviderInterface, symbol: str
+    ) -> Quote:
+        if not await self._provider_is_healthy(provider):
+            raise DataProviderError(
+                f"Provider {provider.name} is unhealthy or cooling down"
+            )
+        try:
+            quote = await provider.get_quote(symbol)
+            validate_quote(
+                quote, symbol=symbol,
+                max_age_seconds=self._quote_max_age_seconds,
+            )
+        except Exception as exc:
+            self._provider_health.record_failure(provider.name, str(exc))
+            logger.warning(
+                "Provider %s returned unusable quote for %s: %s",
+                provider.name, symbol, exc,
+            )
+            raise DataProviderError(
+                f"Provider {provider.name} returned an unusable quote for {symbol}: {exc}"
+            ) from exc
+        self._provider_health.record_success(provider.name)
+        return quote
+
     async def get_quote(self, symbol: str) -> Quote:
+        """Fetch a fresh quote using configured provider priority and failover."""
         failures: list[str] = []
         providers = [
             provider for provider in self._get_providers_for_symbol(symbol)
@@ -204,27 +235,32 @@ class DataRouter(DataProviderInterface):
         ]
         for provider in providers:
             try:
-                if not await self._provider_is_healthy(provider):
-                    failures.append(f"{provider.name}: unhealthy or cooling down")
-                    continue
-                quote = await provider.get_quote(symbol)
-                validate_quote(
-                    quote, symbol=symbol,
-                    max_age_seconds=self._quote_max_age_seconds,
-                )
-                self._provider_health.record_success(provider.name)
-                return quote
+                return await self._fetch_valid_quote(provider, symbol)
             except Exception as exc:
-                self._provider_health.record_failure(provider.name, str(exc))
-                logger.warning(
-                    "Provider %s returned unusable quote for %s: %s",
-                    provider.name, symbol, exc,
-                )
                 failures.append(f"{provider.name}: {exc}")
-        detail = "; ".join(failures) if failures else "no configured provider supports the market"
+        detail = "; ".join(failures) if failures else "no configured provider supports quotes for the market"
         raise DataProviderError(
             f"All providers failed to fetch valid quote for {symbol} ({detail})"
         )
+
+    async def get_quote_from_provider(
+        self, symbol: str, provider_name: str
+    ) -> Quote:
+        """Fetch a validated quote from one named provider without failover."""
+        normalized_name = provider_name.strip().lower()
+        provider = self._providers.get(normalized_name)
+        if provider is None:
+            raise ValueError(f"Unknown or unregistered data provider: {provider_name}")
+        market = self._get_market_for_symbol(symbol)
+        if market not in provider.supported_markets:
+            raise ValueError(
+                f"Provider {provider_name} does not support market {market}"
+            )
+        if not getattr(provider, "supports_quotes", True):
+            raise ValueError(
+                f"Provider {provider_name} does not provide two-sided quotes"
+            )
+        return await self._fetch_valid_quote(provider, symbol)
 
     async def get_news(self, symbol: str, limit: int = 20) -> list[NewsItem]:
         for provider in self._get_providers_for_symbol(symbol):
