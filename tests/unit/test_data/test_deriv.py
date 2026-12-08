@@ -307,3 +307,26 @@ async def test_deriv_request_uses_requested_historical_end_epoch(monkeypatch):
 
     assert requested["end"] == end_epoch
     assert requested["count"] == 24
+
+
+@pytest.mark.asyncio
+async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypatch):
+    adapter = DerivForexAdapter()
+    requested = {}
+    end = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+
+    async def fake_request(code, granularity, count, end_epoch=None):
+        requested.update(
+            code=code,
+            granularity=granularity,
+            count=count,
+            end_epoch=end_epoch,
+        )
+        return []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    await adapter.get_ohlcv(
+        "EURUSD=X", "1h", end - timedelta(days=1), end
+    )
+
+    assert requested["end_epoch"] == int(end.timestamp())
