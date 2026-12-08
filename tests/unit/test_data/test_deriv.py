@@ -19,7 +19,7 @@ async def test_deriv_candles_are_normalized_and_marked_single_price(monkeypatch)
     epoch = int((now - timedelta(minutes=1)).timestamp())
     requested = {}
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         requested.update(code=code, granularity=granularity, count=count)
         return [{
             "epoch": epoch, "open": "1.08", "high": "1.09",
@@ -54,7 +54,7 @@ def test_deriv_rejects_unsupported_symbol():
 async def test_deriv_rejects_bad_ohlc(monkeypatch):
     adapter = DerivForexAdapter()
 
-    async def fake_request(*args):
+    async def fake_request(*args, **kwargs):
         return [{
             "epoch": int(datetime.now(UTC).timestamp()),
             "open": 1.08, "high": 1.07, "low": 1.06, "close": 1.09,
@@ -100,7 +100,7 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
     now = datetime.now(UTC).replace(microsecond=0)
     epoch = int((now - timedelta(minutes=1)).timestamp())
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         return [{
             "epoch": epoch, "open": 1.08, "high": 1.09,
             "low": 1.07, "close": 1.085,
@@ -158,3 +158,196 @@ async def test_deriv_request_omits_unsupported_adjust_start(monkeypatch):
         "granularity": 86400,
     }
     assert "adjust_start" not in sent
+
+
+
+@pytest.mark.parametrize(
+    ("symbol", "expected_code"),
+    [
+        ("EURUSD=X", "frxEURUSD"),
+        ("GBPUSD=X", "frxGBPUSD"),
+        ("USDJPY=X", "frxUSDJPY"),
+        ("AUDUSD=X", "frxAUDUSD"),
+        ("USDCHF=X", "frxUSDCHF"),
+        ("USDCAD=X", "frxUSDCAD"),
+        ("NZDUSD=X", "frxNZDUSD"),
+    ],
+)
+def test_all_configured_major_forex_pairs_resolve(symbol, expected_code):
+    """The seven configured major pairs must map to Deriv's exact symbols."""
+    assert DerivForexAdapter._symbol_code(symbol) == expected_code
+
+
+@pytest.mark.parametrize(
+    ("timeframe", "expected_seconds"),
+    [
+        ("1m", 60),
+        ("5m", 300),
+        ("15m", 900),
+        ("30m", 1800),
+        ("1h", 3600),
+        ("4h", 14400),
+        ("1d", 86400),
+    ],
+)
+@pytest.mark.asyncio
+async def test_supported_forex_timeframes_request_expected_granularity(
+    monkeypatch, timeframe, expected_seconds
+):
+    adapter = DerivForexAdapter()
+    now = datetime.now(UTC).replace(microsecond=0)
+    requested = {}
+
+    async def fake_request(code, granularity, count, end_epoch=None):
+        requested.update(code=code, granularity=granularity, count=count)
+        return []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    result = await adapter.get_ohlcv(
+        "EURUSD=X", timeframe, now - timedelta(days=2), now
+    )
+
+    assert result == []
+    assert requested["code"] == "frxEURUSD"
+    assert requested["granularity"] == expected_seconds
+    assert 1 <= requested["count"] <= 5000
+
+
+@pytest.mark.parametrize("timeframe", ["2m", "10m", "2h", "1w", ""])
+@pytest.mark.asyncio
+async def test_unsupported_forex_timeframes_fail_closed(timeframe):
+    now = datetime.now(UTC)
+    with pytest.raises(ValueError, match="Unsupported Deriv timeframe"):
+        await DerivForexAdapter().get_ohlcv(
+            "EURUSD=X", timeframe, now - timedelta(hours=1), now
+        )
+
+
+@pytest.mark.asyncio
+async def test_deriv_filters_candles_to_requested_time_window(monkeypatch):
+    adapter = DerivForexAdapter()
+    now = datetime.now(UTC).replace(microsecond=0)
+    before = int((now - timedelta(minutes=3)).timestamp())
+    inside = int((now - timedelta(minutes=1)).timestamp())
+    after = int((now + timedelta(minutes=2)).timestamp())
+
+    async def fake_request(*args, **kwargs):
+        return [
+            {"epoch": after, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+            {"epoch": before, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+            {"epoch": inside, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        ]
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    bars = await adapter.get_ohlcv(
+        "EURUSD=X", "1m", now - timedelta(minutes=2), now
+    )
+
+    assert len(bars) == 1
+    assert bars[0].timestamp == datetime.fromtimestamp(inside, tz=UTC)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [
+        (datetime(2026, 1, 1), datetime(2026, 1, 2, tzinfo=UTC), "timezone-aware"),
+        (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2), "timezone-aware"),
+        (datetime(2026, 1, 2, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC), "before end"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_deriv_rejects_invalid_time_ranges(start, end, message):
+    with pytest.raises(ValueError, match=message):
+        await DerivForexAdapter().get_ohlcv("EURUSD=X", "1h", start, end)
+
+
+@pytest.mark.asyncio
+async def test_deriv_rejects_non_finite_or_non_positive_prices(monkeypatch):
+    adapter = DerivForexAdapter()
+    now = datetime.now(UTC)
+
+    async def fake_request(*args, **kwargs):
+        return [{
+            "epoch": int(now.timestamp()),
+            "open": 1.08, "high": float("inf"), "low": 1.07, "close": 1.085,
+        }]
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    with pytest.raises(ValueError, match="invalid OHLC"):
+        await adapter.get_ohlcv(
+            "EURUSD=X", "1m", now - timedelta(minutes=2), now + timedelta(minutes=1)
+        )
+
+
+
+@pytest.mark.asyncio
+async def test_deriv_request_uses_requested_historical_end_epoch(monkeypatch):
+    import json
+    import websockets
+
+    adapter = DerivForexAdapter()
+    requested = {}
+    end_epoch = 1_798_000_000
+
+    class FakeSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def send(self, message):
+            requested.update(json.loads(message))
+
+        async def recv(self):
+            return json.dumps({"candles": []})
+
+    monkeypatch.setattr(websockets, "connect", lambda *args, **kwargs: FakeSocket())
+    await adapter._request_candles("frxEURUSD", 3600, 24, end_epoch)
+
+    assert requested["end"] == end_epoch
+    assert requested["count"] == 24
+
+
+@pytest.mark.asyncio
+async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypatch):
+    adapter = DerivForexAdapter()
+    requested = {}
+    end = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+
+    async def fake_request(code, granularity, count, end_epoch=None):
+        requested.update(
+            code=code,
+            granularity=granularity,
+            count=count,
+            end_epoch=end_epoch,
+        )
+        return []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    await adapter.get_ohlcv(
+        "EURUSD=X", "1h", end - timedelta(days=1), end
+    )
+
+    assert requested["end_epoch"] == int(end.timestamp())
+
+
+
+@pytest.mark.asyncio
+async def test_deriv_rejects_history_ranges_over_provider_limit(monkeypatch):
+    adapter = DerivForexAdapter()
+    now = datetime.now(UTC)
+    request_called = False
+
+    async def fake_request(*args, **kwargs):
+        nonlocal request_called
+        request_called = True
+        return []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    with pytest.raises(ValueError, match="exceeds Deriv maximum"):
+        await adapter.get_ohlcv(
+            "EURUSD=X", "1m", now - timedelta(minutes=5000), now
+        )
+
+    assert request_called is False
