@@ -19,7 +19,7 @@ async def test_deriv_candles_are_normalized_and_marked_single_price(monkeypatch)
     epoch = int((now - timedelta(minutes=1)).timestamp())
     requested = {}
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         requested.update(code=code, granularity=granularity, count=count)
         return [{
             "epoch": epoch, "open": "1.08", "high": "1.09",
