@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from nexustrade.data.validation import validate_ohlcv_bars
-from nexustrade.runtime.paper_loop import get_running_loop
 from nexustrade.runtime.state import get_runtime_state
 
 router = APIRouter()
@@ -54,6 +53,8 @@ async def get_bars(
         raise HTTPException(400, "days must be between 1 and 3650")
     if not timeframe.strip():
         raise HTTPException(400, "timeframe must not be empty")
+
+    from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
     if loop is None:
