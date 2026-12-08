@@ -122,7 +122,9 @@ data:
     india_equity: ["broker_data", "yahoo"]
     # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
     forex: ["deriv", "yahoo"]
-    precious_metals: ["yahoo"]
+    # Deriv provides single-price spot-metal candles; Yahoo is a secondary
+    # historical-data fallback. Deriv is intentionally excluded from quotes.
+    precious_metals: ["deriv", "yahoo"]
   cache:
     enabled: true
 
