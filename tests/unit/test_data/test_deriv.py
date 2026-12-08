@@ -100,7 +100,7 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
     now = datetime.now(UTC).replace(microsecond=0)
     epoch = int((now - timedelta(minutes=1)).timestamp())
 
-    async def fake_request(code, granularity, count):
+    async def fake_request(code, granularity, count, end_epoch=None):
         return [{
             "epoch": epoch, "open": 1.08, "high": 1.09,
             "low": 1.07, "close": 1.085,
