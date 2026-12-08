@@ -130,12 +130,13 @@ class DataRouter(DataProviderInterface):
         if symbol in self._symbol_market:
             return self._symbol_market[symbol]
         normalized = symbol.strip().upper()
-        if normalized.endswith((".NS", ".BO")):
-            return "india_equity"
-        # Yahoo Finance's XAUUSD=X is spot gold quoted in USD, not a
-        # conventional currency pair. Keep it distinct from FX routing.
+        if normalized.startswith("MCX:"):
+            return "india_commodity"
+        # Yahoo Finance XAUUSD=X is international spot gold, not an FX pair.
         if normalized in {"XAUUSD=X", "XAU/USD"}:
             return "precious_metals"
+        if normalized.endswith((".NS", ".BO")):
+            return "india_equity"
         # Yahoo Finance encodes major FX pairs as six currency letters + "=X",
         # for example EURUSD=X. Detect this before the generic US-equity default.
         if (
