@@ -223,6 +223,7 @@ def _asdict(obj: Any) -> dict[str, Any]:
         return asdict(obj)
     return dict(obj)
 
+
 @router.get("/readiness")
 async def runtime_readiness() -> dict[str, Any]:
     """Report paper-trading guardrails without changing runtime state or fetching data."""
@@ -279,7 +280,19 @@ async def runtime_readiness() -> dict[str, Any]:
         entry.name for entry in config.data.providers if entry.enabled
     )
 
+    configured_symbol_count = sum(item["symbol_count"] for item in markets.values())
+
     checks = [
+        {
+            "name": "market_data",
+            "status": "pass" if provider_names and configured_symbol_count else "blocked",
+            "detail": (
+                f"{len(provider_names)} provider(s) registered for "
+                f"{configured_symbol_count} configured symbol(s)."
+                if provider_names and configured_symbol_count
+                else "At least one data provider and one configured market symbol are required."
+            ),
+        },
         {
             "name": "paper_execution",
             "status": "pass" if paper_only else "blocked",
@@ -350,6 +363,7 @@ async def runtime_readiness() -> dict[str, Any]:
             "configured_providers": configured_providers,
             "registered_providers": provider_names,
             "registered_provider_count": len(provider_names),
+            "configured_symbol_count": configured_symbol_count,
         },
         "checks": checks,
     }
