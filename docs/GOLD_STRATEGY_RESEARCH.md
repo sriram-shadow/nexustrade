@@ -1,4 +1,4 @@
-# XAUUSD 15-minute strategy research
+# XAUUSD trend and pullback research
 
 This is an isolated research workflow. It does not connect to a broker, create
 orders, start the paper loop, or change the manual-approval gate.
@@ -17,74 +17,66 @@ The loader rejects mixed providers, malformed OHLC values, duplicate or
 unordered timestamps, and timestamps not aligned to 15-minute intervals.
 It reports missing intervals without filling or interpolating candles.
 The final candle is excluded by default because the export does not contain
-its capture time; set `exclude_last_bar=False` only when its closed status has
-been independently confirmed.
+its capture time.
 
-Gap labels describe only the size of the gap (`short_session_gap` or
-`extended_closure`). They do not assert an exchange schedule.
+## Primary strategy: EMA trend and pullback
 
-## Baseline strategies
+`ema_trend_pullback` is the primary research candidate:
 
-Both strategies are long-only and evaluate completed history before the next
-bar open:
+1. Aggregate only complete four-candle UTC hours from the 15-minute feed.
+   Missing candles are never fabricated; incomplete hours are ignored.
+2. Use the 1-hour EMA50 as the directional trend filter. Long entries are
+   allowed only while the latest completed hourly close is above its EMA50.
+3. On 15-minute candles, wait for price to pull back to/below EMA20 and then
+   close back above EMA20.
+4. Enter at the next 15-minute bar open through the research simulator.
+5. Exit when the hourly trend turns down or a 15-minute close falls below EMA20.
 
-1. `sma_20_50`: buy when the 20-bar close average is above the 50-bar average;
-   sell when it falls below.
-2. `donchian_20_10`: buy on a close above the previous 20-bar high; exit on a
-   close below the previous 10-bar low.
+This initial implementation is long-only because the current research
+simulator does not model short positions. It uses no volume indicators because
+the Deriv feed does not provide traded volume. It is a research hypothesis,
+not a proven trading system.
+
+The existing `sma_20_50_baseline` is retained only as a simple trend reference.
+The Donchian breakout candidate has been removed from this Gold workflow.
+
+## Costs and benchmark
 
 Each candidate is compared with buy-and-hold using the same bars, initial
 capital, next-open fills, commission, spread, slippage, quantity step, and
 minimum quantity.
 
-## Cost assumptions
-
 The Deriv OHLC feed is single-price and does not provide bid/ask or traded
-volume. Do not infer an actual spread, commission, contract size, or broker
-lot from this file. Every research run must supply an explicit
-`MarketCostProfile`. The simulator's quantity is an abstract XAU price unit,
-not a Deriv contract or broker lot.
-
-Example only (not verified Deriv trading costs):
-
-```python
-from nexustrade.backtest.gold_research import load_deriv_gold_history, run_gold_research
-from nexustrade.backtest.research import MarketCostProfile
-
-history = load_deriv_gold_history("gold_deriv_7d.json")
-profile = MarketCostProfile(
-    market="precious_metals",
-    commission_pct=0.0,
-    spread_pct=0.001,
-    slippage_pct=0.001,
-    quantity_step=0.001,
-    minimum_quantity=0.001,
-)
-results = run_gold_research(history.bars, profile, initial_capital=100_000)
-
-for name, comparison in results.items():
-    print(
-        name,
-        "strategy_return=", comparison.strategy.total_return,
-        "benchmark_return=", comparison.benchmark.total_return,
-        "excess_return=", comparison.excess_return,
-        "max_drawdown=", comparison.strategy.max_drawdown,
-        "trades=", comparison.strategy.trade_count,
-    )
-```
-
-Run the included command-line report from the repository root:
+volume. Do not infer actual spread, commission, contract size, or broker lot
+from this file. Every run must supply an explicit `MarketCostProfile`.
+The simulator's quantity is an abstract XAU price unit, not a Deriv contract
+or broker lot. Example only (not verified broker costs):
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_gold_research.py .\gold_deriv_7d.json --commission-pct 0 --spread-pct 0.001 --slippage-pct 0.001 --quantity-step 0.001 --minimum-quantity 0.001
 ```
 
-All cost and quantity arguments are required so the program cannot silently
-invent broker assumptions. The values shown above are illustrative sensitivity
-inputs only.
+Percentage inputs are decimal fractions: `0.001` means 0.1%.
 
-The example cost values are sensitivity assumptions only. Run multiple cost
-profiles before interpreting any result. The current seven-day sample is small
-and must not be treated as evidence of durable profitability. A longer,
-independent history and out-of-sample validation are required before considering
-any paper-trading experiment.
+## Validation protocol: minimum three tests
+
+Do not draw a conclusion from the current seven-day sample. Before judging
+this strategy, complete at least these three separately recorded tests:
+
+1. **Initial baseline:** run the fixed rules on the current sample. This is
+   development evidence only, not out-of-sample proof.
+2. **Independent historical period:** obtain a separate, non-overlapping
+   period of at least 30 calendar days and run the unchanged rules and cost
+   assumptions. Do not tune the rules using this period.
+3. **Out-of-sample period:** obtain a further later, non-overlapping period
+   that was not used for development or rule selection. Run the unchanged
+   strategy and compare it with cost-matched buy-and-hold.
+
+Record data range, candle count, gaps, assumptions, returns, excess return,
+drawdown, trade count, win rate, and profit factor for every test. If a period
+has too few trades, record it as inconclusive rather than treating a win as
+validation. After these three tests, review results together; three runs are
+a minimum validation gate, not a guarantee of profitability.
+
+No orders are created by this workflow. It must remain separate from paper
+execution until research review and explicit approval.
