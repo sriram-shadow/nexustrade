@@ -1,5 +1,5 @@
-from datetime import UTC, datetime, timedelta
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -63,6 +63,7 @@ def test_loader_excludes_final_bar_and_reports_gaps_without_filling(tmp_path):
 
     assert len(loaded.bars) == len(rows) - 1
     assert loaded.excluded_final_bar is True
+    assert loaded.excluded_final_bar_timestamp == datetime.fromisoformat(rows[-1]["timestamp"])
     assert len(loaded.gaps) == 1
     assert loaded.gaps[0].missing_bars == 1
     assert loaded.gaps[0].classification == "short_session_gap"
