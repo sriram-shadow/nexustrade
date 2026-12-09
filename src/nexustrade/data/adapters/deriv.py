@@ -106,6 +106,74 @@ class DerivForexAdapter(DataProviderInterface):
                 if candles is not None:
                     return candles
 
+    async def _request_candles_paginated(
+        self,
+        code: str,
+        granularity: int,
+        required_count: int,
+        start_epoch: int,
+        end_epoch: int | None,
+    ) -> list[dict[str, Any]]:
+        """Fetch a time range in bounded pages, walking backwards in time."""
+        max_pages = math.ceil(required_count / self._max_candles) + 3
+        if max_pages > 1000:
+            raise ValueError(
+                "Requested Deriv history would require more than 1000 pages; "
+                "request a shorter time range"
+            )
+
+        collected: list[dict[str, Any]] = []
+        cursor = end_epoch
+        for page_number in range(max_pages):
+            remaining = max(1, required_count - len(collected))
+            count = min(self._max_candles, remaining)
+            page = await self._request_candles(code, granularity, count, cursor)
+            if not page:
+                if page_number == 0:
+                    return []
+                oldest = min(int(item["epoch"]) for item in collected)
+                if oldest > start_epoch:
+                    raise RuntimeError(
+                        "Deriv history ended before the requested start time; "
+                        "refusing to return an incomplete candle range"
+                    )
+                break
+
+            try:
+                page_epochs = [int(item["epoch"]) for item in page]
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("Deriv returned a malformed candle") from exc
+
+            oldest_epoch = min(page_epochs)
+            if cursor is not None and oldest_epoch >= cursor:
+                raise RuntimeError(
+                    "Deriv historical pagination made no backward progress"
+                )
+            collected.extend(page)
+
+            if oldest_epoch <= start_epoch:
+                break
+            if page_number == max_pages - 1:
+                raise RuntimeError(
+                    "Deriv historical pagination reached its safety page limit "
+                    "before covering the requested start time"
+                )
+
+            cursor = oldest_epoch - 1
+            # History older than 60 days uses Deriv's stricter request bucket.
+            if cursor < int(datetime.now(UTC).timestamp()) - 60 * 86400:
+                await asyncio.sleep(2.1)
+            else:
+                await asyncio.sleep(0.3)
+
+        # Deduplicate any repeated boundary candle, then let get_ohlcv validate
+        # OHLC values and sort the final series chronologically.
+        unique: dict[int, dict[str, Any]] = {}
+        for candle in collected:
+            epoch = int(candle["epoch"])
+            unique.setdefault(epoch, candle)
+        return [unique[epoch] for epoch in sorted(unique)]
+
     async def get_ohlcv(
         self, symbol: str, timeframe: str, start: datetime, end: datetime,
     ) -> list[OHLCV]:
@@ -120,12 +188,6 @@ class DerivForexAdapter(DataProviderInterface):
         required_count = max(
             1, math.ceil((end - start).total_seconds() / seconds) + 2,
         )
-        if required_count > self._max_candles:
-            raise ValueError(
-                f"Requested {required_count} candles exceeds Deriv maximum of "
-                f"{self._max_candles}; split the requested time range"
-            )
-        count = required_count
         code = self._symbol_code(symbol)
         # Ask Deriv for candles ending at the requested time. A future end is
         # clamped to the live feed by using "latest"; historical backtests must
@@ -135,7 +197,13 @@ class DerivForexAdapter(DataProviderInterface):
             if end.timestamp() <= datetime.now(UTC).timestamp()
             else None
         )
-        candles = await self._request_candles(code, seconds, count, end_epoch)
+        candles = await self._request_candles_paginated(
+            code=code,
+            granularity=seconds,
+            required_count=required_count,
+            start_epoch=int(start.timestamp()),
+            end_epoch=end_epoch,
+        )
 
         bars: list[OHLCV] = []
         for candle in candles:
