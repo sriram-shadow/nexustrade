@@ -53,6 +53,31 @@ def test_market_structure_detects_lower_highs_and_lower_lows():
     assert [point.price for point in snapshot.swing_lows[-2:]] == [16, 15]
 
 
+
+def test_bullish_structure_requires_a_fresh_close_break_for_long_entry():
+    highs = [10, 12, 10, 13, 11, 14, 12, 15, 14, 16]
+    lows = [8, 9, 7, 10, 8, 11, 9, 12, 11, 13]
+    closes = [9, 11, 9, 12, 10, 13, 11, 14, 13, 15.5]
+    snapshot = analyze_market_structure(
+        make_bars(highs, lows, closes), pivot_left=1, pivot_right=1
+    )
+    assert snapshot.direction == "bullish"
+    assert snapshot.breakout == "long"
+    assert snapshot.invalidation_price == 12
+
+
+def test_bearish_structure_requires_a_fresh_close_break_for_short_entry():
+    highs = [21, 22, 20, 21, 19, 20, 18, 19, 18, 20]
+    lows = [18, 19, 17, 18, 16, 17, 15, 16, 15, 14]
+    closes = [20, 21, 19, 20, 18, 19, 17, 18, 17, 14.5]
+    snapshot = analyze_market_structure(
+        make_bars(highs, lows, closes), pivot_left=1, pivot_right=1
+    )
+    assert snapshot.direction == "bearish"
+    assert snapshot.breakout == "short"
+    assert snapshot.invalidation_price == 19
+
+
 def test_pivots_are_not_confirmed_until_right_side_bars_exist():
     highs = [10, 12, 10, 13]
     lows = [8, 9, 7, 10]
