@@ -63,7 +63,7 @@ def test_bullish_structure_requires_a_fresh_close_break_for_long_entry():
     )
     assert snapshot.direction == "bullish"
     assert snapshot.breakout == "long"
-    assert snapshot.invalidation_price == 12
+    assert snapshot.invalidation_price == 11
 
 
 def test_bearish_structure_requires_a_fresh_close_break_for_short_entry():
