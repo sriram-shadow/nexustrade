@@ -119,7 +119,7 @@ def test_ema_pullback_waits_for_sufficient_completed_hourly_history():
 def test_ema_pullback_buys_only_after_reclaim_in_hourly_uptrend():
     rows = gold_bars(260)
     # Force a one-bar pullback below the 15m EMA20 followed by a reclaim.
-    rows[-2]["close"] = rows[-3]["close"] - 3.0
+    rows[-2]["close"] = rows[-3]["close"] - 8.0
     rows[-2]["open"] = rows[-2]["close"] + 0.2
     rows[-2]["high"] = rows[-2]["open"] + 0.5
     rows[-2]["low"] = rows[-2]["close"] - 0.5
