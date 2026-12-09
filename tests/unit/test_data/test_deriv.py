@@ -251,8 +251,8 @@ async def test_deriv_filters_candles_to_requested_time_window(monkeypatch):
     ("start", "end", "message"),
     [
         (datetime(2026, 1, 1), datetime(2026, 1, 2, tzinfo=UTC), "timezone-aware"),
-        (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2), "timezone-aware"),
-        (datetime(2026, 1, 2, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC), "before end"),
+        (datetime.now(UTC).replace(microsecond=0) - timedelta(days=1), datetime(2026, 1, 2), "timezone-aware"),
+        (datetime(2026, 1, 2, tzinfo=UTC), datetime.now(UTC).replace(microsecond=0) - timedelta(days=1), "before end"),
     ],
 )
 @pytest.mark.asyncio
@@ -336,7 +336,7 @@ async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypa
 @pytest.mark.asyncio
 async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
     adapter = DerivForexAdapter({"max_candles": 3})
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
     end = start + timedelta(minutes=7)
     requests = []
     base_epoch = int(start.timestamp())
@@ -370,7 +370,7 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
 @pytest.mark.asyncio
 async def test_deriv_pagination_rejects_a_stalled_page(monkeypatch):
     adapter = DerivForexAdapter({"max_candles": 2})
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
     end = start + timedelta(minutes=5)
     base_epoch = int(start.timestamp())
     page = [
@@ -389,7 +389,7 @@ async def test_deriv_pagination_rejects_a_stalled_page(monkeypatch):
 @pytest.mark.asyncio
 async def test_deriv_pagination_fails_instead_of_returning_partial_history(monkeypatch):
     adapter = DerivForexAdapter({"max_candles": 2})
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
     end = start + timedelta(minutes=5)
     page = [
         {"epoch": 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
