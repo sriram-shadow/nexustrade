@@ -55,7 +55,7 @@ class YahooFinanceAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["us_equity", "india_equity", "crypto", "forex"]
+        return ["us_equity", "india_equity", "crypto", "forex", "precious_metals"]
 
     # -- required ------------------------------------------------------------
 

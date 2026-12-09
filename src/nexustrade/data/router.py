@@ -132,6 +132,9 @@ class DataRouter(DataProviderInterface):
         normalized = symbol.strip().upper()
         if normalized.startswith("MCX:"):
             return "india_commodity"
+        # Yahoo Finance XAUUSD=X is international spot gold, not an FX pair.
+        if normalized in {"XAUUSD=X", "XAU/USD"}:
+            return "precious_metals"
         if normalized.endswith((".NS", ".BO")):
             return "india_equity"
         # Yahoo Finance encodes major FX pairs as six currency letters + "=X",

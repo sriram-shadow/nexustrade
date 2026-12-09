@@ -36,6 +36,7 @@ _SYMBOLS = {
     "USDCHF": "frxUSDCHF",
     "USDCAD": "frxUSDCAD",
     "NZDUSD": "frxNZDUSD",
+    "XAUUSD": "frxXAUUSD",
 }
 _DEFAULT_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
@@ -56,7 +57,7 @@ class DerivForexAdapter(DataProviderInterface):
 
     @property
     def supported_markets(self) -> list[str]:
-        return ["forex"]
+        return ["forex", "precious_metals"]
 
     @property
     def supports_quotes(self) -> bool:
