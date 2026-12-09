@@ -93,6 +93,7 @@ ccxt = "nexustrade.data.adapters.ccxt_data:CCXTDataAdapter"
 broker_data = "nexustrade.data.adapters.broker_data:BrokerDataAdapter"
 yahoo = "nexustrade.data.adapters.yahoo:YahooFinanceAdapter"
 deriv = "nexustrade.data.adapters.deriv:DerivForexAdapter"
+biquote = "nexustrade.data.adapters.biquote:BiquoteGoldAdapter"
 
 [project.entry-points."nexustrade.brokers"]
 alpaca = "nexustrade.execution.backends.alpaca:AlpacaBackend"
