@@ -206,12 +206,13 @@ def ema_trend_pullback(history: Sequence[OHLCV], has_position: bool) -> str | No
         return None
     closes = [bar.close for bar in history]
     fast_15 = _ema(closes, 20)
-    hourly = _completed_hourly_closes(history)
+    hourly = _completed_hourly_bars(history)
     if len(hourly) < 51:
         return None
-    hourly_ema = _ema([close for _, close in hourly], 50)
-    hourly_uptrend = hourly[-1][1] > hourly_ema[-1]
-    hourly_downtrend = hourly[-1][1] < hourly_ema[-1]
+    hourly_closes = [bar.close for bar in hourly]
+    hourly_ema = _ema(hourly_closes, 50)
+    hourly_uptrend = hourly_closes[-1] > hourly_ema[-1]
+    hourly_downtrend = hourly_closes[-1] < hourly_ema[-1]
 
     if has_position:
         if hourly_downtrend or closes[-1] < fast_15[-1]:
