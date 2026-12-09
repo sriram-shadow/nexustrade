@@ -558,7 +558,13 @@ def test_provider_factory_registers_optional_multi_market_adapters(
     if provider_name == "tradingview_mcp":
         assert provider.config == config
     else:
-        assert provider.config == config
+        expected_config = {
+            **config,
+            "exchange": "NSE",
+            "market": None,
+            "provider_name": "broker_data",
+        }
+        assert provider.config == expected_config
 
 
 @pytest.mark.unit
