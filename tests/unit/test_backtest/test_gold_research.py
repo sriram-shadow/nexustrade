@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from nexustrade.backtest.gold_research import (
-    donchian_20_10_breakout,
+    ema_trend_pullback,
     load_deriv_gold_history,
     run_gold_research,
     sma_20_50_trend,
@@ -15,7 +15,7 @@ from nexustrade.core.models import OHLCV
 pytestmark = pytest.mark.unit
 
 
-def gold_bars(count=70):
+def gold_bars(count=260):
     start = datetime(2026, 12, 1, tzinfo=UTC)
     result = []
     for index in range(count):
@@ -50,6 +50,10 @@ def profile():
     )
 
 
+def as_bars(rows):
+    return [OHLCV.from_dict(row) for row in rows]
+
+
 def test_loader_excludes_final_bar_and_reports_gaps_without_filling(tmp_path):
     rows = gold_bars()
     for row in rows[30:]:
@@ -73,10 +77,8 @@ def test_loader_excludes_final_bar_and_reports_gaps_without_filling(tmp_path):
 def test_loader_can_keep_final_bar_only_when_explicitly_requested(tmp_path):
     path = tmp_path / "gold.json"
     path.write_text(json.dumps(gold_bars()), encoding="utf-8")
-
     loaded = load_deriv_gold_history(path, exclude_last_bar=False)
-
-    assert len(loaded.bars) == 70
+    assert len(loaded.bars) == 260
     assert loaded.excluded_final_bar is False
 
 
@@ -93,7 +95,6 @@ def test_loader_rejects_mixed_or_wrong_market_data(tmp_path, field, value, messa
     rows[10][field] = value
     path = tmp_path / "gold.json"
     path.write_text(json.dumps(rows), encoding="utf-8")
-
     with pytest.raises(ValueError, match=message):
         load_deriv_gold_history(path)
 
@@ -103,37 +104,50 @@ def test_loader_rejects_unavailable_volume_claim_if_volume_is_nonzero(tmp_path):
     rows[5]["volume"] = 12.0
     path = tmp_path / "gold.json"
     path.write_text(json.dumps(rows), encoding="utf-8")
-
     with pytest.raises(ValueError, match="volume"):
         load_deriv_gold_history(path)
 
 
 def test_sma_baseline_waits_for_full_lookback():
-    history = [
-        OHLCV.from_dict(row)
-        for row in gold_bars(49)
-    ]
-    assert sma_20_50_trend(history, False) is None
+    assert sma_20_50_trend(as_bars(gold_bars(49)), False) is None
 
 
-def test_donchian_baseline_uses_prior_bars_and_needs_21_bars():
-    history = [OHLCV.from_dict(row) for row in gold_bars(20)]
-    assert donchian_20_10_breakout(history, False) is None
+def test_ema_pullback_waits_for_sufficient_completed_hourly_history():
+    assert ema_trend_pullback(as_bars(gold_bars(190)), False) is None
 
 
-def test_gold_research_returns_two_cost_matched_benchmark_comparisons():
-    bars = [OHLCV.from_dict(row) for row in gold_bars()]
-    results = run_gold_research(bars, profile(), initial_capital=10_000)
+def test_ema_pullback_buys_only_after_reclaim_in_hourly_uptrend():
+    rows = gold_bars(260)
+    # Force a one-bar pullback below the 15m EMA20 followed by a reclaim.
+    rows[-2]["close"] = rows[-3]["close"] - 3.0
+    rows[-2]["open"] = rows[-2]["close"] + 0.2
+    rows[-2]["high"] = rows[-2]["open"] + 0.5
+    rows[-2]["low"] = rows[-2]["close"] - 0.5
+    rows[-1]["close"] = rows[-3]["close"] + 2.0
+    rows[-1]["open"] = rows[-1]["close"] - 0.2
+    rows[-1]["high"] = rows[-1]["close"] + 0.5
+    rows[-1]["low"] = rows[-1]["open"] - 0.5
+    assert ema_trend_pullback(as_bars(rows), False) == "buy"
 
-    assert set(results) == {"sma_20_50", "donchian_20_10"}
+
+def test_ema_pullback_exits_when_15m_close_falls_below_ema20():
+    rows = gold_bars(260)
+    rows[-1]["close"] = rows[-20]["close"] - 10.0
+    rows[-1]["open"] = rows[-1]["close"] + 0.2
+    rows[-1]["high"] = rows[-1]["open"] + 0.5
+    rows[-1]["low"] = rows[-1]["close"] - 0.5
+    assert ema_trend_pullback(as_bars(rows), True) == "sell"
+
+
+def test_gold_research_compares_trend_candidate_and_sma_baseline():
+    results = run_gold_research(as_bars(gold_bars()), profile(), initial_capital=10_000)
+    assert set(results) == {"ema_trend_pullback", "sma_20_50_baseline"}
     assert all(item.benchmark_name == "buy_and_hold" for item in results.values())
     assert all(item.strategy.market == "precious_metals" for item in results.values())
     assert all(item.benchmark.market == "precious_metals" for item in results.values())
 
 
 def test_gold_research_rejects_non_precious_metals_cost_profile():
-    bars = [OHLCV.from_dict(row) for row in gold_bars()]
     invalid = MarketCostProfile("forex", 0.0, 0.001, 0.001, 0.001, 0.001)
-
     with pytest.raises(ValueError, match="precious_metals"):
-        run_gold_research(bars, invalid)
+        run_gold_research(as_bars(gold_bars()), invalid)
