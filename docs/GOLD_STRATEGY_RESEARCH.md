@@ -73,6 +73,16 @@ for name, comparison in results.items():
     )
 ```
 
+Run the included command-line report from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_gold_research.py .\gold_deriv_7d.json --commission-pct 0 --spread-pct 0.001 --slippage-pct 0.001 --quantity-step 0.001 --minimum-quantity 0.001
+```
+
+All cost and quantity arguments are required so the program cannot silently
+invent broker assumptions. The values shown above are illustrative sensitivity
+inputs only.
+
 The example cost values are sensitivity assumptions only. Run multiple cost
 profiles before interpreting any result. The current seven-day sample is small
 and must not be treated as evidence of durable profitability. A longer,
