@@ -102,7 +102,7 @@ class BiquoteGoldAdapter(DataProviderInterface):
         start: datetime,
         end: datetime,
     ) -> list[OHLCV]:
-        normalized_symbol = self._normalize_symbol(symbol)
+        self._normalize_symbol(symbol)
         if timeframe not in _INTERVALS:
             raise ValueError(f"Unsupported Biquote timeframe: {timeframe}")
         if (
