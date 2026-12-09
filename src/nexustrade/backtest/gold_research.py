@@ -1,8 +1,8 @@
-"""Research-only XAUUSD 15-minute history preparation and strategy baselines.
+"""Research-only XAUUSD 15-minute trend and pullback strategy research.
 
-The loader is intentionally strict: it accepts Deriv single-price candles only,
-does not synthesize missing bars, and excludes the final bar by default because
-the capture time is not embedded in the exported JSON.
+The loader accepts Deriv single-price candles only, reports rather than fills
+missing bars, and excludes the final candle by default. Strategy signals use
+only completed candles and are simulated at the next bar open.
 """
 from __future__ import annotations
 
@@ -47,12 +47,7 @@ def load_deriv_gold_history(
     *,
     exclude_last_bar: bool = True,
 ) -> GoldHistory:
-    """Load and validate the exported Deriv XAUUSD 15m JSON file.
-
-    Missing timestamps are reported, not filled. Since the export has no
-    capture-time field, the final candle is excluded by default as a
-    conservative guard against a possibly unfinished candle.
-    """
+    """Load and validate exported Deriv XAUUSD 15m candles."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, list) or len(raw) < 3:
         raise ValueError("Gold history must be a JSON list containing at least three candles")
@@ -95,43 +90,83 @@ def load_deriv_gold_history(
             raise ValueError("Gold candle timestamps must align to 15-minute intervals")
         missing = int(interval_count) - 1
         if missing:
-            # This labels gap size only; it does not assert an exchange schedule.
             classification = "short_session_gap" if missing <= 8 else "extended_closure"
             gaps.append(GoldGap(previous.timestamp, following.timestamp, missing, classification))
 
-    excluded = exclude_last_bar
-    selected = bars[:-1] if excluded else bars
+    selected = bars[:-1] if exclude_last_bar else bars
     if len(selected) < 60:
-        raise ValueError("At least 60 closed candles are required for the Gold baselines")
+        raise ValueError("At least 60 closed candles are required for Gold research")
     return GoldHistory(
-        tuple(selected), excluded, bars[-1].timestamp if excluded else None, tuple(gaps)
+        tuple(selected), exclude_last_bar,
+        bars[-1].timestamp if exclude_last_bar else None, tuple(gaps)
     )
 
 
-def sma_20_50_trend(history: Sequence[OHLCV], has_position: bool) -> str | None:
-    """Long-only trend baseline using only candles closed before the next open."""
-    if len(history) < 50:
+def _ema(values: Sequence[float], period: int) -> list[float]:
+    """Return EMA values; the first value is the initial seed."""
+    if not values:
+        return []
+    alpha = 2.0 / (period + 1)
+    result = [float(values[0])]
+    for value in values[1:]:
+        result.append(alpha * float(value) + (1.0 - alpha) * result[-1])
+    return result
+
+
+def _completed_hourly_closes(history: Sequence[OHLCV]) -> list[tuple[datetime, float]]:
+    """Aggregate only complete four-candle UTC hours; never fill missing bars."""
+    buckets: dict[datetime, list[OHLCV]] = {}
+    for bar in history:
+        hour = bar.timestamp.replace(minute=0, second=0, microsecond=0)
+        buckets.setdefault(hour, []).append(bar)
+    result: list[tuple[datetime, float]] = []
+    for hour, members in sorted(buckets.items()):
+        members.sort(key=lambda item: item.timestamp)
+        expected = [hour + timedelta(minutes=15 * offset) for offset in range(4)]
+        if [item.timestamp for item in members] == expected:
+            result.append((hour + timedelta(hours=1), members[-1].close))
+    return result
+
+
+def ema_trend_pullback(history: Sequence[OHLCV], has_position: bool) -> str | None:
+    """Long-only 1H EMA50 trend filter + 15m EMA20 pullback/reclaim entry.
+
+    A buy requires an established hourly uptrend and a 15m close crossing back
+    above EMA20 after the previous close was at/below its EMA20. An open
+    position exits if the hourly trend turns down or the 15m close falls below
+    EMA20. The simulator executes the resulting signal at the next bar open.
+    """
+    if len(history) < 80:
         return None
     closes = [bar.close for bar in history]
-    fast = fmean(closes[-20:])
-    slow = fmean(closes[-50:])
-    if not has_position and fast > slow:
+    fast_15 = _ema(closes, 20)
+    hourly = _completed_hourly_closes(history)
+    if len(hourly) < 51:
+        return None
+    hourly_ema = _ema([close for _, close in hourly], 50)
+    hourly_uptrend = hourly[-1][1] > hourly_ema[-1]
+    hourly_downtrend = hourly[-1][1] < hourly_ema[-1]
+
+    if has_position:
+        if hourly_downtrend or closes[-1] < fast_15[-1]:
+            return "sell"
+        return None
+
+    reclaimed_ema = closes[-2] <= fast_15[-2] and closes[-1] > fast_15[-1]
+    if hourly_uptrend and reclaimed_ema:
         return "buy"
-    if has_position and fast < slow:
-        return "sell"
     return None
 
 
-def donchian_20_10_breakout(history: Sequence[OHLCV], has_position: bool) -> str | None:
-    """Long-only 20-bar breakout with a 10-bar low exit; no volume inputs."""
-    if len(history) < 21:
+def sma_20_50_trend(history: Sequence[OHLCV], has_position: bool) -> str | None:
+    """Simple long-only SMA trend baseline retained for comparison."""
+    if len(history) < 50:
         return None
-    latest_close = history[-1].close
-    prior_20_high = max(bar.high for bar in history[-21:-1])
-    prior_10_low = min(bar.low for bar in history[-11:-1])
-    if not has_position and latest_close > prior_20_high:
+    closes = [bar.close for bar in history]
+    fast, slow = fmean(closes[-20:]), fmean(closes[-50:])
+    if not has_position and fast > slow:
         return "buy"
-    if has_position and latest_close < prior_10_low:
+    if has_position and fast < slow:
         return "sell"
     return None
 
@@ -142,22 +177,17 @@ def run_gold_research(
     *,
     initial_capital: float = 100_000.0,
 ) -> dict[str, ResearchComparison]:
-    """Compare two fixed Gold baselines with a cost-matched buy-and-hold.
-
-    The caller must supply all costs and native quantity assumptions. The
-    simulator's quantities are abstract XAU price units, not Deriv contract
-    sizes or broker lots.
-    """
+    """Compare trend/pullback candidate and SMA baseline with buy-and-hold."""
     if profile.market != "precious_metals":
         raise ValueError("Gold research requires a precious_metals cost profile")
     data = list(bars)
     if any(bar.symbol != GOLD_SYMBOL or bar.timeframe != GOLD_TIMEFRAME for bar in data):
         raise ValueError("Gold research requires XAUUSD=X 15m candles")
     return {
-        "sma_20_50": compare_market_strategy_to_buy_and_hold(
-            data, sma_20_50_trend, profile, initial_capital=initial_capital
+        "ema_trend_pullback": compare_market_strategy_to_buy_and_hold(
+            data, ema_trend_pullback, profile, initial_capital=initial_capital
         ),
-        "donchian_20_10": compare_market_strategy_to_buy_and_hold(
-            data, donchian_20_10_breakout, profile, initial_capital=initial_capital
+        "sma_20_50_baseline": compare_market_strategy_to_buy_and_hold(
+            data, sma_20_50_trend, profile, initial_capital=initial_capital
         ),
     }
