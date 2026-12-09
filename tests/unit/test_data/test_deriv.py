@@ -28,7 +28,8 @@ async def test_deriv_candles_are_normalized_and_marked_single_price(monkeypatch)
 
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
     bars = await adapter.get_ohlcv(
-        "EUR/USD", "1m", now - timedelta(minutes=5), now + timedelta(minutes=1)
+        "EUR/USD", "1m", datetime.fromtimestamp(epoch, tz=UTC),
+        now + timedelta(minutes=1)
     )
 
     assert requested["code"] == "frxEURUSD"
@@ -63,7 +64,10 @@ async def test_deriv_rejects_bad_ohlc(monkeypatch):
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
     now = datetime.now(UTC)
     with pytest.raises(ValueError, match="invalid OHLC"):
-        await adapter.get_ohlcv("EURUSD=X", "1m", now - timedelta(minutes=2), now)
+        await adapter.get_ohlcv(
+            "EURUSD=X", "1m",
+            datetime.fromtimestamp(int(now.timestamp()), tz=UTC), now
+        )
 
 
 class _QuoteFallback(DataProviderInterface):
@@ -108,7 +112,8 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
 
     monkeypatch.setattr(deriv, "_request_candles", fake_request)
     bars = await router.get_ohlcv(
-        "EUR/USD", "1m", now - timedelta(minutes=3), now + timedelta(minutes=1)
+        "EUR/USD", "1m", datetime.fromtimestamp(epoch, tz=UTC),
+        now + timedelta(minutes=1)
     )
     assert bars[0].source == "deriv"
     assert deriv.supports_quotes is False
@@ -275,7 +280,9 @@ async def test_deriv_rejects_non_finite_or_non_positive_prices(monkeypatch):
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
     with pytest.raises(ValueError, match="invalid OHLC"):
         await adapter.get_ohlcv(
-            "EURUSD=X", "1m", now - timedelta(minutes=2), now + timedelta(minutes=1)
+            "EURUSD=X", "1m",
+            datetime.fromtimestamp(int(now.timestamp()), tz=UTC),
+            now + timedelta(minutes=1)
         )
 
 
