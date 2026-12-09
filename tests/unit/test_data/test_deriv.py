@@ -391,13 +391,17 @@ async def test_deriv_pagination_fails_instead_of_returning_partial_history(monke
     adapter = DerivForexAdapter({"max_candles": 2})
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
     end = start + timedelta(minutes=5)
+    base_epoch = int(start.timestamp())
     page = [
-        {"epoch": 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
-        {"epoch": 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": base_epoch + 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": base_epoch + 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
     ]
+    calls = 0
 
     async def fake_request(code, granularity, count, end_epoch=None):
-        return page if end_epoch is None else []
+        nonlocal calls
+        calls += 1
+        return page if calls == 1 else []
 
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
     with pytest.raises(RuntimeError, match="incomplete candle range"):
