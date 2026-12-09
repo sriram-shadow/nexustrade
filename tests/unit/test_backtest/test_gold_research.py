@@ -52,16 +52,16 @@ def profile():
 
 def test_loader_excludes_final_bar_and_reports_gaps_without_filling(tmp_path):
     rows = gold_bars()
-    rows.insert(30, rows[29].copy())
-    rows[30]["timestamp"] = (
-        datetime.fromisoformat(rows[29]["timestamp"]) + timedelta(minutes=30)
-    ).isoformat()
+    for row in rows[30:]:
+        row["timestamp"] = (
+            datetime.fromisoformat(row["timestamp"]) + timedelta(minutes=15)
+        ).isoformat()
     path = tmp_path / "gold.json"
     path.write_text(json.dumps(rows), encoding="utf-8")
 
     loaded = load_deriv_gold_history(path)
 
-    assert len(loaded.bars) == len(rows) - 2
+    assert len(loaded.bars) == len(rows) - 1
     assert loaded.excluded_final_bar is True
     assert len(loaded.gaps) == 1
     assert loaded.gaps[0].missing_bars == 1
