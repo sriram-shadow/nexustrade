@@ -164,8 +164,10 @@ class DerivForexAdapter(DataProviderInterface):
 
             cursor = oldest_epoch - 1
             # History older than 60 days uses Deriv's stricter request bucket.
-            if start_epoch < int(datetime.now(UTC).timestamp()) - 60 * 86400
-            or cursor < int(datetime.now(UTC).timestamp()) - 60 * 86400:
+            if (
+                start_epoch < int(datetime.now(UTC).timestamp()) - 60 * 86400
+                or cursor < int(datetime.now(UTC).timestamp()) - 60 * 86400
+            ):
                 await asyncio.sleep(2.1)
             else:
                 await asyncio.sleep(0.3)
