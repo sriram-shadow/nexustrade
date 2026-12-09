@@ -76,6 +76,7 @@ class DerivForexAdapter(DataProviderInterface):
     async def _request_candles(
         self, code: str, granularity: int, count: int,
         end_epoch: int | None = None,
+        start_epoch: int = 1,
     ) -> list[dict[str, Any]]:
         try:
             import websockets
@@ -88,7 +89,7 @@ class DerivForexAdapter(DataProviderInterface):
             "ticks_history": code,
             "count": count,
             "end": end_epoch if end_epoch is not None else "latest",
-            "start": 1,
+            "start": start_epoch,
             "style": "candles",
             "granularity": granularity,
         }
@@ -127,7 +128,9 @@ class DerivForexAdapter(DataProviderInterface):
         for page_number in range(max_pages):
             remaining = max(1, required_count - len(collected))
             count = min(self._max_candles, remaining)
-            page = await self._request_candles(code, granularity, count, cursor)
+            page = await self._request_candles(
+                code, granularity, count, cursor, start_epoch
+            )
             if not page:
                 if page_number == 0:
                     return []
@@ -161,7 +164,8 @@ class DerivForexAdapter(DataProviderInterface):
 
             cursor = oldest_epoch - 1
             # History older than 60 days uses Deriv's stricter request bucket.
-            if cursor < int(datetime.now(UTC).timestamp()) - 60 * 86400:
+            if start_epoch < int(datetime.now(UTC).timestamp()) - 60 * 86400
+            or cursor < int(datetime.now(UTC).timestamp()) - 60 * 86400:
                 await asyncio.sleep(2.1)
             else:
                 await asyncio.sleep(0.3)
