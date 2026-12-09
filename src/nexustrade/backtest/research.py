@@ -14,7 +14,7 @@ from typing import Callable, Sequence
 from nexustrade.core.models import OHLCV
 
 
-SUPPORTED_MARKETS = frozenset({"us_equity", "india_equity", "forex", "crypto"})
+SUPPORTED_MARKETS = frozenset({"us_equity", "india_equity", "forex", "crypto", "precious_metals"})
 
 
 @dataclass(frozen=True)
