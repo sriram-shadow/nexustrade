@@ -44,13 +44,13 @@ def test_market_structure_detects_higher_highs_and_higher_lows():
 
 
 def test_market_structure_detects_lower_highs_and_lower_lows():
-    highs = [20, 18, 19, 17, 18, 16, 17, 15, 16]
-    lows = [18, 16, 17, 15, 16, 14, 15, 13, 14]
+    highs = [21, 22, 20, 21, 19, 20, 18, 19, 18]
+    lows = [18, 19, 17, 18, 16, 17, 15, 16, 15]
     bars = make_bars(highs, lows)
     snapshot = analyze_market_structure(bars, pivot_left=1, pivot_right=1)
     assert snapshot.direction == "bearish"
-    assert [point.price for point in snapshot.swing_highs[-2:]] == [16, 15]
-    assert [point.price for point in snapshot.swing_lows[-2:]] == [14, 13]
+    assert [point.price for point in snapshot.swing_highs[-2:]] == [20, 19]
+    assert [point.price for point in snapshot.swing_lows[-2:]] == [16, 15]
 
 
 def test_pivots_are_not_confirmed_until_right_side_bars_exist():
