@@ -14,7 +14,10 @@ from pathlib import Path
 from statistics import fmean
 from typing import Sequence
 
-from nexustrade.backtest.comparison import ResearchComparison, compare_market_strategy_to_buy_and_hold
+from nexustrade.backtest.comparison import (
+    ResearchComparison,
+    compare_market_strategy_to_buy_and_hold,
+)
 from nexustrade.backtest.research import MarketCostProfile
 from nexustrade.core.models import OHLCV
 
@@ -35,6 +38,7 @@ class GoldGap:
 class GoldHistory:
     bars: tuple[OHLCV, ...]
     excluded_final_bar: bool
+    excluded_final_bar_timestamp: datetime | None
     gaps: tuple[GoldGap, ...]
 
 
@@ -99,7 +103,9 @@ def load_deriv_gold_history(
     selected = bars[:-1] if excluded else bars
     if len(selected) < 60:
         raise ValueError("At least 60 closed candles are required for the Gold baselines")
-    return GoldHistory(tuple(selected), excluded, tuple(gaps))
+    return GoldHistory(
+        tuple(selected), excluded, bars[-1].timestamp if excluded else None, tuple(gaps)
+    )
 
 
 def sma_20_50_trend(history: Sequence[OHLCV], has_position: bool) -> str | None:
