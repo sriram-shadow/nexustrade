@@ -86,7 +86,7 @@ markets:
   precious_metals:
     # International spot gold quoted in USD (not COMEX futures).
     symbols: ["XAUUSD=X"]
-    data_provider: yahoo
+    data_provider: deriv
   india_commodity:
     # Add the exact active MCX contract symbol from the OpenAlgo symbol master.
     # Use the NexusTrade prefix format MCX:<OpenAlgo-symbol>; do not use a
@@ -130,14 +130,21 @@ data:
       enabled: true
       priority: 1
       config: {}
+    - name: biquote
+      # Free read-only XAUUSD OHLC fallback; no API key required.
+      enabled: true
+      priority: 2
+      config:
+        base_url: "https://biquote.io"
+        timeout_seconds: 15
   routing:
     us_equity: ["yahoo"]
     india_equity: ["broker_data", "yahoo"]
     # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
     forex: ["deriv", "yahoo"]
-    # Deriv provides single-price spot-metal candles; Yahoo is a secondary
-    # historical-data fallback. Deriv is intentionally excluded from quotes.
-    precious_metals: ["deriv", "yahoo"]
+    # Deriv is primary; Biquote is the free OHLC fallback.
+    # Yahoo remains last in the route; Deriv/Biquote never synthesize quotes.
+    precious_metals: ["deriv", "biquote", "yahoo"]
     india_commodity: ["broker_data_mcx"]
   cache:
     enabled: true
