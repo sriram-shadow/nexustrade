@@ -8,6 +8,7 @@ from the paper-trading and broker execution paths.
 from __future__ import annotations
 
 import math
+from datetime import timedelta
 from dataclasses import dataclass
 from typing import Literal, Sequence
 
@@ -83,6 +84,12 @@ def _confirmed_pivots(
     last_confirmable = len(bars) - right
     for pivot_index in range(left, last_confirmable):
         window = bars[pivot_index - left : pivot_index + right + 1]
+        # Do not let a pivot confirmation window bridge a session/weekend gap.
+        if any(
+            window[offset].timestamp - window[offset - 1].timestamp != timedelta(minutes=15)
+            for offset in range(1, len(window))
+        ):
+            continue
         candidate = bars[pivot_index]
         if candidate.high == max(item.high for item in window) and sum(
             item.high == candidate.high for item in window
@@ -119,12 +126,14 @@ def analyze_market_structure(
     if higher_highs and higher_lows:
         direction = "bullish"
         invalidation = lows[-1].price
-        if close > highs[-1].price:
+        previous_close = history[-2].close
+        if previous_close <= highs[-1].price < close:
             breakout = "long"
     elif lower_highs and lower_lows:
         direction = "bearish"
         invalidation = highs[-1].price
-        if close < lows[-1].price:
+        previous_close = history[-2].close
+        if previous_close >= lows[-1].price > close:
             breakout = "short"
 
     return StructureSnapshot(direction, tuple(highs), tuple(lows), breakout, invalidation)
