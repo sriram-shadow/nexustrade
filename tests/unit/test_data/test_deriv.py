@@ -54,19 +54,20 @@ def test_deriv_rejects_unsupported_symbol():
 @pytest.mark.asyncio
 async def test_deriv_rejects_bad_ohlc(monkeypatch):
     adapter = DerivForexAdapter()
+    now = datetime.now(UTC).replace(microsecond=0)
+    candle_epoch = int((now - timedelta(minutes=1)).timestamp())
 
     async def fake_request(*args, **kwargs):
         return [{
-            "epoch": int(datetime.now(UTC).timestamp()),
+            "epoch": candle_epoch,
             "open": 1.08, "high": 1.07, "low": 1.06, "close": 1.09,
         }]
 
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
-    now = datetime.now(UTC)
     with pytest.raises(ValueError, match="invalid OHLC"):
         await adapter.get_ohlcv(
             "EURUSD=X", "1m",
-            datetime.fromtimestamp(int(now.timestamp()), tz=UTC), now
+            datetime.fromtimestamp(candle_epoch, tz=UTC), now
         )
 
 
