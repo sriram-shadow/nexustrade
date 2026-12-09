@@ -252,7 +252,7 @@ async def test_deriv_filters_candles_to_requested_time_window(monkeypatch):
     [
         (datetime(2026, 1, 1), datetime(2026, 1, 2, tzinfo=UTC), "timezone-aware"),
         (datetime.now(UTC).replace(microsecond=0) - timedelta(days=1), datetime(2026, 1, 2), "timezone-aware"),
-        (datetime(2026, 1, 2, tzinfo=UTC), datetime.now(UTC).replace(microsecond=0) - timedelta(days=1), "before end"),
+        (datetime.now(UTC).replace(microsecond=0), datetime.now(UTC).replace(microsecond=0) - timedelta(days=1), "before end"),
     ],
 )
 @pytest.mark.asyncio
@@ -362,7 +362,7 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
     assert requests[0][2] == 3
     assert requests[1][3] == base_epoch + 179
     assert [int(bar.timestamp.timestamp()) for bar in bars] == [
-        base_epoch + 60, base_epoch + 120, base_epoch + 180,
+        base_epoch, base_epoch + 60, base_epoch + 120, base_epoch + 180,
         base_epoch + 240, base_epoch + 300
     ]
 
