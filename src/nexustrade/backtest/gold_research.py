@@ -113,19 +113,85 @@ def _ema(values: Sequence[float], period: int) -> list[float]:
     return result
 
 
-def _completed_hourly_closes(history: Sequence[OHLCV]) -> list[tuple[datetime, float]]:
+def _completed_hourly_bars(history: Sequence[OHLCV]) -> list[OHLCV]:
     """Aggregate only complete four-candle UTC hours; never fill missing bars."""
     buckets: dict[datetime, list[OHLCV]] = {}
     for bar in history:
         hour = bar.timestamp.replace(minute=0, second=0, microsecond=0)
         buckets.setdefault(hour, []).append(bar)
-    result: list[tuple[datetime, float]] = []
+    result: list[OHLCV] = []
     for hour, members in sorted(buckets.items()):
         members.sort(key=lambda item: item.timestamp)
         expected = [hour + timedelta(minutes=15 * offset) for offset in range(4)]
         if [item.timestamp for item in members] == expected:
-            result.append((hour + timedelta(hours=1), members[-1].close))
+            result.append(OHLCV(
+                timestamp=hour + timedelta(hours=1),
+                open=members[0].open,
+                high=max(item.high for item in members),
+                low=min(item.low for item in members),
+                close=members[-1].close,
+                volume=0.0,
+                symbol=members[-1].symbol,
+                timeframe="1h",
+                source=members[-1].source,
+                metadata={"aggregated_from": "complete_15m_candles"},
+            ))
     return result
+
+
+def _adx(bars: Sequence[OHLCV], period: int = 14) -> float | None:
+    """Calculate Wilder's ADX from completed hourly OHLC bars."""
+    if period < 2 or len(bars) < (2 * period + 1):
+        return None
+
+    true_ranges: list[float] = []
+    positive_dm: list[float] = []
+    negative_dm: list[float] = []
+    for previous, current in zip(bars, bars[1:]):
+        up_move = current.high - previous.high
+        down_move = previous.low - current.low
+        positive_dm.append(up_move if up_move > down_move and up_move > 0 else 0.0)
+        negative_dm.append(down_move if down_move > up_move and down_move > 0 else 0.0)
+        true_ranges.append(max(
+            current.high - current.low,
+            abs(current.high - previous.close),
+            abs(current.low - previous.close),
+        ))
+
+    smoothed_tr = sum(true_ranges[:period])
+    smoothed_positive = sum(positive_dm[:period])
+    smoothed_negative = sum(negative_dm[:period])
+    dx_values: list[float] = []
+
+    def directional_index(tr: float, plus: float, minus: float) -> float:
+        if tr <= 0:
+            return 0.0
+        plus_di = 100.0 * plus / tr
+        minus_di = 100.0 * minus / tr
+        denominator = plus_di + minus_di
+        return 100.0 * abs(plus_di - minus_di) / denominator if denominator else 0.0
+
+    dx_values.append(directional_index(
+        smoothed_tr, smoothed_positive, smoothed_negative
+    ))
+    for index in range(period, len(true_ranges)):
+        smoothed_tr = smoothed_tr - smoothed_tr / period + true_ranges[index]
+        smoothed_positive = (
+            smoothed_positive - smoothed_positive / period + positive_dm[index]
+        )
+        smoothed_negative = (
+            smoothed_negative - smoothed_negative / period + negative_dm[index]
+        )
+        dx_values.append(directional_index(
+            smoothed_tr, smoothed_positive, smoothed_negative
+        ))
+
+    if len(dx_values) < period:
+        return None
+    adx_value = sum(dx_values[:period]) / period
+    for dx in dx_values[period:]:
+        adx_value = ((period - 1) * adx_value + dx) / period
+    return adx_value
 
 
 def ema_trend_pullback(history: Sequence[OHLCV], has_position: bool) -> str | None:
@@ -140,12 +206,13 @@ def ema_trend_pullback(history: Sequence[OHLCV], has_position: bool) -> str | No
         return None
     closes = [bar.close for bar in history]
     fast_15 = _ema(closes, 20)
-    hourly = _completed_hourly_closes(history)
+    hourly = _completed_hourly_bars(history)
     if len(hourly) < 51:
         return None
-    hourly_ema = _ema([close for _, close in hourly], 50)
-    hourly_uptrend = hourly[-1][1] > hourly_ema[-1]
-    hourly_downtrend = hourly[-1][1] < hourly_ema[-1]
+    hourly_closes = [bar.close for bar in hourly]
+    hourly_ema = _ema(hourly_closes, 50)
+    hourly_uptrend = hourly_closes[-1] > hourly_ema[-1]
+    hourly_downtrend = hourly_closes[-1] < hourly_ema[-1]
 
     if has_position:
         if hourly_downtrend or closes[-1] < fast_15[-1]:
@@ -154,6 +221,38 @@ def ema_trend_pullback(history: Sequence[OHLCV], has_position: bool) -> str | No
 
     reclaimed_ema = closes[-2] <= fast_15[-2] and closes[-1] > fast_15[-1]
     if hourly_uptrend and reclaimed_ema:
+        return "buy"
+    return None
+
+
+def ema_trend_pullback_adx(history: Sequence[OHLCV], has_position: bool) -> str | None:
+    """EMA pullback candidate gated by hourly Wilder ADX >= 20.
+
+    Entry and exit rules are otherwise identical to ema_trend_pullback.
+    ADX measures trend strength, not direction; the existing hourly EMA50
+    remains the directional filter. The threshold is a research hypothesis.
+    """
+    if len(history) < 80:
+        return None
+    closes = [bar.close for bar in history]
+    fast_15 = _ema(closes, 20)
+    hourly = _completed_hourly_bars(history)
+    if len(hourly) < 51:
+        return None
+    hourly_closes = [bar.close for bar in hourly]
+    hourly_ema = _ema(hourly_closes, 50)
+    hourly_uptrend = hourly_closes[-1] > hourly_ema[-1]
+    hourly_downtrend = hourly_closes[-1] < hourly_ema[-1]
+    trend_strength = _adx(hourly, period=14)
+    strong_trend = trend_strength is not None and trend_strength >= 20.0
+
+    if has_position:
+        if hourly_downtrend or closes[-1] < fast_15[-1]:
+            return "sell"
+        return None
+
+    reclaimed_ema = closes[-2] <= fast_15[-2] and closes[-1] > fast_15[-1]
+    if hourly_uptrend and strong_trend and reclaimed_ema:
         return "buy"
     return None
 
@@ -186,6 +285,9 @@ def run_gold_research(
     return {
         "ema_trend_pullback": compare_market_strategy_to_buy_and_hold(
             data, ema_trend_pullback, profile, initial_capital=initial_capital
+        ),
+        "ema_trend_pullback_adx": compare_market_strategy_to_buy_and_hold(
+            data, ema_trend_pullback_adx, profile, initial_capital=initial_capital
         ),
         "sma_20_50_baseline": compare_market_strategy_to_buy_and_hold(
             data, sma_20_50_trend, profile, initial_capital=initial_capital

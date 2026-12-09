@@ -5,6 +5,7 @@ import pytest
 
 from nexustrade.backtest.gold_research import (
     ema_trend_pullback,
+    ema_trend_pullback_adx,
     load_deriv_gold_history,
     run_gold_research,
     sma_20_50_trend,
@@ -130,6 +131,61 @@ def test_ema_pullback_buys_only_after_reclaim_in_hourly_uptrend():
     assert ema_trend_pullback(as_bars(rows), False) == "buy"
 
 
+def test_ema_pullback_adx_requires_sufficient_trend_strength(monkeypatch):
+    rows = gold_bars(260)
+    rows[-2]["close"] = rows[-3]["close"] - 8.0
+    rows[-2]["open"] = rows[-2]["close"] + 0.2
+    rows[-2]["high"] = rows[-2]["open"] + 0.5
+    rows[-2]["low"] = rows[-2]["close"] - 0.5
+    rows[-1]["close"] = rows[-3]["close"] + 2.0
+    rows[-1]["open"] = rows[-1]["close"] - 0.2
+    rows[-1]["high"] = rows[-1]["close"] + 0.5
+    rows[-1]["low"] = rows[-1]["open"] - 0.5
+
+    monkeypatch.setattr(
+        "nexustrade.backtest.gold_research._adx", lambda bars, period=14: 19.99
+    )
+    assert ema_trend_pullback_adx(as_bars(rows), False) is None
+
+    monkeypatch.setattr(
+        "nexustrade.backtest.gold_research._adx", lambda bars, period=14: 20.0
+    )
+    assert ema_trend_pullback_adx(as_bars(rows), False) == "buy"
+
+
+def test_ema_pullback_adx_keeps_original_exit_rule(monkeypatch):
+    rows = gold_bars(260)
+    rows[-1]["close"] = rows[-20]["close"] - 10.0
+    rows[-1]["open"] = rows[-1]["close"] + 0.2
+    rows[-1]["high"] = rows[-1]["open"] + 0.5
+    rows[-1]["low"] = rows[-1]["close"] - 0.5
+    monkeypatch.setattr(
+        "nexustrade.backtest.gold_research._adx", lambda bars, period=14: 10.0
+    )
+    assert ema_trend_pullback_adx(as_bars(rows), True) == "sell"
+
+
+def test_adx_is_zero_for_flat_hourly_market():
+    from nexustrade.backtest.gold_research import _adx
+
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    hourly = [
+        OHLCV(
+            timestamp=start + timedelta(hours=index),
+            open=3600.0,
+            high=3601.0,
+            low=3599.0,
+            close=3600.0,
+            volume=0.0,
+            symbol="XAUUSD=X",
+            timeframe="1h",
+            source="deriv",
+        )
+        for index in range(40)
+    ]
+    assert _adx(hourly, period=14) == 0.0
+
+
 def test_ema_pullback_exits_when_15m_close_falls_below_ema20():
     rows = gold_bars(260)
     rows[-1]["close"] = rows[-20]["close"] - 10.0
@@ -141,7 +197,11 @@ def test_ema_pullback_exits_when_15m_close_falls_below_ema20():
 
 def test_gold_research_compares_trend_candidate_and_sma_baseline():
     results = run_gold_research(as_bars(gold_bars()), profile(), initial_capital=10_000)
-    assert set(results) == {"ema_trend_pullback", "sma_20_50_baseline"}
+    assert set(results) == {
+        "ema_trend_pullback",
+        "ema_trend_pullback_adx",
+        "sma_20_50_baseline",
+    }
     assert all(item.benchmark_name == "buy_and_hold" for item in results.values())
     assert all(item.strategy.market == "precious_metals" for item in results.values())
     assert all(item.benchmark.market == "precious_metals" for item in results.values())

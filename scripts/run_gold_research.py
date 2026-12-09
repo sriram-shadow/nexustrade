@@ -1,4 +1,4 @@
-"""Run isolated XAUUSD 15m EMA trend/pullback research from a JSON export."""
+"""Compare isolated XAUUSD 15m EMA trend/pullback research candidates."""
 from __future__ import annotations
 
 import argparse
@@ -31,7 +31,7 @@ def main() -> int:
         history.bars, profile, initial_capital=args.initial_capital
     )
 
-    print("XAUUSD 15m TREND/PULLBACK RESEARCH — RESEARCH ONLY")
+    print("XAUUSD 15m TREND/PULLBACK CANDIDATE COMPARISON — RESEARCH ONLY")
     print(f"Closed candles used: {len(history.bars)}")
     if history.excluded_final_bar_timestamp:
         print(f"Excluded final candle: {history.excluded_final_bar_timestamp.isoformat()}")

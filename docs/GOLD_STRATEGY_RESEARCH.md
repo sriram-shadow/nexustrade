@@ -40,6 +40,25 @@ not a proven trading system.
 The existing `sma_20_50_baseline` is retained only as a simple trend reference.
 The Donchian breakout candidate has been removed from this Gold workflow.
 
+## Separate experiment: ADX-gated EMA pullback
+
+`ema_trend_pullback_adx` is a separate candidate and does not replace or modify
+the original `ema_trend_pullback` control:
+
+1. It uses the same complete-hour aggregation and 1-hour EMA50 directional
+   filter as the original candidate.
+2. It calculates Wilder's ADX(14) from completed hourly OHLC bars.
+3. A new long entry is allowed only when hourly ADX is at least 20, the hourly
+   EMA50 indicates an uptrend, and the unchanged 15-minute EMA20 reclaim occurs.
+4. Exits are unchanged: hourly trend turns down or 15-minute close falls below
+   EMA20. The filter does not delay or suppress an exit.
+5. ADX measures strength, not direction; EMA50 remains the directional filter.
+
+The ADX period and threshold are research hypotheses, not optimized settings.
+Both candidates must be compared on identical data and cost assumptions. Keep
+the original candidate's results unchanged, record the ADX candidate separately,
+and do not promote either candidate based on the seven-day development sample.
+
 ## Costs and benchmark
 
 Each candidate is compared with buy-and-hold using the same bars, initial
