@@ -334,20 +334,68 @@ async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_deriv_rejects_history_ranges_over_provider_limit(monkeypatch):
-    adapter = DerivForexAdapter()
-    now = datetime.now(UTC)
-    request_called = False
+async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
+    adapter = DerivForexAdapter({"max_candles": 3})
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=7)
+    requests = []
 
-    async def fake_request(*args, **kwargs):
-        nonlocal request_called
-        request_called = True
+    def candle(epoch):
+        return {
+            "epoch": epoch, "open": 1.08, "high": 1.09,
+            "low": 1.07, "close": 1.085,
+        }
+
+    async def fake_request(code, granularity, count, end_epoch=None):
+        requests.append((code, granularity, count, end_epoch))
+        if len(requests) == 1:
+            return [candle(300), candle(240), candle(180)]
+        if len(requests) == 2:
+            return [candle(120), candle(60), candle(0)]
         return []
 
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
-    with pytest.raises(ValueError, match="exceeds Deriv maximum"):
-        await adapter.get_ohlcv(
-            "EURUSD=X", "1m", now - timedelta(minutes=5000), now
-        )
+    bars = await adapter.get_ohlcv("EURUSD=X", "1m", start, end)
 
-    assert request_called is False
+    assert len(requests) == 2
+    assert requests[0][2] == 3
+    assert requests[1][3] == 179
+    assert [int(bar.timestamp.timestamp()) for bar in bars] == [
+        60, 120, 180, 240, 300
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deriv_pagination_rejects_a_stalled_page(monkeypatch):
+    adapter = DerivForexAdapter({"max_candles": 2})
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=5)
+    page = [
+        {"epoch": 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+    ]
+
+    async def fake_request(*args, **kwargs):
+        return page
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    with pytest.raises(RuntimeError, match="no backward progress"):
+        await adapter.get_ohlcv("EURUSD=X", "1m", start, end)
+
+
+@pytest.mark.asyncio
+async def test_deriv_pagination_fails_instead_of_returning_partial_history(monkeypatch):
+    adapter = DerivForexAdapter({"max_candles": 2})
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=5)
+    page = [
+        {"epoch": 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+    ]
+
+    async def fake_request(code, granularity, count, end_epoch=None):
+        return page if end_epoch is None else []
+
+    monkeypatch.setattr(adapter, "_request_candles", fake_request)
+    with pytest.raises(RuntimeError, match="incomplete candle range"):
+        await adapter.get_ohlcv("EURUSD=X", "1m", start, end)
