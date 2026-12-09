@@ -339,6 +339,7 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
     start = datetime(2026, 1, 1, tzinfo=UTC)
     end = start + timedelta(minutes=7)
     requests = []
+    base_epoch = int(start.timestamp())
 
     def candle(epoch):
         return {
@@ -349,9 +350,9 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
     async def fake_request(code, granularity, count, end_epoch=None):
         requests.append((code, granularity, count, end_epoch))
         if len(requests) == 1:
-            return [candle(300), candle(240), candle(180)]
+            return [candle(base_epoch + 300), candle(base_epoch + 240), candle(base_epoch + 180)]
         if len(requests) == 2:
-            return [candle(120), candle(60), candle(0)]
+            return [candle(base_epoch + 120), candle(base_epoch + 60), candle(base_epoch)]
         return []
 
     monkeypatch.setattr(adapter, "_request_candles", fake_request)
@@ -359,9 +360,10 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
 
     assert len(requests) == 2
     assert requests[0][2] == 3
-    assert requests[1][3] == 179
+    assert requests[1][3] == base_epoch + 179
     assert [int(bar.timestamp.timestamp()) for bar in bars] == [
-        60, 120, 180, 240, 300
+        base_epoch + 60, base_epoch + 120, base_epoch + 180,
+        base_epoch + 240, base_epoch + 300
     ]
 
 
@@ -370,9 +372,10 @@ async def test_deriv_pagination_rejects_a_stalled_page(monkeypatch):
     adapter = DerivForexAdapter({"max_candles": 2})
     start = datetime(2026, 1, 1, tzinfo=UTC)
     end = start + timedelta(minutes=5)
+    base_epoch = int(start.timestamp())
     page = [
-        {"epoch": 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
-        {"epoch": 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": base_epoch + 240, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
+        {"epoch": base_epoch + 180, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085},
     ]
 
     async def fake_request(*args, **kwargs):
