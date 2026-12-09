@@ -142,9 +142,9 @@ data:
     india_equity: ["broker_data", "yahoo"]
     # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
     forex: ["deriv", "yahoo"]
-    # Deriv is primary; Biquote is the free OHLC-only fallback.
-    # Neither provider is used to synthesize a two-sided quote.
-    precious_metals: ["deriv", "biquote"]
+    # Deriv is primary; Biquote is the free OHLC fallback.
+    # Yahoo remains last in the route; Deriv/Biquote never synthesize quotes.
+    precious_metals: ["deriv", "biquote", "yahoo"]
     india_commodity: ["broker_data_mcx"]
   cache:
     enabled: true
