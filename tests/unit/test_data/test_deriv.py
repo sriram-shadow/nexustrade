@@ -19,7 +19,7 @@ async def test_deriv_candles_are_normalized_and_marked_single_price(monkeypatch)
     epoch = int((now - timedelta(minutes=1)).timestamp())
     requested = {}
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         requested.update(code=code, granularity=granularity, count=count)
         return [{
             "epoch": epoch, "open": "1.08", "high": "1.09",
@@ -100,7 +100,7 @@ async def test_router_skips_deriv_for_quotes_but_keeps_it_for_candles(monkeypatc
     now = datetime.now(UTC).replace(microsecond=0)
     epoch = int((now - timedelta(minutes=1)).timestamp())
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         return [{
             "epoch": epoch, "open": 1.08, "high": 1.09,
             "low": 1.07, "close": 1.085,
@@ -198,7 +198,7 @@ async def test_supported_forex_timeframes_request_expected_granularity(
     now = datetime.now(UTC).replace(microsecond=0)
     requested = {}
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         requested.update(code=code, granularity=granularity, count=count)
         return []
 
@@ -315,7 +315,7 @@ async def test_deriv_ohlcv_passes_requested_end_time_to_history_request(monkeypa
     requested = {}
     end = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         requested.update(
             code=code,
             granularity=granularity,
@@ -347,7 +347,7 @@ async def test_deriv_paginates_history_older_than_one_request(monkeypatch):
             "low": 1.07, "close": 1.085,
         }
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         requests.append((code, granularity, count, end_epoch))
         if len(requests) == 1:
             return [candle(base_epoch + 300), candle(base_epoch + 240), candle(base_epoch + 180)]
@@ -398,7 +398,7 @@ async def test_deriv_pagination_fails_instead_of_returning_partial_history(monke
     ]
     calls = 0
 
-    async def fake_request(code, granularity, count, end_epoch=None):
+    async def fake_request(code, granularity, count, end_epoch=None, start_epoch=1):
         nonlocal calls
         calls += 1
         return page if calls == 1 else []
