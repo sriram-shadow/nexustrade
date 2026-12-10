@@ -111,22 +111,30 @@ def _ema(values: Sequence[float], period: int) -> float | None:
     return value
 
 
-def _atr(bars: Sequence[OHLCV], period: int = 14) -> float | None:
+def _atr_series(bars: Sequence[OHLCV], period: int = 14) -> list[float]:
     if len(bars) < period + 1:
-        return None
-    ranges = []
-    for previous, current in zip(bars, bars[1:]):
-        ranges.append(max(
+        return []
+    ranges = [
+        max(
             current.high - current.low,
             abs(current.high - previous.close),
             abs(current.low - previous.close),
-        ))
+        )
+        for previous, current in zip(bars, bars[1:])
+    ]
     if len(ranges) < period:
-        return None
+        return []
     value = sum(ranges[:period]) / period
+    result = [value]
     for item in ranges[period:]:
         value = (value * (period - 1) + item) / period
-    return value
+        result.append(value)
+    return result
+
+
+def _atr(bars: Sequence[OHLCV], period: int = 14) -> float | None:
+    values = _atr_series(bars, period)
+    return values[-1] if values else None
 
 
 def _confirmed_swings(
@@ -286,14 +294,11 @@ class XAUUSDMarketStateEngine:
             else 0.5 if direction in {"bullish", "bearish"}
             else 0.0
         )
-        atr_values = [
-            value for value in (
-                _atr(bars[-offset:]) for offset in (60, 120, 240, 480) if len(bars) >= offset
-            ) if value is not None
-        ]
-        current_atr = m15.atr
-        if current_atr is not None and atr_values:
-            ratio = current_atr / max(median(atr_values), 1e-12)
+        atr_history = _atr_series(bars)
+        current_atr = atr_history[-1] if atr_history else None
+        baseline = median(atr_history[-101:-1]) if len(atr_history) >= 21 else None
+        if current_atr is not None and baseline is not None:
+            ratio = current_atr / max(baseline, 1e-12)
             volatility = "elevated" if ratio >= self.volatile_atr_ratio else "normal"
         else:
             ratio, volatility = None, "unknown"
