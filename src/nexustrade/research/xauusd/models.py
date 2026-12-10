@@ -74,6 +74,7 @@ class MarketState:
     levels: MarketLevels
     data_quality: DataQuality
     summary: str
+    volatility_ratio: float | None = None
     version: str = "xauusd-market-state-v1"
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,6 +91,7 @@ class MarketState:
             "market_regime": self.regime,
             "trend_confluence_score": self.trend_strength,
             "volatility_state": self.volatility_state,
+            "volatility_ratio": self.volatility_ratio,
             "momentum": self.momentum,
             "timeframes": {
                 key: {
