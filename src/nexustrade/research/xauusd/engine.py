@@ -341,4 +341,5 @@ class XAUUSDMarketStateEngine:
             levels=_levels(bars),
             data_quality=quality,
             summary=summary,
+            volatility_ratio=ratio,
         )
