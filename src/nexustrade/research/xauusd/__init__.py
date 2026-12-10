@@ -1,11 +1,22 @@
 """Isolated XAUUSD market-state, opportunity, and historical replay research add-on."""
+from .decision import (
+    AgentDecision,
+    DecisionValidation,
+    build_agent_context,
+    candidate_key,
+    validate_agent_decision,
+)
 from .engine import XAUUSDMarketStateEngine, validate_gold_bars
 from .models import MarketState, Opportunity, RiskReview
 from .replay import evaluate_forward_outcome, replay_market_states
 from .setups import detect_opportunities, review_opportunity
 
 __all__ = [
+    "AgentDecision",
+    "DecisionValidation",
     "XAUUSDMarketStateEngine",
+    "build_agent_context",
+    "candidate_key",
     "MarketState",
     "Opportunity",
     "RiskReview",
@@ -13,5 +24,6 @@ __all__ = [
     "evaluate_forward_outcome",
     "replay_market_states",
     "review_opportunity",
+    "validate_agent_decision",
     "validate_gold_bars",
 ]
