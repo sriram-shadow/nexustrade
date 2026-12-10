@@ -44,6 +44,9 @@ using the canonical NexusTrade model.
   not broker-specific session calendars.
 - Only complete 1H/4H aggregates are used. Incomplete buckets caused by normal
   Gold closures are omitted, not synthesized.
+- OHLCV timestamps represent candle opens. Market-state and signal timestamps
+  are the corresponding 15-minute candle close; the next candle opening at
+  that close timestamp is the earliest eligible simulated entry.
 - Swing points are confirmed only after the configured right-side bars exist.
   The replay recalculates on each prefix to avoid future leakage.
 - ATR, EMA, pivots, and setup thresholds are transparent hypotheses, not
