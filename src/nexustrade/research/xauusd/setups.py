@@ -6,7 +6,7 @@ from typing import Sequence
 
 from nexustrade.core.models import OHLCV
 
-from .models import MarketState, Opportunity, RiskReview
+from .models import MarketState, Opportunity, RiskReview, Side
 
 
 def _ema(values: Sequence[float], period: int) -> float | None:
@@ -45,7 +45,7 @@ def detect_trend_pullback(
             return None
         stop = swing.price
         target = current.close + target_r * (current.close - stop)
-        side = "long"
+        side: Side = "long"
     else:
         touched = max(bar.high for bar in bars[-4:-1]) >= prior_ema
         confirmed = touched and previous.close >= prior_ema and current.close < current_ema
