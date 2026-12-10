@@ -144,7 +144,7 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
         if retested and fresh_break and swing and swing.price < current.close:
             stop = swing.price
             return Opportunity(
-                "breakout_retest", "long", current.timestamp, current.close, stop,
+                "breakout_retest", "long", current.timestamp + timedelta(minutes=15), current.close, stop,
                 current.close + 2 * (current.close - stop), 0.7,
                 (
                     "15M close broke above a confirmed swing high",
@@ -171,7 +171,7 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
         if retested and fresh_break and swing and swing.price > current.close:
             stop = swing.price
             return Opportunity(
-                "breakout_retest", "short", current.timestamp, current.close, stop,
+                "breakout_retest", "short", current.timestamp + timedelta(minutes=15), current.close, stop,
                 current.close - 2 * (stop - current.close), 0.7,
                 (
                     "15M close broke below a confirmed swing low",
