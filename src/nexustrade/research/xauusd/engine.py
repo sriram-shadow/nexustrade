@@ -308,7 +308,7 @@ class XAUUSDMarketStateEngine:
             ratio, volatility = None, "unknown"
         if volatility == "elevated":
             regime: Regime = "volatile"
-        elif direction in {"bullish", "bearish"} and confluence >= 0.5:
+        elif direction in {"bullish", "bearish"} and confluence == 1.0:
             regime = "trending"
         elif h1.direction == h4.direction == "neutral":
             regime = "ranging"
