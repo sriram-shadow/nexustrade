@@ -27,15 +27,15 @@ def main() -> int:
     parser.add_argument("--max-holding-bars", type=int, default=96)
     parser.add_argument(
         "--spread-pct", type=float, default=0.001,
-        help="Hypothetical full spread fraction; 0.001 means 0.1%% (not broker-verified)",
+        help="Hypothetical full spread fraction; 0.001 means 0.1% (not broker-verified)",
     )
     parser.add_argument(
         "--slippage-pct", type=float, default=0.001,
-        help="Hypothetical adverse slippage fraction per side; 0.001 means 0.1%%",
+        help="Hypothetical adverse slippage fraction per side; 0.001 means 0.1%",
     )
     parser.add_argument(
         "--commission-pct", type=float, default=0.0005,
-        help="Hypothetical commission fraction per side; 0.0005 means 0.05%% of notional",
+        help="Hypothetical commission fraction per side; 0.0005 means 0.05% of notional",
     )
     parser.add_argument("--json-out", help="Write market state and, when --replay is set, the full replay report")
     args = parser.parse_args()
