@@ -8,7 +8,7 @@ from .decision import (
 )
 from .engine import XAUUSDMarketStateEngine, validate_gold_bars
 from .models import MarketState, Opportunity, RiskReview
-from .replay import evaluate_forward_outcome, replay_market_states
+from .replay import build_replay_report, evaluate_forward_outcome, replay_market_states
 from .setups import (
     detect_breakout_retest,
     detect_opportunities,
@@ -22,6 +22,7 @@ __all__ = [
     "DecisionValidation",
     "XAUUSDMarketStateEngine",
     "build_agent_context",
+    "build_replay_report",
     "candidate_key",
     "MarketState",
     "Opportunity",
