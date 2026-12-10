@@ -29,7 +29,7 @@ def bars_for_sweep() -> list[OHLCV]:
     start = datetime(2026, 10, 1, tzinfo=UTC)
     rows = []
     for index in range(120):
-        center = 2600 + index * 0.03
+        center = 100 + index * 0.005
         rows.append(OHLCV(
             timestamp=start + timedelta(minutes=15 * index),
             open=center - 0.2, high=center + 0.8, low=center - 0.8,
