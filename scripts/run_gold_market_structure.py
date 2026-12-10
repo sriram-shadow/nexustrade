@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+from dataclasses import fields
 
 from nexustrade.backtest.gold_market_structure import run_market_structure_backtest
 from nexustrade.backtest.gold_research import load_deriv_gold_history
@@ -19,6 +21,7 @@ def main() -> int:
     parser.add_argument("--minimum-quantity", type=float, required=True)
     parser.add_argument("--pivot-left", type=int, default=3)
     parser.add_argument("--pivot-right", type=int, default=3)
+    parser.add_argument("--trades-csv", help="Optional path to write the complete trade ledger")
     args = parser.parse_args()
 
     history = load_deriv_gold_history(args.history)
@@ -50,6 +53,24 @@ def main() -> int:
     print(f"  short_trades={sum(t.side == 'short' for t in result.trades)}")
     print("  exits=" + str({reason: sum(t.exit_reason == reason for t in result.trades)
                             for reason in sorted({t.exit_reason for t in result.trades})}))
+    if args.trades_csv:
+        ledger_fields = [field.name for field in fields(type(result.trades[0]))] if result.trades else [
+            "side", "signal_timestamp", "entry_timestamp", "exit_timestamp",
+            "entry_index", "exit_index", "raw_entry_price", "raw_exit_price",
+            "entry_price", "exit_price", "stop_price", "quantity", "gross_pnl",
+            "entry_fee", "exit_fee", "pnl", "risk_cash", "pnl_pct", "exit_reason",
+        ]
+        with open(args.trades_csv, "w", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(output, fieldnames=ledger_fields + ["r_multiple"])
+            writer.writeheader()
+            for trade in result.trades:
+                row = {name: getattr(trade, name) for name in ledger_fields}
+                row["signal_timestamp"] = trade.signal_timestamp.isoformat()
+                row["entry_timestamp"] = trade.entry_timestamp.isoformat()
+                row["exit_timestamp"] = trade.exit_timestamp.isoformat()
+                row["r_multiple"] = trade.r_multiple
+                writer.writerow(row)
+        print(f"Trade ledger: {args.trades_csv}")
     print("No orders were created. Research only.")
     return 0
 
