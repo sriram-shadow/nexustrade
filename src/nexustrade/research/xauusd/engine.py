@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Sequence
 
@@ -37,7 +37,8 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     duplicate_count = len(bars) - len({bar.timestamp for bar in bars})
     out_of_order = any(a.timestamp >= b.timestamp for a, b in zip(bars, bars[1:]))
     invalid = sum(not _finite_ohlc(bar) for bar in bars)
-    wrong_symbol = any(bar.symbol not in {SYMBOL, "XAUUSD", "XAU/USD", "XAUUSD=X"} for bar in bars)
+    allowed_symbols = {SYMBOL, "XAUUSD", "XAU/USD"}
+    wrong_symbol = any(bar.symbol not in allowed_symbols for bar in bars) or len({bar.symbol for bar in bars}) > 1
     wrong_tf = any(bar.timeframe != BASE_TIMEFRAME for bar in bars)
     if not bars:
         issues.append("No candles supplied")
@@ -109,14 +110,15 @@ def _atr(bars: Sequence[OHLCV], period: int = 14) -> float | None:
 
 
 def _confirmed_swings(
-    bars: Sequence[OHLCV], left: int = 3, right: int = 3
+    bars: Sequence[OHLCV], left: int = 3, right: int = 3,
+    interval: timedelta = INTERVAL,
 ) -> tuple[tuple[Swing, ...], tuple[Swing, ...]]:
     highs: list[Swing] = []
     lows: list[Swing] = []
     for index in range(left, len(bars) - right):
         window = bars[index - left:index + right + 1]
         # A pivot is not confirmed across a missing 15m interval.
-        if any((b.timestamp - a.timestamp) != INTERVAL for a, b in zip(window, window[1:])):
+        if any((b.timestamp - a.timestamp) != interval for a, b in zip(window, window[1:])):
             continue
         high, low = bars[index].high, bars[index].low
         if high > max(b.high for j, b in enumerate(window) if j != left):
@@ -131,7 +133,8 @@ def _timeframe_state(
 ) -> TimeframeState:
     closes = [bar.close for bar in bars]
     fast, slow = _ema(closes, 20), _ema(closes, 50)
-    highs, lows = _confirmed_swings(bars, pivot_left, pivot_right)
+    interval = {"15m": INTERVAL, "1h": timedelta(hours=1), "4h": timedelta(hours=4)}[timeframe]
+    highs, lows = _confirmed_swings(bars, pivot_left, pivot_right, interval)
     structure = "insufficient"
     direction: Direction = "unknown"
     if len(highs) >= 2 and len(lows) >= 2:
