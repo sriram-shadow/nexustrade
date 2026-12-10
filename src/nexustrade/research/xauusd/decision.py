@@ -91,7 +91,9 @@ def validate_agent_decision(
         if candidate_key(opportunity) != decision.candidate_key:
             continue
         if opportunity.side != decision.action:
-            return DecisionValidation(False, "no_trade", ("Decision side does not match candidate",))
+            return DecisionValidation(
+                False, "no_trade", ("Decision side does not match candidate",)
+            )
         if not review.approved_for_consideration:
             return DecisionValidation(
                 False, "no_trade", ("Selected candidate failed deterministic risk review",),
