@@ -46,7 +46,7 @@ def test_engine_builds_multi_timeframe_state_and_agent_payload_is_json_ready():
     payload = state.to_agent_payload()
     encoded = json.dumps(payload)
     assert state.symbol == "XAUUSD=X"
-    assert state.as_of == bars[-1].timestamp
+    assert state.as_of == bars[-1].timestamp + timedelta(minutes=15)
     assert set(state.timeframes) == {"15m", "1h", "4h"}
     assert state.data_quality.valid
     assert payload["data_quality"]["volume_available"] is False
@@ -90,15 +90,15 @@ def test_state_is_prefix_only_and_does_not_change_when_future_bars_are_appended(
     prefix_state = engine.analyze(bars[:600])
     full_state_at_600 = engine.analyze(bars[:600])
     assert prefix_state.to_agent_payload() == full_state_at_600.to_agent_payload()
-    assert prefix_state.as_of == bars[599].timestamp
+    assert prefix_state.as_of == bars[599].timestamp + timedelta(minutes=15)
 
 
 def test_replay_emits_only_completed_prefix_timestamps():
     bars = make_bars(75)
     records = replay_market_states(bars, warmup_bars=60)
     assert len(records) == 16
-    assert records[0].timestamp == bars[59].timestamp
-    assert records[-1].timestamp == bars[-1].timestamp
+    assert records[0].timestamp == bars[59].timestamp + timedelta(minutes=15)
+    assert records[-1].timestamp == bars[-1].timestamp + timedelta(minutes=15)
 
 
 def test_risk_review_rejects_bad_stop_and_insufficient_reward_risk():
@@ -151,7 +151,8 @@ def test_forward_label_rejects_no_future_lookahead_or_invalid_hold_window():
         confluence_score=0.7, rationale=("test",),
     )
     same_time = [OHLCV(
-        timestamp=signal_time, open=100, high=101, low=99, close=100,
+        timestamp=signal_time - timedelta(minutes=15),
+        open=100, high=101, low=99, close=100,
         volume=0, symbol="XAUUSD=X", timeframe="15m", source="deriv",
     )]
     assert evaluate_forward_outcome(opportunity, same_time).exit_reason == "no_future_bars"
