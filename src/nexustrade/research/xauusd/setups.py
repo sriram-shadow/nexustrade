@@ -190,8 +190,18 @@ def review_opportunity(
         raise ValueError("Risk parameters must be finite")
     if equity <= 0 or not 0 < risk_fraction <= 0.02 or quantity_step <= 0 or minimum_quantity <= 0:
         raise ValueError("Invalid equity, risk fraction, or quantity constraints")
+    if minimum_reward_risk <= 0:
+        raise ValueError("minimum_reward_risk must be positive")
     if not 0 < maximum_notional_fraction <= 1:
         raise ValueError("maximum_notional_fraction must be in (0, 1]")
+    if not math.isfinite(opportunity.reference_price) or opportunity.reference_price <= 0:
+        reasons.append("Reference price must be finite and positive")
+    if not math.isfinite(opportunity.invalidation_price) or opportunity.invalidation_price <= 0:
+        reasons.append("Invalidation price must be finite and positive")
+    if opportunity.target_price is not None and (
+        not math.isfinite(opportunity.target_price) or opportunity.target_price <= 0
+    ):
+        reasons.append("Target price must be finite and positive")
     distance = opportunity.risk_distance
     if distance <= 0 or (opportunity.side == "long" and opportunity.invalidation_price >= opportunity.reference_price) or (
         opportunity.side == "short" and opportunity.invalidation_price <= opportunity.reference_price
