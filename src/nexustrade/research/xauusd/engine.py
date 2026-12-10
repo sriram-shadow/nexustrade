@@ -14,7 +14,7 @@ from typing import Sequence
 from nexustrade.core.models import OHLCV
 
 from .models import (
-    DataQuality, Direction, MarketLevels, MarketState, Swing, TimeframeState,
+    DataQuality, Direction, MarketLevels, MarketState, Regime, Swing, TimeframeState,
 )
 
 SYMBOL = "XAUUSD=X"
@@ -298,7 +298,7 @@ class XAUUSDMarketStateEngine:
         else:
             ratio, volatility = None, "unknown"
         if volatility == "elevated":
-            regime = "volatile"
+            regime: Regime = "volatile"
         elif direction in {"bullish", "bearish"} and confluence >= 0.5:
             regime = "trending"
         elif h1.direction == h4.direction == "neutral":
