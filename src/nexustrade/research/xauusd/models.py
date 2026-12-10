@@ -77,11 +77,11 @@ class MarketState:
     version: str = "xauusd-market-state-v1"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _jsonable(asdict(self))
 
     def to_agent_payload(self) -> dict[str, Any]:
         """Compact factual context for an LLM; scores are not win probabilities."""
-        return {
+        return _jsonable({
             "schema_version": self.version,
             "symbol": self.symbol,
             "as_of": self.as_of.isoformat(),
@@ -113,7 +113,17 @@ class MarketState:
                 "Do not infer a win probability from trend_confluence_score. "
                 "If data_quality.valid is false, choose no-trade."
             ),
-        }
+        })
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
 
 
 @dataclass(frozen=True)
@@ -140,7 +150,7 @@ class Opportunity:
         return reward / self.risk_distance
 
     def to_agent_payload(self) -> dict[str, Any]:
-        return {
+        return _jsonable({
             "setup": self.setup,
             "side": self.side,
             "signal_timestamp": self.timestamp.isoformat(),
@@ -153,7 +163,7 @@ class Opportunity:
             "rationale": list(self.rationale),
             "evidence": self.evidence,
             "score_warning": "Confluence score is not a calibrated probability of profit.",
-        }
+        })
 
 
 @dataclass(frozen=True)
