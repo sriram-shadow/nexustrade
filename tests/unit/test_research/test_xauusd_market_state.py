@@ -7,11 +7,12 @@ import pytest
 from nexustrade.core.models import OHLCV
 from nexustrade.research.xauusd import (
     XAUUSDMarketStateEngine,
+    build_replay_report,
     evaluate_forward_outcome,
     replay_market_states,
     review_opportunity,
 )
-from nexustrade.research.xauusd.models import Opportunity
+from nexustrade.research.xauusd.models import Opportunity, ReplayRecord
 
 
 pytestmark = pytest.mark.unit
@@ -109,6 +110,41 @@ def test_replay_emits_only_completed_prefix_timestamps():
     assert len(records) == 16
     assert records[0].timestamp == bars[59].timestamp + timedelta(minutes=15)
     assert records[-1].timestamp == bars[-1].timestamp + timedelta(minutes=15)
+
+
+def test_replay_report_exports_snapshots_events_risk_reviews_and_forward_labels():
+    bars = make_bars(120)
+    engine = XAUUSDMarketStateEngine()
+    state = engine.analyze(bars[:60])
+    entry_reference = bars[60].open
+    opportunity = Opportunity(
+        setup="report_test",
+        side="long",
+        timestamp=bars[60].timestamp,
+        reference_price=entry_reference,
+        invalidation_price=entry_reference - 2.0,
+        target_price=entry_reference + 4.0,
+        confluence_score=0.7,
+        rationale=("synthetic test candidate",),
+    )
+    record = ReplayRecord(
+        timestamp=state.as_of,
+        state=state,
+        opportunities=(opportunity,),
+    )
+
+    report = build_replay_report(bars, (record,))
+
+    assert report["schema_version"] == "xauusd-replay-report-v1"
+    assert report["snapshot_count"] == 1
+    assert report["raw_detector_event_count"] == 1
+    assert report["snapshots"][0]["timestamp"] == state.as_of.isoformat()
+    assert report["events"][0]["event_id"] == "0:0"
+    assert report["events"][0]["opportunity"]["setup"] == "report_test"
+    assert "approved_for_consideration" in report["events"][0]["risk_review"]
+    assert report["events"][0]["forward_outcome"]["exit_reason"] != ""
+    assert report["methodology"]["costs_included"] is False
+    assert report["methodology"]["events_deduplicated"] is False
 
 
 def test_risk_review_rejects_bad_stop_and_insufficient_reward_risk():
