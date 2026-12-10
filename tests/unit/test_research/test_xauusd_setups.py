@@ -7,10 +7,15 @@ import pytest
 
 from nexustrade.core.models import OHLCV
 from nexustrade.research.xauusd import (
+    AgentDecision,
     XAUUSDMarketStateEngine,
+    build_agent_context,
+    candidate_key,
     detect_breakout_retest,
     detect_sweep_reclaim,
     detect_trend_pullback,
+    review_opportunity,
+    validate_agent_decision,
 )
 from nexustrade.research.xauusd.models import (
     DataQuality, MarketLevels, MarketState, Swing, TimeframeState,
@@ -129,3 +134,55 @@ def test_breakout_retest_requires_break_then_retest_then_continuation():
     assert candidate is not None
     assert candidate.side == "long"
     assert candidate.setup == "breakout_retest"
+
+
+
+def test_ai_handoff_is_json_ready_and_only_accepts_risk_approved_candidates():
+    import json
+
+    bars = bars_for_sweep()
+    state = XAUUSDMarketStateEngine().analyze(bars)
+    state = replace(state, levels=MarketLevels(
+        previous_day_high=108, previous_day_low=100, session="london",
+    ))
+    candidate = detect_sweep_reclaim(bars, state)
+    assert candidate is not None
+    review = review_opportunity(candidate, equity=100_000)
+    assert review.approved_for_consideration
+    packet = build_agent_context(state, (candidate,), (review,))
+    assert json.dumps(packet)
+    decision = AgentDecision(
+        action="long", confidence=0.72, rationale="Aligned reclaim setup",
+        candidate_key=candidate_key(candidate),
+    )
+    accepted = validate_agent_decision(decision, (candidate,), (review,))
+    assert accepted.accepted
+    assert accepted.opportunity == candidate
+
+
+def test_ai_cannot_invent_candidate_or_override_risk_rejection():
+    bars = bars_for_sweep()
+    state = XAUUSDMarketStateEngine().analyze(bars)
+    state = replace(state, levels=MarketLevels(
+        previous_day_high=108, previous_day_low=100,
+    ))
+    candidate = detect_sweep_reclaim(bars, state)
+    assert candidate is not None
+    review = review_opportunity(candidate, equity=100_000)
+    invented = AgentDecision("long", 0.8, "Invented", "not-a-real-candidate")
+    assert not validate_agent_decision(invented, (candidate,), (review,)).accepted
+    rejected_review = replace(review, approved_for_consideration=False,
+                              reasons=("Risk veto",))
+    selected = AgentDecision(
+        "long", 0.8, "I still want it", candidate_key(candidate),
+    )
+    validation = validate_agent_decision(selected, (candidate,), (rejected_review,))
+    assert not validation.accepted
+    assert validation.action == "no_trade"
+
+
+def test_ai_no_trade_is_a_valid_decision():
+    decision = AgentDecision("no_trade", 0.9, "No clean setup")
+    result = validate_agent_decision(decision, (), ())
+    assert result.accepted
+    assert result.action == "no_trade"
