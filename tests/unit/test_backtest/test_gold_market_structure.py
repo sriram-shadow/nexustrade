@@ -106,3 +106,86 @@ def test_backtest_rejects_non_gold_or_non_15m_bars():
     )
     with pytest.raises(ValueError, match="XAUUSD"):
         run_market_structure_backtest(bars)
+
+
+@pytest.mark.parametrize(
+    ("side", "direction", "stop", "exit_bar", "expected_gross", "expected_fees"),
+    [
+        ("long", "bullish", 95.0, (98.0, 100.0, 94.0, 97.0), -500.0, 19.5),
+        ("short", "bearish", 105.0, (101.0, 106.0, 100.0, 102.0), -500.0, 20.5),
+    ],
+)
+def test_simulator_records_next_open_entry_stop_fill_and_fee_ledger(
+    monkeypatch, side, direction, stop, exit_bar, expected_gross, expected_fees
+):
+    import nexustrade.backtest.gold_market_structure as strategy
+
+    base = make_bars(
+        [101, 101, 101, 101],
+        [99, 99, 99, 99],
+        closes=[100, 100, 100, 100],
+    )
+    base[2] = OHLCV(
+        timestamp=base[2].timestamp, open=100, high=101, low=99, close=100,
+        volume=0, symbol="XAUUSD=X", timeframe="15m", source="deriv",
+    )
+    base[3] = OHLCV(
+        timestamp=base[3].timestamp, open=exit_bar[0], high=exit_bar[1],
+        low=exit_bar[2], close=exit_bar[3], volume=0, symbol="XAUUSD=X",
+        timeframe="15m", source="deriv",
+    )
+
+    def fake_structure(history, **kwargs):
+        if len(history) == 2:
+            return strategy.StructureSnapshot(
+                direction, (), (), side, stop
+            )
+        return strategy.StructureSnapshot("neutral", (), (), None, None)
+
+    monkeypatch.setattr(strategy, "analyze_market_structure", fake_structure)
+    result = strategy.run_market_structure_backtest(
+        base, commission_pct=0.001, spread_pct=0, slippage_pct=0,
+        quantity_step=0.001, minimum_quantity=0.001,
+    )
+
+    assert result.trade_count == 1
+    trade = result.trades[0]
+    assert trade.side == side
+    assert trade.signal_timestamp == base[1].timestamp
+    assert trade.entry_timestamp == base[2].timestamp
+    assert trade.exit_timestamp == base[3].timestamp
+    assert trade.entry_index == 2  # signal is known only after bar 1 closes
+    assert trade.raw_entry_price == 100
+    assert trade.raw_exit_price == stop
+    assert trade.exit_reason == "swing_stop"
+    assert trade.quantity == pytest.approx(100)
+    assert trade.gross_pnl == pytest.approx(expected_gross)
+    assert trade.entry_fee + trade.exit_fee == pytest.approx(expected_fees)
+    assert trade.pnl == pytest.approx(expected_gross - expected_fees)
+    assert trade.r_multiple == pytest.approx(trade.pnl / trade.risk_cash)
+
+
+def test_simulator_closes_open_position_at_final_close_and_updates_drawdown(monkeypatch):
+    import nexustrade.backtest.gold_market_structure as strategy
+
+    bars = make_bars(
+        [101, 101, 101, 102],
+        [99, 99, 99, 99],
+        closes=[100, 100, 101, 100],
+    )
+
+    def fake_structure(history, **kwargs):
+        if len(history) == 2:
+            return strategy.StructureSnapshot("bullish", (), (), "long", 95.0)
+        return strategy.StructureSnapshot("neutral", (), (), None, None)
+
+    monkeypatch.setattr(strategy, "analyze_market_structure", fake_structure)
+    result = strategy.run_market_structure_backtest(
+        bars, commission_pct=0, spread_pct=0, slippage_pct=0,
+    )
+
+    assert result.trade_count == 1
+    assert result.trades[0].exit_reason == "end_of_data"
+    assert result.trades[0].exit_timestamp == bars[-1].timestamp
+    assert result.trades[0].raw_exit_price == bars[-1].close
+    assert result.max_drawdown > 0
