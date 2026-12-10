@@ -30,9 +30,10 @@ using the canonical NexusTrade model.
    setup, change its stop/target/quantity, or override a risk rejection. A
    no-trade decision is always an explicit valid option.
 6. **Historical replay** — `replay_market_states` recalculates each state using
-   only the historical prefix available at that candle. Forward outcome labels
-   use only later candles; when stop and target are both touched in one OHLC
-   bar, stop is assumed first.
+   only the historical prefix available at that candle. `build_replay_report`
+   serializes each snapshot, each raw detector event, its deterministic risk
+   review, and a forward outcome label. When stop and target are both touched
+   in one OHLC bar, stop is assumed first.
 
 ## Data semantics and limitations
 
@@ -60,6 +61,11 @@ using the canonical NexusTrade model.
   is used for ambiguous bars; real execution may differ.
 - Forward outcome labels are gross and do not include spread, commission,
   slippage, swap/financing or broker-specific contract multipliers.
+- Raw detector events are not deduplicated. A setup may be detected on
+  successive snapshots; repeated events must not be treated as independent
+  trades when calculating performance.
+- The default forward-label holding window is 96 15-minute bars. This is a
+  research convention, not a tuned or recommended holding period.
 - A 60-bar minimum is only a basic calculation floor, not sufficient history
   to validate a strategy. Longer history and independent periods are required.
 
@@ -73,16 +79,17 @@ virtual environment:
 .\.venv\Scripts\python.exe scripts/run_xauusd_market_state.py .\gold_deriv_test2_clean.json --json-out .\xauusd_market_state.json
 ```
 
-For full chronological replay:
+For full chronological replay and an export containing all snapshots, detector
+events, risk reviews, and forward labels:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_xauusd_market_state.py .\gold_deriv_test2_clean.json --replay --json-out .\xauusd_market_state.json
 ```
 
-The runner uses the existing strict Deriv Gold history loader, excludes the
-last candle by default, and prints the source/data limitations. The JSON file
-contains the latest state, opportunity evidence and risk reviews for inspection
-or later AI integration.
+The runner uses the existing strict Deriv Gold history loader and excludes the
+last candle by default. The JSON `replay` section is present when `--replay`
+is supplied. It contains snapshot summaries and event-level labels. The
+`agent_context` section remains the latest snapshot only.
 
 ## Planned integration contract
 
