@@ -110,6 +110,7 @@ def evaluate_forward_outcome(
                     opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
                     price, "stop", (price - entry) / risk)
             if target_hit:
+                assert opportunity.target_price is not None
                 price = max(bar.open, opportunity.target_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
                     opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
@@ -126,6 +127,7 @@ def evaluate_forward_outcome(
                     opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
                     price, "stop", (entry - price) / risk)
             if target_hit:
+                assert opportunity.target_price is not None
                 price = min(bar.open, opportunity.target_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
                     opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
