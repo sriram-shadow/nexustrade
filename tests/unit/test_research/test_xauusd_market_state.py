@@ -48,6 +48,8 @@ def test_engine_builds_multi_timeframe_state_and_agent_payload_is_json_ready():
     assert state.symbol == "XAUUSD=X"
     assert state.as_of == bars[-1].timestamp + timedelta(minutes=15)
     assert set(state.timeframes) == {"15m", "1h", "4h"}
+    assert state.timeframes["1h"].bars_used > 0
+    assert state.timeframes["4h"].bars_used > 0
     assert state.data_quality.valid
     assert payload["data_quality"]["volume_available"] is False
     assert "not a trade instruction" in payload["instruction"]
@@ -88,8 +90,8 @@ def test_state_is_prefix_only_and_does_not_change_when_future_bars_are_appended(
     bars = make_bars(900)
     engine = XAUUSDMarketStateEngine()
     prefix_state = engine.analyze(bars[:600])
-    full_state_at_600 = engine.analyze(bars[:600])
-    assert prefix_state.to_agent_payload() == full_state_at_600.to_agent_payload()
+    later_replay = replay_market_states(bars[:610], engine=engine, warmup_bars=600)
+    assert prefix_state.to_agent_payload() == later_replay[0].state.to_agent_payload()
     assert prefix_state.as_of == bars[599].timestamp + timedelta(minutes=15)
 
 
