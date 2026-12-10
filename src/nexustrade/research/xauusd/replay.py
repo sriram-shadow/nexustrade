@@ -52,7 +52,7 @@ def evaluate_forward_outcome(
     *,
     max_holding_bars: int = 96,
 ) -> ReplayOutcome:
-    """Label a signal using only bars strictly after its timestamp.
+    """Label a signal using bars opening at or after the completed signal close.
 
     When stop and target are both touched in one OHLC candle, stop is assumed
     first. This deliberately conservative rule avoids optimistic intrabar path
