@@ -160,7 +160,10 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
         ]
         retested = any(
             sequence[index].high >= level and sequence[index].close <= level
-            for index in range((break_indices[0] + 1) if break_indices else len(sequence), len(sequence) - 1)
+            for index in range(
+                (break_indices[0] + 1) if break_indices else len(sequence),
+                len(sequence) - 1,
+            )
         ) if break_indices else False
         fresh_break = bool(break_indices) and current.close < level and previous.close <= level
         swing = highs[-1] if highs else None
