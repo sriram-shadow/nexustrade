@@ -39,7 +39,7 @@ def bars_for_sweep() -> list[OHLCV]:
         ))
     last = rows[-1]
     rows[-1] = OHLCV(
-        timestamp=last.timestamp, open=last.close, high=last.close + 1,
+        timestamp=last.timestamp, open=100.2, high=102,
         low=99, close=101, volume=0, symbol="XAUUSD=X",
         timeframe="15m", source="deriv",
         metadata={"quote_type": "single_price", "volume_available": False},
@@ -118,10 +118,11 @@ def test_trend_pullback_requires_aligned_higher_timeframes_and_reclaim():
 def test_breakout_retest_requires_break_then_retest_then_continuation():
     start = datetime(2026, 10, 4, tzinfo=UTC)
     values = [
+        (98.0, 99.0, 97.5),  # older context candle; detector uses the latest four
         (99.0, 100.0, 98.0),
-        (101.0, 102.0, 100.5),
-        (100.2, 101.0, 99.8),
-        (101.5, 102.0, 100.1),
+        (101.0, 102.0, 100.5),  # breakout close
+        (100.2, 101.0, 99.8),  # retest and hold
+        (101.5, 102.0, 100.1),  # continuation
     ]
     bars = [
         OHLCV(
