@@ -40,12 +40,21 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     allowed_symbols = {SYMBOL, "XAUUSD", "XAU/USD"}
     wrong_symbol = any(bar.symbol not in allowed_symbols for bar in bars) or len({bar.symbol for bar in bars}) > 1
     wrong_tf = any(bar.timeframe != BASE_TIMEFRAME for bar in bars)
+    mixed_sources = len({bar.source for bar in bars}) > 1
+    misaligned = any(
+        bar.timestamp.minute % 15 != 0 or bar.timestamp.second != 0 or bar.timestamp.microsecond != 0
+        for bar in bars
+    )
     if not bars:
         issues.append("No candles supplied")
     if wrong_symbol:
         issues.append("Only XAUUSD candles are supported")
     if wrong_tf:
         issues.append("Base timeframe must be 15m")
+    if mixed_sources:
+        issues.append("Mixed data providers are not allowed in one snapshot")
+    if misaligned:
+        issues.append("Candle timestamps must align to UTC 15-minute boundaries")
     if duplicate_count:
         issues.append("Duplicate candle timestamps")
     if out_of_order:
@@ -66,7 +75,7 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     price_types = {str(bar.metadata.get("price_type", bar.metadata.get("quote_type", "unknown"))) for bar in bars}
     price_type = next(iter(price_types)) if len(price_types) == 1 else "mixed_or_unknown"
     return DataQuality(
-        valid=not (not bars or wrong_symbol or wrong_tf or duplicate_count or out_of_order or invalid),
+        valid=not (not bars or wrong_symbol or wrong_tf or mixed_sources or misaligned or duplicate_count or out_of_order or invalid),
         symbol=bars[-1].symbol if bars else SYMBOL,
         base_timeframe=BASE_TIMEFRAME,
         bars=len(bars),
