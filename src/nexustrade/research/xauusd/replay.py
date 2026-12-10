@@ -1,0 +1,103 @@
+"""Chronological, prefix-only replay and conservative setup outcome labeling."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+from nexustrade.core.models import OHLCV
+
+from .engine import XAUUSDMarketStateEngine
+from .models import Opportunity, ReplayRecord
+from .setups import detect_opportunities
+
+
+@dataclass(frozen=True)
+class ReplayOutcome:
+    setup: str
+    side: str
+    signal_timestamp: str
+    exit_timestamp: str | None
+    exit_price: float | None
+    exit_reason: str
+    r_multiple: float | None
+
+
+def replay_market_states(
+    bars: Sequence[OHLCV],
+    *,
+    engine: XAUUSDMarketStateEngine | None = None,
+    warmup_bars: int = 60,
+) -> tuple[ReplayRecord, ...]:
+    """Analyze each completed-candle prefix; no future candle enters a snapshot."""
+    if warmup_bars < 60:
+        raise ValueError("warmup_bars must be at least 60")
+    selected_engine = engine or XAUUSDMarketStateEngine()
+    records: list[ReplayRecord] = []
+    for end in range(warmup_bars, len(bars) + 1):
+        prefix = bars[:end]
+        state = selected_engine.analyze(prefix)
+        opportunities = detect_opportunities(prefix, state)
+        records.append(ReplayRecord(
+            timestamp=prefix[-1].timestamp,
+            state=state,
+            opportunities=opportunities,
+        ))
+    return tuple(records)
+
+
+def evaluate_forward_outcome(
+    opportunity: Opportunity,
+    future_bars: Sequence[OHLCV],
+    *,
+    max_holding_bars: int = 96,
+) -> ReplayOutcome:
+    """Label a signal using only bars strictly after its timestamp.
+
+    When stop and target are both touched in one OHLC candle, stop is assumed
+    first. This deliberately conservative rule avoids optimistic intrabar path
+    assumptions. Gap-through exits use the candle open.
+    """
+    if max_holding_bars < 1:
+        raise ValueError("max_holding_bars must be positive")
+    later = [bar for bar in future_bars if bar.timestamp > opportunity.timestamp]
+    later = later[:max_holding_bars]
+    if any(bar.timestamp <= opportunity.timestamp for bar in later):
+        raise ValueError("Future bars must be strictly after signal time")
+    risk = opportunity.risk_distance
+    if risk <= 0:
+        raise ValueError("Opportunity has invalid risk distance")
+    for bar in later:
+        if opportunity.side == "long":
+            stop_hit = bar.low <= opportunity.invalidation_price
+            target_hit = opportunity.target_price is not None and bar.high >= opportunity.target_price
+            if stop_hit:
+                price = min(bar.open, opportunity.invalidation_price)
+                return ReplayOutcome(opportunity.setup, opportunity.side,
+                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
+                    price, "stop", (price - opportunity.reference_price) / risk)
+            if target_hit:
+                price = max(bar.open, opportunity.target_price)
+                return ReplayOutcome(opportunity.setup, opportunity.side,
+                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
+                    price, "target", (price - opportunity.reference_price) / risk)
+        else:
+            stop_hit = bar.high >= opportunity.invalidation_price
+            target_hit = opportunity.target_price is not None and bar.low <= opportunity.target_price
+            if stop_hit:
+                price = max(bar.open, opportunity.invalidation_price)
+                return ReplayOutcome(opportunity.setup, opportunity.side,
+                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
+                    price, "stop", (opportunity.reference_price - price) / risk)
+            if target_hit:
+                price = min(bar.open, opportunity.target_price)
+                return ReplayOutcome(opportunity.setup, opportunity.side,
+                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
+                    price, "target", (opportunity.reference_price - price) / risk)
+    if not later:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), None, None, "no_future_bars", None)
+    last = later[-1]
+    pnl = last.close - opportunity.reference_price if opportunity.side == "long" else opportunity.reference_price - last.close
+    return ReplayOutcome(opportunity.setup, opportunity.side,
+        opportunity.timestamp.isoformat(), last.timestamp.isoformat(),
+        last.close, "time_exit", pnl / risk)
