@@ -25,7 +25,10 @@ def detect_trend_pullback(
     """Detect a 15m EMA20 reclaim aligned with confirmed 1H and 4H direction."""
     if len(bars) < 25 or state.direction not in {"bullish", "bearish"}:
         return None
-    if state.timeframes["1h"].direction != state.direction or state.timeframes["4h"].direction != state.direction:
+    if (
+        state.timeframes["1h"].direction != state.direction
+        or state.timeframes["4h"].direction != state.direction
+    ):
         return None
     closes = [bar.close for bar in bars]
     current_ema = _ema(closes, 20)
@@ -85,7 +88,10 @@ def detect_sweep_reclaim(bars: Sequence[OHLCV], state: MarketState) -> Opportuni
                 timestamp=current.timestamp, reference_price=current.close,
                 invalidation_price=stop, target_price=target,
                 confluence_score=0.65,
-                rationale=("Price traded below previous-day low", "15M candle closed back above the level"),
+                rationale=(
+                    "Price traded below previous-day low",
+                    "15M candle closed back above the level",
+                ),
                 evidence={"swept_level": level, "higher_timeframe_direction": h1},
             )
     if levels.previous_day_high is not None and h1 != "bullish":
@@ -100,7 +106,10 @@ def detect_sweep_reclaim(bars: Sequence[OHLCV], state: MarketState) -> Opportuni
                 timestamp=current.timestamp, reference_price=current.close,
                 invalidation_price=stop, target_price=target,
                 confluence_score=0.65,
-                rationale=("Price traded above previous-day high", "15M candle closed back below the level"),
+                rationale=(
+                    "Price traded above previous-day high",
+                    "15M candle closed back below the level",
+                ),
                 evidence={"swept_level": level, "higher_timeframe_direction": h1},
             )
     return None
@@ -124,7 +133,10 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
         ]
         retested = any(
             sequence[index].low <= level and sequence[index].close >= level
-            for index in range((break_indices[0] + 1) if break_indices else len(sequence), len(sequence) - 1)
+            for index in range(
+                (break_indices[0] + 1) if break_indices else len(sequence),
+                len(sequence) - 1,
+            )
         ) if break_indices else False
         fresh_break = bool(break_indices) and current.close > level and previous.close >= level
         swing = lows[-1] if lows else None
@@ -133,7 +145,10 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
             return Opportunity(
                 "breakout_retest", "long", current.timestamp, current.close, stop,
                 current.close + 2 * (current.close - stop), 0.7,
-                ("15M close broke above a confirmed swing high", "Price retested and held the breakout level"),
+                (
+                    "15M close broke above a confirmed swing high",
+                    "Price retested and held the breakout level",
+                ),
                 {"breakout_level": level, "higher_timeframe_direction": h1},
             )
     if h1 != "bullish" and lows:
@@ -154,7 +169,10 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
             return Opportunity(
                 "breakout_retest", "short", current.timestamp, current.close, stop,
                 current.close - 2 * (stop - current.close), 0.7,
-                ("15M close broke below a confirmed swing low", "Price retested and rejected the breakdown level"),
+                (
+                    "15M close broke below a confirmed swing low",
+                    "Price retested and rejected the breakdown level",
+                ),
                 {"breakout_level": level, "higher_timeframe_direction": h1},
             )
     return None
@@ -203,8 +221,12 @@ def review_opportunity(
     ):
         reasons.append("Target price must be finite and positive")
     distance = opportunity.risk_distance
-    if distance <= 0 or (opportunity.side == "long" and opportunity.invalidation_price >= opportunity.reference_price) or (
-        opportunity.side == "short" and opportunity.invalidation_price <= opportunity.reference_price
+    if distance <= 0 or (
+        opportunity.side == "long"
+        and opportunity.invalidation_price >= opportunity.reference_price
+    ) or (
+        opportunity.side == "short"
+        and opportunity.invalidation_price <= opportunity.reference_price
     ):
         reasons.append("Invalid stop/invalidation placement")
     rr = opportunity.reward_risk
@@ -218,5 +240,8 @@ def review_opportunity(
     notional_cap = equity * maximum_notional_fraction / opportunity.reference_price
     quantity = min(quantity, math.floor(notional_cap / quantity_step) * quantity_step)
     if quantity < minimum_quantity:
-        return RiskReview(False, ("Calculated quantity is below minimum quantity",), distance, rr, risk_cash, quantity)
+        return RiskReview(
+            False, ("Calculated quantity is below minimum quantity",),
+            distance, rr, risk_cash, quantity,
+        )
     return RiskReview(True, (), distance, rr, risk_cash, quantity)
