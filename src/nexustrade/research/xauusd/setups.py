@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from datetime import timedelta
 from typing import Sequence
 
 from nexustrade.core.models import OHLCV
@@ -58,7 +59,7 @@ def detect_trend_pullback(
     return Opportunity(
         setup="trend_pullback_ema20",
         side=side,
-        timestamp=current.timestamp,
+        timestamp=current.timestamp + timedelta(minutes=15),
         reference_price=current.close,
         invalidation_price=stop,
         target_price=target,
