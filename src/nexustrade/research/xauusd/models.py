@@ -99,8 +99,12 @@ class MarketState:
                     "ema_fast": value.ema_fast,
                     "ema_slow": value.ema_slow,
                     "atr": value.atr,
-                    "latest_swing_high": asdict(value.latest_swing_high) if value.latest_swing_high else None,
-                    "latest_swing_low": asdict(value.latest_swing_low) if value.latest_swing_low else None,
+                    "latest_swing_high": (
+                        asdict(value.latest_swing_high) if value.latest_swing_high else None
+                    ),
+                    "latest_swing_low": (
+                        asdict(value.latest_swing_low) if value.latest_swing_low else None
+                    ),
                     "bars_used": value.bars_used,
                 }
                 for key, value in self.timeframes.items()
@@ -146,7 +150,11 @@ class Opportunity:
     def reward_risk(self) -> float | None:
         if self.target_price is None or self.risk_distance <= 0:
             return None
-        reward = (self.target_price - self.reference_price) if self.side == "long" else (self.reference_price - self.target_price)
+        reward = (
+            self.target_price - self.reference_price
+            if self.side == "long"
+            else self.reference_price - self.target_price
+        )
         return reward / self.risk_distance
 
     def to_agent_payload(self) -> dict[str, Any]:
