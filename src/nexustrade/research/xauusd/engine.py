@@ -63,7 +63,7 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     volume_available = any(
         bar.volume > 0 or bar.metadata.get("volume_available") is True for bar in bars
     )
-    price_types = {str(bar.metadata.get("price_type", "unknown")) for bar in bars}
+    price_types = {str(bar.metadata.get("price_type", bar.metadata.get("quote_type", "unknown"))) for bar in bars}
     price_type = next(iter(price_types)) if len(price_types) == 1 else "mixed_or_unknown"
     return DataQuality(
         valid=not (not bars or wrong_symbol or wrong_tf or duplicate_count or out_of_order or invalid),
