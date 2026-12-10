@@ -26,6 +26,16 @@ manual approval.
   notional is capped to unlevered equity. Quantity is rounded down to the
   supplied native step and must meet the supplied minimum.
 
+
+## Trade ledger
+
+Pass `--trades-csv .\\gold_market_structure_trades.csv` to the runner to
+export one row per completed trade. The ledger records signal, entry and exit
+timestamps; side and bar indices; raw and cost-adjusted prices; initial stop;
+quantity; gross PnL; entry and exit fees; net PnL; initial cash risk; R multiple;
+and exit reason. `pnl_pct` is retained for compatibility and is an R multiple,
+not a percentage return. The CSV is for audit/research only.
+
 ## Important limitations
 
 Deriv's feed is single-price and does not provide bid/ask or traded volume.
