@@ -76,6 +76,14 @@ def test_engine_rejects_unordered_duplicate_invalid_and_wrong_timeframe_data():
     with pytest.raises(ValueError, match="15m"):
         XAUUSDMarketStateEngine().analyze(wrong_tf)
 
+    missing_semantics = bars.copy()
+    missing_semantics[0] = OHLCV(
+        timestamp=missing_semantics[0].timestamp, open=1, high=2, low=0.5, close=1,
+        volume=0, symbol="XAUUSD=X", timeframe="15m", source="deriv",
+    )
+    with pytest.raises(ValueError, match="Price semantics"):
+        XAUUSDMarketStateEngine().analyze(missing_semantics)
+
 
 def test_gap_is_reported_and_never_filled():
     bars = make_bars(100)
