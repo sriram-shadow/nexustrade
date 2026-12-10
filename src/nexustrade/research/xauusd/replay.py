@@ -60,10 +60,10 @@ def evaluate_forward_outcome(
     """
     if max_holding_bars < 1:
         raise ValueError("max_holding_bars must be positive")
+    if any(a.timestamp >= b.timestamp for a, b in zip(future_bars, future_bars[1:])):
+        raise ValueError("Future bars must be strictly chronological and unique")
     later = [bar for bar in future_bars if bar.timestamp > opportunity.timestamp]
     later = later[:max_holding_bars]
-    if any(bar.timestamp <= opportunity.timestamp for bar in later):
-        raise ValueError("Future bars must be strictly after signal time")
     if not later:
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), None, None, None, "no_future_bars", None)
@@ -76,11 +76,19 @@ def evaluate_forward_outcome(
     if opportunity.side == "long" and entry <= opportunity.invalidation_price:
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
-            entry, "gap_through_stop", (entry - entry) / risk)
+            entry, "entry_invalidated_at_open", 0.0)
     if opportunity.side == "short" and entry >= opportunity.invalidation_price:
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
-            entry, "gap_through_stop", (entry - entry) / risk)
+            entry, "entry_invalidated_at_open", 0.0)
+    if opportunity.side == "long" and opportunity.target_price is not None and entry >= opportunity.target_price:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
+            entry, "entry_gap_beyond_target", 0.0)
+    if opportunity.side == "short" and opportunity.target_price is not None and entry <= opportunity.target_price:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
+            entry, "entry_gap_beyond_target", 0.0)
     for bar in later:
         if opportunity.side == "long":
             stop_hit = bar.low <= opportunity.invalidation_price
