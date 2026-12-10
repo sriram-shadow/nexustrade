@@ -83,12 +83,16 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     }
     mixed_price_types = len(price_types) > 1
     price_type = next(iter(price_types)) if len(price_types) == 1 else "mixed_or_unknown"
+    unknown_price_type = price_type == "unknown"
     if mixed_price_types:
         issues.append("Mixed price semantics are not allowed in one snapshot")
+    if unknown_price_type:
+        issues.append("Price semantics are missing from candle metadata")
     return DataQuality(
         valid=not (
             not bars or wrong_symbol or wrong_tf or mixed_sources or misaligned
-            or mixed_price_types or duplicate_count or out_of_order or invalid
+            or mixed_price_types or unknown_price_type
+            or duplicate_count or out_of_order or invalid
         ),
         symbol=bars[-1].symbol if bars else SYMBOL,
         base_timeframe=BASE_TIMEFRAME,
