@@ -37,14 +37,29 @@ class StructureSnapshot:
 @dataclass(frozen=True)
 class StructureTrade:
     side: Side
+    signal_timestamp: object
+    entry_timestamp: object
+    exit_timestamp: object
     entry_index: int
     exit_index: int
+    raw_entry_price: float
+    raw_exit_price: float
     entry_price: float
     exit_price: float
+    stop_price: float
     quantity: float
+    gross_pnl: float
+    entry_fee: float
+    exit_fee: float
     pnl: float
+    risk_cash: float
     pnl_pct: float
     exit_reason: str
+
+    @property
+    def r_multiple(self) -> float:
+        """Net trade result expressed as a multiple of initial cash risk."""
+        return self.pnl_pct
 
 
 @dataclass(frozen=True)
@@ -206,10 +221,25 @@ def run_market_structure_backtest(
                 pnl = gross - position["entry_fee"] - exit_fee
                 equity += gross - exit_fee
                 trades.append(StructureTrade(
-                    side, position["entry_index"], index, position["entry"],
-                    fill, position["quantity"], pnl,
-                    pnl / position["risk_cash"] if position["risk_cash"] else 0.0,
-                    "swing_stop" if stop_hit else "opposite_structure",
+                    side=side,
+                    signal_timestamp=position["signal_timestamp"],
+                    entry_timestamp=bars[position["entry_index"]].timestamp,
+                    exit_timestamp=bar.timestamp,
+                    entry_index=position["entry_index"],
+                    exit_index=index,
+                    raw_entry_price=position["raw_entry"],
+                    raw_exit_price=raw_exit,
+                    entry_price=position["entry"],
+                    exit_price=fill,
+                    stop_price=stop,
+                    quantity=position["quantity"],
+                    gross_pnl=gross,
+                    entry_fee=position["entry_fee"],
+                    exit_fee=exit_fee,
+                    pnl=pnl,
+                    risk_cash=position["risk_cash"],
+                    pnl_pct=pnl / position["risk_cash"] if position["risk_cash"] else 0.0,
+                    exit_reason="swing_stop" if stop_hit else "opposite_structure",
                 ))
                 position = None
 
@@ -227,8 +257,9 @@ def run_market_structure_backtest(
                     entry_fee = entry * quantity * commission_pct
                     equity -= entry_fee
                     position = {
-                        "side": side, "entry": entry, "stop": stop,
-                        "quantity": quantity, "entry_index": index,
+                        "side": side, "entry": entry, "raw_entry": raw_entry,
+                        "stop": stop, "quantity": quantity, "entry_index": index,
+                        "signal_timestamp": history[-1].timestamp,
                         "entry_fee": entry_fee, "risk_cash": risk_cash,
                     }
 
@@ -254,11 +285,29 @@ def run_market_structure_backtest(
         pnl = gross - position["entry_fee"] - exit_fee
         equity += gross - exit_fee
         trades.append(StructureTrade(
-            side, position["entry_index"], len(bars) - 1, position["entry"],
-            fill, position["quantity"], pnl,
-            pnl / position["risk_cash"] if position["risk_cash"] else 0.0,
-            "end_of_data",
+            side=side,
+            signal_timestamp=position["signal_timestamp"],
+            entry_timestamp=bars[position["entry_index"]].timestamp,
+            exit_timestamp=last.timestamp,
+            entry_index=position["entry_index"],
+            exit_index=len(bars) - 1,
+            raw_entry_price=position["raw_entry"],
+            raw_exit_price=last.close,
+            entry_price=position["entry"],
+            exit_price=fill,
+            stop_price=position["stop"],
+            quantity=position["quantity"],
+            gross_pnl=gross,
+            entry_fee=position["entry_fee"],
+            exit_fee=exit_fee,
+            pnl=pnl,
+            risk_cash=position["risk_cash"],
+            pnl_pct=pnl / position["risk_cash"] if position["risk_cash"] else 0.0,
+            exit_reason="end_of_data",
         ))
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak)
 
     pnls = [trade.pnl for trade in trades]
     wins = [value for value in pnls if value > 0]
