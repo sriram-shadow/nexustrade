@@ -8,7 +8,7 @@ from the paper-trading and broker execution paths.
 from __future__ import annotations
 
 import math
-from datetime import timedelta
+from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import Literal, Sequence
 
@@ -37,9 +37,9 @@ class StructureSnapshot:
 @dataclass(frozen=True)
 class StructureTrade:
     side: Side
-    signal_timestamp: object
-    entry_timestamp: object
-    exit_timestamp: object
+    signal_timestamp: datetime
+    entry_timestamp: datetime
+    exit_timestamp: datetime
     entry_index: int
     exit_index: int
     raw_entry_price: float
