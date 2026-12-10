@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import argparse
 
-from nexustrade.backtest.gold_market_structure import (
-    load_deriv_gold_history,
-    run_market_structure_backtest,
-)
+from nexustrade.backtest.gold_market_structure import run_market_structure_backtest
+from nexustrade.backtest.gold_research import load_deriv_gold_history
 
 
 def main() -> int:
