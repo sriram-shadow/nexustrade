@@ -8,6 +8,7 @@ from pathlib import Path
 from nexustrade.backtest.gold_research import load_deriv_gold_history
 from nexustrade.research.xauusd import (
     XAUUSDMarketStateEngine,
+    build_agent_context,
     detect_opportunities,
     replay_market_states,
     review_opportunity,
@@ -27,6 +28,10 @@ def main() -> int:
     engine = XAUUSDMarketStateEngine()
     state = engine.analyze(history.bars)
     opportunities = detect_opportunities(history.bars, state)
+    reviews = [
+        review_opportunity(item, equity=args.equity, risk_fraction=args.risk_fraction)
+        for item in opportunities
+    ]
 
     print("NEXUSTRADE XAUUSD MARKET STATE — RESEARCH ADD-ON")
     print(f"Closed candles: {len(history.bars)}")
@@ -40,8 +45,7 @@ def main() -> int:
     print(f"Session: {state.levels.session}")
     print(f"Summary: {state.summary}")
     print(f"Opportunities on latest candle: {len(opportunities)}")
-    for item in opportunities:
-        review = review_opportunity(item, equity=args.equity, risk_fraction=args.risk_fraction)
+    for item, review in zip(opportunities, reviews, strict=True):
         print(
             f"  {item.setup} {item.side}: ref={item.reference_price:.2f}, "
             f"stop={item.invalidation_price:.2f}, target={item.target_price}, "
@@ -61,12 +65,10 @@ def main() -> int:
         print("Replay uses a fresh historical prefix at every timestamp; no future candles enter state.")
     if args.json_out:
         payload = {
+            "agent_context": build_agent_context(state, opportunities, reviews),
             "market_state": state.to_agent_payload(),
             "opportunities": [item.to_agent_payload() for item in opportunities],
-            "risk_reviews": [
-                review_opportunity(item, equity=args.equity, risk_fraction=args.risk_fraction).__dict__
-                for item in opportunities
-            ],
+            "risk_reviews": [review.__dict__ for review in reviews],
             "research_only": True,
             "orders_created": False,
         }
