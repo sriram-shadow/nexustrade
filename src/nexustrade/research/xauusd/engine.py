@@ -242,7 +242,8 @@ def _levels(bars: Sequence[OHLCV]) -> MarketLevels:
         bar for bar in bars
         if bar.timestamp.date() == latest_day and 0 <= bar.timestamp.hour < 7
     ]
-    hour = bars[-1].timestamp.hour
+    close_time = bars[-1].timestamp + INTERVAL
+    hour = close_time.hour
     session = (
         "asia" if hour < 7 else "london" if hour < 13
         else "new_york" if hour < 21 else "daily_break"
@@ -322,15 +323,16 @@ class XAUUSDMarketStateEngine:
                 else "neutral"
             )
         )
+        as_of = bars[-1].timestamp + INTERVAL
         summary = (
-            f"XAUUSD as of {bars[-1].timestamp.isoformat()}: {direction} direction, "
+            f"XAUUSD as of {as_of.isoformat()}: {direction} direction, "
             f"{regime} regime; 4H={h4.direction}, 1H={h1.direction}, "
             f"15M={m15.direction}; session={_levels(bars).session}. "
             "This is market description, not a trade signal."
         )
         return MarketState(
             symbol=SYMBOL,
-            as_of=bars[-1].timestamp,
+            as_of=as_of,
             current_price=bars[-1].close,
             direction=direction,
             regime=regime,
