@@ -8,6 +8,11 @@ from .decision import (
 )
 from .engine import XAUUSDMarketStateEngine, validate_gold_bars
 from .models import MarketState, Opportunity, RiskReview
+from .portfolio import (
+    CostModel,
+    build_cost_sensitivity_report,
+    simulate_sequential_portfolio,
+)
 from .replay import build_replay_report, evaluate_forward_outcome, replay_market_states
 from .setups import (
     detect_breakout_retest,
@@ -19,9 +24,11 @@ from .setups import (
 
 __all__ = [
     "AgentDecision",
+    "CostModel",
     "DecisionValidation",
     "XAUUSDMarketStateEngine",
     "build_agent_context",
+    "build_cost_sensitivity_report",
     "build_replay_report",
     "candidate_key",
     "MarketState",
@@ -34,6 +41,7 @@ __all__ = [
     "evaluate_forward_outcome",
     "replay_market_states",
     "review_opportunity",
+    "simulate_sequential_portfolio",
     "validate_agent_decision",
     "validate_gold_bars",
 ]

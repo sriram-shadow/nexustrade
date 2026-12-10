@@ -7,8 +7,10 @@ from pathlib import Path
 
 from nexustrade.backtest.gold_research import load_deriv_gold_history
 from nexustrade.research.xauusd import (
+    CostModel,
     XAUUSDMarketStateEngine,
     build_agent_context,
+    build_cost_sensitivity_report,
     build_replay_report,
     detect_opportunities,
     replay_market_states,
@@ -19,9 +21,22 @@ from nexustrade.research.xauusd import (
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("history", help="Deriv XAUUSD 15m JSON export")
-    parser.add_argument("--replay", action="store_true", help="Replay each completed-candle prefix and label detector events")
+    parser.add_argument("--replay", action="store_true", help="Run prefix replay and sequential portfolio scenarios")
     parser.add_argument("--equity", type=float, default=100_000.0)
     parser.add_argument("--risk-fraction", type=float, default=0.005)
+    parser.add_argument("--max-holding-bars", type=int, default=96)
+    parser.add_argument(
+        "--spread-pct", type=float, default=0.001,
+        help="Hypothetical full spread fraction; 0.001 means 0.1% (not broker-verified)",
+    )
+    parser.add_argument(
+        "--slippage-pct", type=float, default=0.001,
+        help="Hypothetical adverse slippage fraction per side; 0.001 means 0.1%",
+    )
+    parser.add_argument(
+        "--commission-pct", type=float, default=0.0005,
+        help="Hypothetical commission fraction per side; 0.0005 means 0.05% of notional",
+    )
     parser.add_argument("--json-out", help="Write market state and, when --replay is set, the full replay report")
     args = parser.parse_args()
 
@@ -66,12 +81,36 @@ def main() -> int:
             records,
             equity=args.equity,
             risk_fraction=args.risk_fraction,
+            max_holding_bars=args.max_holding_bars,
         )
+        portfolio_report = build_cost_sensitivity_report(
+            history.bars,
+            records,
+            initial_equity=args.equity,
+            risk_fraction=args.risk_fraction,
+            configured_cost=CostModel(
+                spread_pct=args.spread_pct,
+                slippage_pct=args.slippage_pct,
+                commission_pct=args.commission_pct,
+            ),
+            max_holding_bars=args.max_holding_bars,
+        )
+        replay_report["sequential_portfolio_sensitivity"] = portfolio_report
         print(f"Walk-forward snapshots: {replay_report['snapshot_count']}")
         print(f"Raw detector events: {replay_report['raw_detector_event_count']}")
         print(f"Risk-approved detector events: {replay_report['risk_approved_event_count']}")
-        print("Forward outcomes are gross labels; repeated detections are not deduplicated.")
-        print("Replay uses a fresh historical prefix at every timestamp; no future candles enter state.")
+        print("Sequential portfolio scenarios (one open position maximum):")
+        for scenario in portfolio_report["scenarios"]:
+            summary = scenario["summary"]
+            print(
+                f"  {scenario['scenario']}: trades={summary['trade_count']}, "
+                f"return={summary['return_pct']:.3f}%, "
+                f"max_dd={summary['max_drawdown_pct']:.3f}%, "
+                f"PF={summary['profit_factor']}, "
+                f"rejected={summary['rejected_signal_count']}"
+            )
+        print("Cost inputs are hypothetical, not verified Deriv account costs.")
+        print("The sequential simulation is research-only and creates no orders.")
     if args.json_out:
         payload = {
             "agent_context": build_agent_context(state, opportunities, reviews),
