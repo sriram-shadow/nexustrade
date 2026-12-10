@@ -81,9 +81,14 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
         str(bar.metadata.get("price_type", bar.metadata.get("quote_type", "unknown")))
         for bar in bars
     }
-    mixed_price_types = len(price_types) > 1
-    price_type = next(iter(price_types)) if len(price_types) == 1 else "mixed_or_unknown"
-    unknown_price_type = price_type == "unknown"
+    known_price_types = price_types - {"unknown"}
+    mixed_price_types = len(known_price_types) > 1
+    unknown_price_type = "unknown" in price_types
+    price_type = (
+        next(iter(known_price_types))
+        if len(known_price_types) == 1
+        else "mixed_or_unknown"
+    )
     if mixed_price_types:
         issues.append("Mixed price semantics are not allowed in one snapshot")
     if unknown_price_type:
