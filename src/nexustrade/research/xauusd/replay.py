@@ -81,18 +81,29 @@ def evaluate_forward_outcome(
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
             entry, "entry_invalidated_at_open", 0.0)
-    if opportunity.side == "long" and opportunity.target_price is not None and entry >= opportunity.target_price:
+    if (
+        opportunity.side == "long"
+        and opportunity.target_price is not None
+        and entry >= opportunity.target_price
+    ):
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
             entry, "entry_gap_beyond_target", 0.0)
-    if opportunity.side == "short" and opportunity.target_price is not None and entry <= opportunity.target_price:
+    if (
+        opportunity.side == "short"
+        and opportunity.target_price is not None
+        and entry <= opportunity.target_price
+    ):
         return ReplayOutcome(opportunity.setup, opportunity.side,
             opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
             entry, "entry_gap_beyond_target", 0.0)
     for bar in later:
         if opportunity.side == "long":
             stop_hit = bar.low <= opportunity.invalidation_price
-            target_hit = opportunity.target_price is not None and bar.high >= opportunity.target_price
+            target_hit = (
+                opportunity.target_price is not None
+                and bar.high >= opportunity.target_price
+            )
             if stop_hit:
                 price = min(bar.open, opportunity.invalidation_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
@@ -105,7 +116,10 @@ def evaluate_forward_outcome(
                     price, "target", (price - entry) / risk)
         else:
             stop_hit = bar.high >= opportunity.invalidation_price
-            target_hit = opportunity.target_price is not None and bar.low <= opportunity.target_price
+            target_hit = (
+                opportunity.target_price is not None
+                and bar.low <= opportunity.target_price
+            )
             if stop_hit:
                 price = max(bar.open, opportunity.invalidation_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
