@@ -9,6 +9,7 @@ from nexustrade.backtest.gold_research import load_deriv_gold_history
 from nexustrade.research.xauusd import (
     XAUUSDMarketStateEngine,
     build_agent_context,
+    build_replay_report,
     detect_opportunities,
     replay_market_states,
     review_opportunity,
@@ -18,10 +19,10 @@ from nexustrade.research.xauusd import (
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("history", help="Deriv XAUUSD 15m JSON export")
-    parser.add_argument("--replay", action="store_true", help="Replay each completed-candle prefix")
+    parser.add_argument("--replay", action="store_true", help="Replay each completed-candle prefix and label detector events")
     parser.add_argument("--equity", type=float, default=100_000.0)
     parser.add_argument("--risk-fraction", type=float, default=0.005)
-    parser.add_argument("--json-out", help="Write final market state and agent payload JSON")
+    parser.add_argument("--json-out", help="Write market state and, when --replay is set, the full replay report")
     args = parser.parse_args()
 
     history = load_deriv_gold_history(args.history)
@@ -57,11 +58,19 @@ def main() -> int:
         if review.approved_for_consideration:
             print(f"    abstract quantity={review.quantity}; risk cash={review.risk_cash}")
 
+    replay_report = None
     if args.replay:
         records = replay_market_states(history.bars, engine=engine)
-        total = sum(len(record.opportunities) for record in records)
-        print(f"Walk-forward snapshots: {len(records)}")
-        print(f"Raw detector events: {total}")
+        replay_report = build_replay_report(
+            history.bars,
+            records,
+            equity=args.equity,
+            risk_fraction=args.risk_fraction,
+        )
+        print(f"Walk-forward snapshots: {replay_report['snapshot_count']}")
+        print(f"Raw detector events: {replay_report['raw_detector_event_count']}")
+        print(f"Risk-approved detector events: {replay_report['risk_approved_event_count']}")
+        print("Forward outcomes are gross labels; repeated detections are not deduplicated.")
         print("Replay uses a fresh historical prefix at every timestamp; no future candles enter state.")
     if args.json_out:
         payload = {
@@ -69,11 +78,12 @@ def main() -> int:
             "market_state": state.to_agent_payload(),
             "opportunities": [item.to_agent_payload() for item in opportunities],
             "risk_reviews": [review.__dict__ for review in reviews],
+            "replay": replay_report,
             "research_only": True,
             "orders_created": False,
         }
         Path(args.json_out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        print(f"Agent context JSON: {args.json_out}")
+        print(f"Research JSON: {args.json_out}")
     print("No LLM calls, orders, broker actions, or paper-loop changes were made.")
     return 0
 
