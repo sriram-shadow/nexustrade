@@ -24,10 +24,11 @@ using the canonical NexusTrade model.
    - confirmed swing breakout followed by retest and continuation.
 4. **Risk review** — deterministic stop placement, reward/risk and abstract
    quantity calculation. It is a research gate, not broker contract sizing.
-5. **AI handoff contract** — `MarketState.to_agent_payload()` and
-   `Opportunity.to_agent_payload()` return JSON-ready factual context. The
-   instructions explicitly say that confluence is not a win probability and
-   invalid data means no-trade.
+5. **AI handoff contract** — `build_agent_context()` creates a JSON-ready
+   evidence packet. `validate_agent_decision()` only accepts a detector-issued
+   candidate that passed the deterministic risk gate. The AI cannot invent a
+   setup, change its stop/target/quantity, or override a risk rejection. A
+   no-trade decision is always an explicit valid option.
 6. **Historical replay** — `replay_market_states` recalculates each state using
    only the historical prefix available at that candle. Forward outcome labels
    use only later candles; when stop and target are both touched in one OHLC
@@ -54,6 +55,8 @@ using the canonical NexusTrade model.
   spread, commission and financing rules are verified.
 - OHLC replay cannot know the intrabar path. Conservative stop-first handling
   is used for ambiguous bars; real execution may differ.
+- Forward outcome labels are gross and do not include spread, commission,
+  slippage, swap/financing or broker-specific contract multipliers.
 - A 60-bar minimum is only a basic calculation floor, not sufficient history
   to validate a strategy. Longer history and independent periods are required.
 
