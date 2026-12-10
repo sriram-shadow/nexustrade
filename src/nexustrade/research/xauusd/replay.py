@@ -1,14 +1,14 @@
 """Chronological, prefix-only replay and conservative setup outcome labeling."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Sequence
 
 from nexustrade.core.models import OHLCV
 
 from .engine import XAUUSDMarketStateEngine
 from .models import Opportunity, ReplayRecord
-from .setups import detect_opportunities
+from .setups import detect_opportunities, review_opportunity
 
 
 @dataclass(frozen=True)
@@ -139,3 +139,67 @@ def evaluate_forward_outcome(
     return ReplayOutcome(opportunity.setup, opportunity.side,
         opportunity.timestamp.isoformat(), entry, last.timestamp.isoformat(),
         last.close, "time_exit", pnl / risk)
+
+
+def build_replay_report(
+    bars: Sequence[OHLCV],
+    records: Sequence[ReplayRecord],
+    *,
+    equity: float = 100_000.0,
+    risk_fraction: float = 0.005,
+    max_holding_bars: int = 96,
+) -> dict:
+    """Serialize prefix snapshots, detector events, risk reviews, and forward labels.
+
+    Detector events are intentionally not deduplicated: repeated detections on
+    later snapshots remain visible and must not be mistaken for independent
+    trades. Forward labels are gross OHLC research outcomes, not executions.
+    """
+    snapshots = [
+        {
+            "timestamp": record.timestamp.isoformat(),
+            "direction": record.state.direction,
+            "regime": record.state.regime,
+            "momentum": record.state.momentum,
+            "trend_strength": record.state.trend_strength,
+            "data_quality_valid": record.state.data_quality.valid,
+            "opportunity_count": len(record.opportunities),
+        }
+        for record in records
+    ]
+    events = []
+    for snapshot_index, record in enumerate(records):
+        for opportunity_index, opportunity in enumerate(record.opportunities):
+            review = review_opportunity(
+                opportunity, equity=equity, risk_fraction=risk_fraction
+            )
+            outcome = evaluate_forward_outcome(
+                opportunity, bars, max_holding_bars=max_holding_bars
+            )
+            events.append({
+                "event_id": f"{snapshot_index}:{opportunity_index}",
+                "snapshot_timestamp": record.timestamp.isoformat(),
+                "opportunity": opportunity.to_agent_payload(),
+                "risk_review": asdict(review),
+                "forward_outcome": asdict(outcome),
+            })
+    return {
+        "schema_version": "xauusd-replay-report-v1",
+        "snapshot_count": len(snapshots),
+        "raw_detector_event_count": len(events),
+        "risk_approved_event_count": sum(
+            event["risk_review"]["approved_for_consideration"] for event in events
+        ),
+        "snapshots": snapshots,
+        "events": events,
+        "methodology": {
+            "state_calculation": "Each snapshot uses only candles in its historical prefix.",
+            "entry": "First candle opening at or after the signal close; entry price is that candle open.",
+            "exit": "Stop, target, or close after max_holding_bars; stop is assumed first if stop and target touch in the same OHLC candle.",
+            "max_holding_bars": max_holding_bars,
+            "costs_included": False,
+            "price_semantics": "Single-price OHLC; no executable bid/ask or broker contract multiplier.",
+            "events_deduplicated": False,
+            "warning": "Repeated detector events may refer to the same continuing setup. These are labels, not executed trades or evidence of profitability.",
+        },
+    }
