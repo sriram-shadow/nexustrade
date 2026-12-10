@@ -9,7 +9,13 @@ from .decision import (
 from .engine import XAUUSDMarketStateEngine, validate_gold_bars
 from .models import MarketState, Opportunity, RiskReview
 from .replay import evaluate_forward_outcome, replay_market_states
-from .setups import detect_opportunities, review_opportunity
+from .setups import (
+    detect_breakout_retest,
+    detect_opportunities,
+    detect_sweep_reclaim,
+    detect_trend_pullback,
+    review_opportunity,
+)
 
 __all__ = [
     "AgentDecision",
@@ -20,7 +26,10 @@ __all__ = [
     "MarketState",
     "Opportunity",
     "RiskReview",
+    "detect_breakout_retest",
     "detect_opportunities",
+    "detect_sweep_reclaim",
+    "detect_trend_pullback",
     "evaluate_forward_outcome",
     "replay_market_states",
     "review_opportunity",
