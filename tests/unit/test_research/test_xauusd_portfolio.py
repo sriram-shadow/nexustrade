@@ -98,3 +98,18 @@ def test_cost_model_rejects_invalid_values():
         CostModel(spread_pct=-0.001)
     with pytest.raises(ValueError, match="Cost percentages"):
         CostModel(commission_pct=float("nan"))
+
+def test_same_timestamp_uses_stable_detector_priority():
+    bars = flat_bars()
+    signal_time = bars[60].timestamp
+    opportunities = (
+        candidate(signal_time, "breakout_retest"),
+        candidate(signal_time, "previous_day_low_sweep_reclaim"),
+        candidate(signal_time, "trend_pullback_ema20"),
+    )
+    result = simulate_sequential_portfolio(
+        bars, make_records(bars, opportunities), max_holding_bars=2,
+    )
+    assert result["trade_count"] == 1
+    assert result["trades"][0]["setup"] == "trend_pullback_ema20"
+    assert result["rejected_signals"]["active_position"] == 2
