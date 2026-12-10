@@ -117,8 +117,16 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
     highs, lows = m15.confirmed_swing_highs, m15.confirmed_swing_lows
     if h1 != "bearish" and highs:
         level = highs[-1].price
-        retested = any(bar.low <= level and bar.close >= level for bar in bars[-4:-1])
-        fresh_break = bars[-4].close <= level and current.close > level and previous.close >= level
+        sequence = bars[-4:]
+        break_indices = [
+            index for index in range(1, len(sequence) - 1)
+            if sequence[index - 1].close <= level and sequence[index].close > level
+        ]
+        retested = any(
+            sequence[index].low <= level and sequence[index].close >= level
+            for index in range((break_indices[0] + 1) if break_indices else len(sequence), len(sequence) - 1)
+        ) if break_indices else False
+        fresh_break = bool(break_indices) and current.close > level and previous.close >= level
         swing = lows[-1] if lows else None
         if retested and fresh_break and swing and swing.price < current.close:
             stop = swing.price
@@ -130,8 +138,16 @@ def detect_breakout_retest(bars: Sequence[OHLCV], state: MarketState) -> Opportu
             )
     if h1 != "bullish" and lows:
         level = lows[-1].price
-        retested = any(bar.high >= level and bar.close <= level for bar in bars[-4:-1])
-        fresh_break = bars[-4].close >= level and current.close < level and previous.close <= level
+        sequence = bars[-4:]
+        break_indices = [
+            index for index in range(1, len(sequence) - 1)
+            if sequence[index - 1].close >= level and sequence[index].close < level
+        ]
+        retested = any(
+            sequence[index].high >= level and sequence[index].close <= level
+            for index in range((break_indices[0] + 1) if break_indices else len(sequence), len(sequence) - 1)
+        ) if break_indices else False
+        fresh_break = bool(break_indices) and current.close < level and previous.close <= level
         swing = highs[-1] if highs else None
         if retested and fresh_break and swing and swing.price > current.close:
             stop = swing.price
