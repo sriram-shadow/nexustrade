@@ -58,6 +58,7 @@ def test_previous_day_low_sweep_reclaim_emits_long_candidate_not_order():
     assert candidate.side == "long"
     assert candidate.setup == "previous_day_low_sweep_reclaim"
     assert candidate.reference_price == 101
+    assert candidate.timestamp == bars[-1].timestamp + timedelta(minutes=15)
     assert candidate.invalidation_price == 99
     assert candidate.reward_risk == pytest.approx(3.5)
     assert candidate.to_agent_payload()["score_warning"].startswith("Confluence score")
