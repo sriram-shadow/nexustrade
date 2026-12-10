@@ -39,7 +39,7 @@ def replay_market_states(
         state = selected_engine.analyze(prefix)
         opportunities = detect_opportunities(prefix, state)
         records.append(ReplayRecord(
-            timestamp=prefix[-1].timestamp,
+            timestamp=state.as_of,
             state=state,
             opportunities=opportunities,
         ))
@@ -62,7 +62,9 @@ def evaluate_forward_outcome(
         raise ValueError("max_holding_bars must be positive")
     if any(a.timestamp >= b.timestamp for a, b in zip(future_bars, future_bars[1:])):
         raise ValueError("Future bars must be strictly chronological and unique")
-    later = [bar for bar in future_bars if bar.timestamp > opportunity.timestamp]
+    # OHLCV timestamps mark candle opens; the candle opening at signal close
+    # is the first eligible next-bar execution candle.
+    later = [bar for bar in future_bars if bar.timestamp >= opportunity.timestamp]
     later = later[:max_holding_bars]
     if not later:
         return ReplayOutcome(opportunity.setup, opportunity.side,
