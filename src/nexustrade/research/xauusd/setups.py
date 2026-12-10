@@ -86,7 +86,7 @@ def detect_sweep_reclaim(bars: Sequence[OHLCV], state: MarketState) -> Opportuni
                 target = current.close + 2 * (current.close - stop)
             return Opportunity(
                 setup="previous_day_low_sweep_reclaim", side="long",
-                timestamp=current.timestamp, reference_price=current.close,
+                timestamp=current.timestamp + timedelta(minutes=15), reference_price=current.close,
                 invalidation_price=stop, target_price=target,
                 confluence_score=0.65,
                 rationale=(
@@ -104,7 +104,7 @@ def detect_sweep_reclaim(bars: Sequence[OHLCV], state: MarketState) -> Opportuni
                 target = current.close - 2 * (stop - current.close)
             return Opportunity(
                 setup="previous_day_high_sweep_reclaim", side="short",
-                timestamp=current.timestamp, reference_price=current.close,
+                timestamp=current.timestamp + timedelta(minutes=15), reference_price=current.close,
                 invalidation_price=stop, target_price=target,
                 confluence_score=0.65,
                 rationale=(
