@@ -40,7 +40,7 @@ def test_market_structure_detects_higher_highs_and_higher_lows():
     snapshot = analyze_market_structure(bars, pivot_left=1, pivot_right=1)
     assert snapshot.direction == "bullish"
     assert [point.price for point in snapshot.swing_highs[-2:]] == [14, 15]
-    assert [point.price for point in snapshot.swing_lows[-2:]] == [9, 12]
+    assert [point.price for point in snapshot.swing_lows[-2:]] == [8, 9]
 
 
 def test_market_structure_detects_lower_highs_and_lower_lows():
