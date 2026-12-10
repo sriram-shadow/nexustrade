@@ -16,6 +16,7 @@ class ReplayOutcome:
     setup: str
     side: str
     signal_timestamp: str
+    entry_price: float | None
     exit_timestamp: str | None
     exit_price: float | None
     exit_reason: str
@@ -63,9 +64,23 @@ def evaluate_forward_outcome(
     later = later[:max_holding_bars]
     if any(bar.timestamp <= opportunity.timestamp for bar in later):
         raise ValueError("Future bars must be strictly after signal time")
-    risk = opportunity.risk_distance
+    if not later:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), None, None, None, "no_future_bars", None)
+    entry = later[0].open
+    risk = abs(entry - opportunity.invalidation_price)
     if risk <= 0:
-        raise ValueError("Opportunity has invalid risk distance")
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
+            entry, "invalid_next_open", None)
+    if opportunity.side == "long" and entry <= opportunity.invalidation_price:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
+            entry, "gap_through_stop", (entry - entry) / risk)
+    if opportunity.side == "short" and entry >= opportunity.invalidation_price:
+        return ReplayOutcome(opportunity.setup, opportunity.side,
+            opportunity.timestamp.isoformat(), entry, later[0].timestamp.isoformat(),
+            entry, "gap_through_stop", (entry - entry) / risk)
     for bar in later:
         if opportunity.side == "long":
             stop_hit = bar.low <= opportunity.invalidation_price
@@ -73,31 +88,28 @@ def evaluate_forward_outcome(
             if stop_hit:
                 price = min(bar.open, opportunity.invalidation_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
-                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
-                    price, "stop", (price - opportunity.reference_price) / risk)
+                    opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
+                    price, "stop", (price - entry) / risk)
             if target_hit:
                 price = max(bar.open, opportunity.target_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
-                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
-                    price, "target", (price - opportunity.reference_price) / risk)
+                    opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
+                    price, "target", (price - entry) / risk)
         else:
             stop_hit = bar.high >= opportunity.invalidation_price
             target_hit = opportunity.target_price is not None and bar.low <= opportunity.target_price
             if stop_hit:
                 price = max(bar.open, opportunity.invalidation_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
-                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
-                    price, "stop", (opportunity.reference_price - price) / risk)
+                    opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
+                    price, "stop", (entry - price) / risk)
             if target_hit:
                 price = min(bar.open, opportunity.target_price)
                 return ReplayOutcome(opportunity.setup, opportunity.side,
-                    opportunity.timestamp.isoformat(), bar.timestamp.isoformat(),
-                    price, "target", (opportunity.reference_price - price) / risk)
-    if not later:
-        return ReplayOutcome(opportunity.setup, opportunity.side,
-            opportunity.timestamp.isoformat(), None, None, "no_future_bars", None)
+                    opportunity.timestamp.isoformat(), entry, bar.timestamp.isoformat(),
+                    price, "target", (entry - price) / risk)
     last = later[-1]
-    pnl = last.close - opportunity.reference_price if opportunity.side == "long" else opportunity.reference_price - last.close
+    pnl = last.close - entry if opportunity.side == "long" else entry - last.close
     return ReplayOutcome(opportunity.setup, opportunity.side,
-        opportunity.timestamp.isoformat(), last.timestamp.isoformat(),
+        opportunity.timestamp.isoformat(), entry, last.timestamp.isoformat(),
         last.close, "time_exit", pnl / risk)
