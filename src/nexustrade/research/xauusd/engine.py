@@ -38,11 +38,16 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     out_of_order = any(a.timestamp >= b.timestamp for a, b in zip(bars, bars[1:]))
     invalid = sum(not _finite_ohlc(bar) for bar in bars)
     allowed_symbols = {SYMBOL, "XAUUSD", "XAU/USD"}
-    wrong_symbol = any(bar.symbol not in allowed_symbols for bar in bars) or len({bar.symbol for bar in bars}) > 1
+    wrong_symbol = (
+        any(bar.symbol not in allowed_symbols for bar in bars)
+        or len({bar.symbol for bar in bars}) > 1
+    )
     wrong_tf = any(bar.timeframe != BASE_TIMEFRAME for bar in bars)
     mixed_sources = len({bar.source for bar in bars}) > 1
     misaligned = any(
-        bar.timestamp.minute % 15 != 0 or bar.timestamp.second != 0 or bar.timestamp.microsecond != 0
+        bar.timestamp.minute % 15 != 0
+        or bar.timestamp.second != 0
+        or bar.timestamp.microsecond != 0
         for bar in bars
     )
     if not bars:
@@ -72,10 +77,16 @@ def validate_gold_bars(bars: Sequence[OHLCV]) -> DataQuality:
     volume_available = any(
         bar.volume > 0 or bar.metadata.get("volume_available") is True for bar in bars
     )
-    price_types = {str(bar.metadata.get("price_type", bar.metadata.get("quote_type", "unknown"))) for bar in bars}
+    price_types = {
+        str(bar.metadata.get("price_type", bar.metadata.get("quote_type", "unknown")))
+        for bar in bars
+    }
     price_type = next(iter(price_types)) if len(price_types) == 1 else "mixed_or_unknown"
     return DataQuality(
-        valid=not (not bars or wrong_symbol or wrong_tf or mixed_sources or misaligned or duplicate_count or out_of_order or invalid),
+        valid=not (
+            not bars or wrong_symbol or wrong_tf or mixed_sources or misaligned
+            or duplicate_count or out_of_order or invalid
+        ),
         symbol=bars[-1].symbol if bars else SYMBOL,
         base_timeframe=BASE_TIMEFRAME,
         bars=len(bars),
@@ -221,7 +232,10 @@ def _levels(bars: Sequence[OHLCV]) -> MarketLevels:
         if bar.timestamp.date() == latest_day and 0 <= bar.timestamp.hour < 7
     ]
     hour = bars[-1].timestamp.hour
-    session = "asia" if hour < 7 else "london" if hour < 13 else "new_york" if hour < 21 else "daily_break"
+    session = (
+        "asia" if hour < 7 else "london" if hour < 13
+        else "new_york" if hour < 21 else "daily_break"
+    )
     return MarketLevels(
         previous_day_high=max((b.high for b in prior_day_bars), default=None),
         previous_day_low=min((b.low for b in prior_day_bars), default=None),
@@ -291,8 +305,14 @@ class XAUUSDMarketStateEngine:
             regime = "ranging"
         else:
             regime = "transition" if direction != "unknown" else "unknown"
-        momentum = "bullish" if m15.ema_fast and m15.last_close and m15.last_close > m15.ema_fast else (
-            "bearish" if m15.ema_fast and m15.last_close and m15.last_close < m15.ema_fast else "neutral"
+        momentum = (
+            "bullish"
+            if m15.ema_fast and m15.last_close and m15.last_close > m15.ema_fast
+            else (
+                "bearish"
+                if m15.ema_fast and m15.last_close and m15.last_close < m15.ema_fast
+                else "neutral"
+            )
         )
         summary = (
             f"XAUUSD as of {bars[-1].timestamp.isoformat()}: {direction} direction, "
