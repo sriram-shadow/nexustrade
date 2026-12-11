@@ -22,11 +22,7 @@ from typing import Any
 
 import httpx
 
-MODELS = (
-    "qwen2.5-vl-72b",
-    "llama-3.2-90b-vision",
-    "nemotron-3.5-super-vl",
-)
+DEFAULT_MODELS = ("gemini-3.8-flash",)
 CHALLENGES = {
     1: "2026-11-19T17:15:00+00:00",
     3: "2026-11-24T16:30:00+00:00",
@@ -368,7 +364,7 @@ def run_model(
     }
     log(f"[{model}] Starting; already completed: {sorted(completed)}")
 
-    for chart_number, anchor_index in challenges.items():
+    for position, (chart_number, anchor_index) in enumerate(challenges.items(), start=1):
         if chart_number in completed:
             log(f"[{model}] Chart {chart_number} already saved; skipping.")
             continue
@@ -377,7 +373,7 @@ def run_model(
         first_visible = visible[0]["timestamp"]
         decision_timestamp = visible[-1]["timestamp"]
         started = time.monotonic()
-        log(f"[{model}] Chart {chart_number}/5 · {decision_timestamp}")
+        log(f"[{model}] Chart {position}/{len(challenges)} (challenge {chart_number}) · {decision_timestamp}")
 
         outcome = call_model(
             model=model,
@@ -417,8 +413,15 @@ def run_model(
     successful = sum(
         1 for item in records if item.get("status") == "success" and item.get("response")
     )
-    log(f"[{model}] Finished: {successful}/5 verified predictions. File: {results_path}")
+    log(f"[{model}] Finished: {successful}/{len(challenges)} verified predictions. File: {results_path}")
     return {"model": model, "successful": successful, "results_file": str(results_path)}
+
+
+def parse_models(value: str) -> tuple[str, ...]:
+    models = tuple(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    if not models:
+        raise ValueError("Provide at least one comma-separated model ID.")
+    return models
 
 
 def main() -> int:
@@ -430,7 +433,13 @@ def main() -> int:
         help="OpenAI-compatible API base URL (default: local FreeLLMAPI gateway).",
     )
     parser.add_argument("--output-dir", default="vision_parallel_test")
-    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument(
+        "--models",
+        type=parse_models,
+        default=DEFAULT_MODELS,
+        help="Comma-separated model IDs (default: gemini-3.8-flash).",
+    )
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=75.0)
     parser.add_argument("--retry-wait", type=float, default=65.0)
     args = parser.parse_args()
@@ -455,13 +464,14 @@ def main() -> int:
         chart_paths[chart_number] = chart_path
 
     api_url = args.api_base.rstrip("/") + "/chat/completions"
-    workers = min(args.workers, len(MODELS))
-    log("PARALLEL XAUUSD VISION BENCHMARK")
-    log(f"Models: {', '.join(MODELS)}")
+    models = args.models
+    workers = min(args.workers, len(models))
+    log("XAUUSD VISION BENCHMARK")
+    log(f"Models: {', '.join(models)}")
     log(f"Charts: {', '.join(str(number) for number in challenges)}")
     log(f"History candles: {len(candles)}")
     log(f"Concurrent model workers: {workers}")
-    log("Each worker runs its five charts sequentially; model outputs are never substituted.")
+    log("Each model processes its charts sequentially; model outputs are never substituted.")
     log("Future candles are excluded from every chart image.")
 
     summaries: list[dict[str, Any]] = []
@@ -479,7 +489,7 @@ def main() -> int:
                 args.timeout,
                 args.retry_wait,
             ): model
-            for model in MODELS
+            for model in models
         }
         for future in as_completed(futures):
             model = futures[future]
@@ -495,7 +505,7 @@ def main() -> int:
     save_results(summary_path, summaries)
     log("ALL MODEL WORKERS FINISHED")
     for item in summaries:
-        log(f"  {item['model']}: {item.get('successful', 0)}/5 verified predictions")
+        log(f"  {item['model']}: {item.get('successful', 0)}/{len(challenges)} verified predictions")
     log(f"Summary: {summary_path}")
     log("Research only: no NexusTrade agents, broker, orders, or paper loop were invoked.")
     return 0
