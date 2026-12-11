@@ -85,7 +85,12 @@ def load_history(path: Path) -> list[dict[str, Any]]:
 
 def resolve_challenges(candles: list[dict[str, Any]]) -> dict[int, int]:
     timestamp_to_index = {
-        candle["_parsed_timestamp"]: index for index, candle in enumerate(candles)
+        (
+            candle["_parsed_timestamp"]
+            if "_parsed_timestamp" in candle
+            else parse_timestamp(str(candle["timestamp"]))
+        ): index
+        for index, candle in enumerate(candles)
     }
     resolved: dict[int, int] = {}
     for chart_number, timestamp in CHALLENGES.items():
