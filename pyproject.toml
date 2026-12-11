@@ -69,6 +69,7 @@ ml = [
 # qlib extra excluded — qlib runs in its own Docker container with separate deps
 # qlib = ["qlib>=0.9.6"]
 web = ["streamlit>=1.38.0"]
+research = ["matplotlib>=3.8"]
 notifications = [
     "python-telegram-bot>=21.0",
     "aiosmtplib>=3.0",
