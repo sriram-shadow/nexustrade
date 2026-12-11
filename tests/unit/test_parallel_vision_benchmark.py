@@ -102,3 +102,74 @@ def test_save_results_writes_json_atomically(tmp_path: Path) -> None:
 
     assert json.loads(destination.read_text(encoding="utf-8")) == records
     assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_call_model_records_actual_model_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.run_parallel_vision_benchmark import call_model
+
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(b"fake-png")
+    monkeypatch.setattr(
+        "scripts.run_parallel_vision_benchmark.httpx.post",
+        lambda *args, **kwargs: FakeResponse(
+            {
+                "model": "qwen/qwen3.8-27b",
+                "choices": [
+                    {"message": {"content": "NO_TRADE"}, "finish_reason": "stop"}
+                ],
+            }
+        ),
+    )
+
+    result = call_model(
+        model="qwen2.5-vl-72b",
+        image_path=image_path,
+        api_url="http://localhost/v1/chat/completions",
+        api_key="test-key",
+        timeout=1,
+        retry_wait=1,
+    )
+
+    assert result["status"] == "model_mismatch"
+    assert result["actual_model"] == "qwen/qwen3.8-27b"
+
+
+def test_call_model_marks_token_limited_response_as_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.run_parallel_vision_benchmark import call_model
+
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(b"fake-png")
+    monkeypatch.setattr(
+        "scripts.run_parallel_vision_benchmark.httpx.post",
+        lambda *args, **kwargs: FakeResponse(
+            {
+                "model": "google/gemini-3.8-flash",
+                "choices": [
+                    {"message": {"content": '{"decision":'}, "finish_reason": "length"}
+                ],
+            }
+        ),
+    )
+
+    result = call_model(
+        model="gemini-3.8-flash",
+        image_path=image_path,
+        api_url="http://localhost/v1/chat/completions",
+        api_key="test-key",
+        timeout=1,
+        retry_wait=1,
+    )
+
+    assert result["status"] == "truncated"
+    assert result["finish_reason"] == "length"
+
+
+class FakeResponse:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self.status_code = 200
+        self._payload = payload
+
+    def json(self) -> dict[str, object]:
+        return self._payload
