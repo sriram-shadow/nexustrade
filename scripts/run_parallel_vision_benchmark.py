@@ -245,7 +245,9 @@ def call_model(
     }
 
     last_error = "Unknown provider error"
+    attempts_made = 0
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempts_made = attempt
         response: httpx.Response | None = None
         try:
             response = httpx.post(
@@ -267,14 +269,25 @@ def call_model(
             result = response.json()
             actual_model = str(result.get("model") or "")
             response_text = extract_text(result)
+            finish_reason = str((result.get("choices") or [{}])[0].get("finish_reason") or "")
             if not response_text.strip():
                 raise ValueError("Provider returned an empty model response.")
+            if finish_reason == "length":
+                return {
+                    "status": "truncated",
+                    "actual_model": actual_model,
+                    "response": response_text,
+                    "attempts": attempt,
+                    "finish_reason": finish_reason,
+                    "error": "Provider stopped at the output-token limit; response is incomplete.",
+                }
             status = "success" if model_matches(model, actual_model) else "model_mismatch"
             return {
                 "status": status,
                 "actual_model": actual_model,
                 "response": response_text,
                 "attempts": attempt,
+                "finish_reason": finish_reason,
                 "error": None if status == "success" else (
                     f"Requested {model}, but gateway reported {actual_model or 'no model ID'}."
                 ),
@@ -293,7 +306,8 @@ def call_model(
         "status": "error",
         "actual_model": None,
         "response": None,
-        "attempts": MAX_ATTEMPTS,
+        "attempts": attempts_made,
+        "finish_reason": None,
         "error": last_error,
     }
 
@@ -379,6 +393,7 @@ def run_model(
             "response": outcome["response"],
             "error": outcome["error"],
             "attempts": outcome["attempts"],
+            "finish_reason": outcome.get("finish_reason"),
             "elapsed_seconds": round(time.monotonic() - started, 2),
         }
         records = [item for item in records if int(item.get("chart", -1)) != chart_number]
@@ -429,9 +444,8 @@ def main() -> int:
     chart_paths: dict[int, Path] = {}
     for chart_number, anchor_index in challenges.items():
         chart_path = charts_dir / f"chart_{chart_number:02d}.png"
-        if not chart_path.exists():
-            visible = candles[anchor_index - VISIBLE_CANDLES + 1 : anchor_index + 1]
-            render_chart(visible, chart_number, chart_path)
+        visible = candles[anchor_index - VISIBLE_CANDLES + 1 : anchor_index + 1]
+        render_chart(visible, chart_number, chart_path)
         chart_paths[chart_number] = chart_path
 
     api_url = args.api_base.rstrip("/") + "/chat/completions"
