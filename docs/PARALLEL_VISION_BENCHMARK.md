@@ -6,23 +6,25 @@ NexusTrade agents, brokers, order execution, or the paper-trading loop.
 
 ## Models and challenge set
 
-The default model is `gemini-3.8-flash`, which previously returned valid
-vision responses in the local FreeLLMAPI tests. The retired
+The default pinned model remains `gemini-3.8-flash`. For gateway-managed
+selection and failover, pass `--models auto`. FreeLLMAPI restricts image
+requests to vision-capable routes in its active fallback chain. The retired
 `llama-3.2-90b-vision` and currently unusable `nemotron-3.5-super-vl` routes
-are not included.
+are not explicitly selected by this runner.
 
-`qwen2.5-vl-72b` is available as an explicitly selectable model. It returned
-one verified response in the earlier benchmark, but then encountered a long
-provider cooldown. Add it after its provider route becomes available again.
+`qwen2.5-vl-72b` remains available as an explicitly selectable model. Auto
+routing uses the FreeLLMAPI dashboard's active fallback chain; verify that its
+enabled chain contains only models/routes you want to test for vision.
 
 Each selected model analyses the same five historical chart snapshots: 1, 3,
 5, 8, and 10. Each image contains exactly 100 visible XAUUSD 15-minute candles
 ending at the configured decision timestamp. No candles after that timestamp
 are placed in the image or sent in the request.
 
-The returned `model` field must match the requested model ID (or a
-provider-prefixed form). A different returned model is saved as
-`model_mismatch`, not counted as a valid prediction.
+For a pinned model, the returned `model` must match the requested model ID
+(or a provider-prefixed form). For `auto`, a different actual model is expected
+and accepted. The runner records the response model, `X-Routed-Via` provider/model,
+and `X-Fallback-Attempts` response header when supplied by FreeLLMAPI.
 
 ## Install
 
@@ -43,11 +45,22 @@ $secureKey = Read-Host "Enter your FreeLLMAPI API key" -AsSecureString
 $env:FREE_LLM_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
 ```
 
-Run the default Gemini benchmark:
+Run the pinned Gemini benchmark:
 
 ```powershell
 .\.venv\Scripts\python.exe .\scripts\run_parallel_vision_benchmark.py .\gold_deriv_test2_clean.json
 ```
+
+Run through FreeLLMAPI Auto instead:
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_parallel_vision_benchmark.py .\gold_deriv_test2_clean.json --models auto --workers 1 --output-dir vision_auto_test
+```
+
+This submits one chart at a time. Auto may choose a different vision model for
+each chart and may internally retry/fail over between routes. The runner logs
+the route metadata returned by the gateway; it does not itself choose a
+replacement model.
 
 Defaults:
 
@@ -79,12 +92,11 @@ The script writes:
 
 Each successful result is written atomically immediately after the response.
 Restarting the script skips successful predictions and retries failed charts.
-A model mismatch is preserved and not treated as a valid prediction. Provider
-errors are recorded per chart; one worker's failure does not stop the others.
-
-The script does not silently switch a request to another model. It records the
-actual returned model so fallback or routing mismatches cannot be mistaken for
-the requested model's performance.
+A pinned-model mismatch is preserved and not treated as a valid prediction.
+Auto results are saved as successful when the gateway returns an actual model
+or route. Provider errors are recorded per chart. Auto route telemetry is
+captured in `actual_model`, `provider`, `routed_via`, and
+`fallback_attempts`; availability of these fields depends on gateway headers.
 
 ## Research limitations
 
