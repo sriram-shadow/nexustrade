@@ -352,34 +352,46 @@ def call_model(
     retry_wait: float,
     market_context: str | None = None,
 ) -> dict[str, Any]:
-    prompt = (
-        "You are a careful XAUUSD market-structure analyst reading a historical 15-minute chart. "
-        "Use the entire visible chart, not just the last candle. Explain what the market is doing "
-        "across context (broad trend), structure (swing highs/lows), and immediate price action. "
-        "Treat the structured OHLC context as a cross-check, not as a substitute for the image. "
-        "If visual and numeric context conflict, explicitly flag the conflict and lower confidence. "
-        "Do not infer volume, order flow, news, or data that is not supplied. "
-        "Do not force a directional prediction: distinguish trend continuation, pullback, range, "
-        "breakout, failed breakout, reversal attempt, and uncertainty. "
-        "For levels, compare every zone with the latest close and classify its relation correctly: "
-        "below, above, or overlapping. A broken support above price may be overhead resistance; "
-        "do not label it current support. A broken resistance below price may be support only "
-        "if price has reclaimed/held it. Do not invent precision beyond the chart. "
-        "Return exactly one JSON object with keys: decision (BUY, SELL, NO_TRADE), "
-        "direction_bias (BULLISH, BEARISH, NEUTRAL), confidence (integer 1-100 measuring "
-        "confidence in the market diagnosis, not probability of profit), setup_confidence "
-        "(integer 1-100, use 1-20 if no actionable setup), market_regime, higher_level_trend, "
-        "short_term_structure, current_price, key_observations (array), support_zones, "
-        "resistance_zones, invalidated_levels (array), entry, stop_loss, target_1, target_2, "
-        "market_condition, reasoning, invalidation. Each zone must be an object with low, high, "
-        "relation_to_current_price (BELOW, ABOVE, OVERLAPPING), role (SUPPORT, RESISTANCE, "
-        "FORMER_SUPPORT, FORMER_RESISTANCE), and basis. Do not place a zone in support_zones "
-        "if it is above current price. Do not place a zone in resistance_zones if it is below "
-        "current price. Confidence must never be zero; if evidence is insufficient, use a low "
-        "positive score and explain why. Use null for trade prices when decision is NO_TRADE. "
-        "Do not claim future knowledge. "
-        + (market_context or "")
-    )
+    if market_context is None:
+        prompt = (
+            "You are evaluating a historical XAUUSD 15-minute candlestick chart. "
+            "Analyze only the 100 candles visible in this image. The image contains no "
+            "future candles and no volume data. Do not assume volume is available. "
+            "Return one concise JSON object with keys: decision (BUY, SELL, or NO_TRADE), "
+            "confidence (0-100), entry, stop_loss, target_1, target_2, support_zones, "
+            "resistance_zones, market_condition, reasoning, invalidation. Use null for "
+            "prices when decision is NO_TRADE. Do not invent certainty or claim access "
+            "to candles outside the image."
+        )
+    else:
+        prompt = (
+            "You are a careful XAUUSD market-structure analyst reading a historical 15-minute chart. "
+            "Use the entire visible chart, not just the last candle. Explain what the market is doing "
+            "across context (broad trend), structure (swing highs/lows), and immediate price action. "
+            "Treat the structured OHLC context as a cross-check, not as a substitute for the image. "
+            "If visual and numeric context conflict, explicitly flag the conflict and lower confidence. "
+            "Do not infer volume, order flow, news, or data that is not supplied. "
+            "Do not force a directional prediction: distinguish trend continuation, pullback, range, "
+            "breakout, failed breakout, reversal attempt, and uncertainty. "
+            "For levels, compare every zone with the latest close and classify its relation correctly: "
+            "below, above, or overlapping. A broken support above price may be overhead resistance; "
+            "do not label it current support. A broken resistance below price may be support only "
+            "if price has reclaimed/held it. Do not invent precision beyond the chart. "
+            "Return exactly one JSON object with keys: decision (BUY, SELL, NO_TRADE), "
+            "direction_bias (BULLISH, BEARISH, NEUTRAL), confidence (integer 1-100 measuring "
+            "confidence in the market diagnosis, not probability of profit), setup_confidence "
+            "(integer 1-100, use 1-20 if no actionable setup), market_regime, higher_level_trend, "
+            "short_term_structure, current_price, key_observations (array), support_zones, "
+            "resistance_zones, invalidated_levels (array), entry, stop_loss, target_1, target_2, "
+            "market_condition, reasoning, invalidation. Each zone must be an object with low, high, "
+            "relation_to_current_price (BELOW, ABOVE, OVERLAPPING), role (SUPPORT, RESISTANCE, "
+            "FORMER_SUPPORT, FORMER_RESISTANCE), and basis. Do not place a zone in support_zones "
+            "if it is above current price. Do not place a zone in resistance_zones if it is below "
+            "current price. Confidence must never be zero; if evidence is insufficient, use a low "
+            "positive score and explain why. Use null for trade prices when decision is NO_TRADE. "
+            "Do not claim future knowledge. "
+            + market_context
+        )
     headers = {"Authorization": f"Bearer {api_key}"}
     body = {
         "model": model,
