@@ -271,6 +271,8 @@ def call_model(
             result = response.json()
             actual_model = str(result.get("model") or "")
             routed_via = response.headers.get("x-routed-via")
+            if (not actual_model or actual_model.casefold() == "auto") and routed_via:
+                actual_model = routed_via.split("/", 1)[1] if "/" in routed_via else routed_via
             fallback_attempts = response.headers.get("x-fallback-attempts")
             response_text = extract_text(result)
             finish_reason = str((result.get("choices") or [{}])[0].get("finish_reason") or "")
