@@ -62,7 +62,6 @@ def load_candles(path: Path) -> list[dict[str, Any]]:
 
 def extract_prediction(response: str) -> dict[str, Any]:
     text = response.strip()
-    # Responses may be plain JSON or wrapped in Markdown fences.
     start = text.find("{")
     if start < 0:
         raise ValueError("No JSON object found in model response.")
@@ -83,7 +82,9 @@ def parse_zones(value: Any) -> list[tuple[float, float]]:
         if isinstance(entry, (int, float)):
             low = high = float(entry)
         elif isinstance(entry, str):
-            numbers = re.findall(r"-?\d+(?:\.\d+)?", entry.replace(",", ""))
+            # Gold price zones are positive; do not treat the range separator
+            # in "3695-3700" as a negative sign.
+            numbers = re.findall(r"\d+(?:\.\d+)?", entry.replace(",", ""))
             if not numbers:
                 continue
             parsed = [float(number) for number in numbers[:2]]
