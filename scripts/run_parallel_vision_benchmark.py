@@ -289,8 +289,8 @@ def validate_analysis_response(response_text: str) -> list[str]:
     """Return audit warnings without discarding the model's original response."""
     text_value = response_text.strip()
     if text_value.startswith("```"):
-        text_value = re.sub(r"^\`\`\`(?:json)?\\s*", "", text_value, flags=re.IGNORECASE)
-        text_value = re.sub(r"\\s*\`\`\`$", "", text_value)
+        text_value = re.sub(r"^```(?:json)?\s*", "", text_value, flags=re.IGNORECASE)
+        text_value = re.sub(r"\s*```$", "", text_value)
     try:
         payload = json.loads(text_value)
     except (json.JSONDecodeError, TypeError):
@@ -585,6 +585,7 @@ def run_model(
             "first_visible": first_visible,
             "decision_timestamp": decision_timestamp,
             "visible_candles": VISIBLE_CANDLES,
+            "analysis_mode": "contextual" if market_context_enabled else "baseline",
             "image_file": str(chart_paths[chart_number]),
             "status": outcome["status"],
             "response": outcome["response"],
