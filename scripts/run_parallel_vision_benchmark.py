@@ -270,6 +270,8 @@ def call_model(
 
             result = response.json()
             actual_model = str(result.get("model") or "")
+            routed_via = response.headers.get("x-routed-via")
+            fallback_attempts = response.headers.get("x-fallback-attempts")
             response_text = extract_text(result)
             finish_reason = str((result.get("choices") or [{}])[0].get("finish_reason") or "")
             if not response_text.strip():
@@ -278,15 +280,26 @@ def call_model(
                 return {
                     "status": "truncated",
                     "actual_model": actual_model,
+                    "routed_via": routed_via,
+                    "provider": routed_via.split("/", 1)[0] if routed_via else None,
+                    "fallback_attempts": fallback_attempts,
                     "response": response_text,
                     "attempts": attempt,
                     "finish_reason": finish_reason,
                     "error": "Provider stopped at the output-token limit; response is incomplete.",
                 }
-            status = "success" if model_matches(model, actual_model) else "model_mismatch"
+            status = (
+                "success"
+                if (model.casefold() == "auto" and bool(actual_model or routed_via))
+                or model_matches(model, actual_model)
+                else "model_mismatch"
+            )
             return {
                 "status": status,
                 "actual_model": actual_model,
+                "routed_via": routed_via,
+                "provider": routed_via.split("/", 1)[0] if routed_via else None,
+                "fallback_attempts": fallback_attempts,
                 "response": response_text,
                 "attempts": attempt,
                 "finish_reason": finish_reason,
@@ -307,6 +320,15 @@ def call_model(
     return {
         "status": "error",
         "actual_model": None,
+        "routed_via": response.headers.get("x-routed-via") if response is not None else None,
+        "provider": (
+            response.headers.get("x-routed-via").split("/", 1)[0]
+            if response is not None and response.headers.get("x-routed-via")
+            else None
+        ),
+        "fallback_attempts": (
+            response.headers.get("x-fallback-attempts") if response is not None else None
+        ),
         "response": None,
         "attempts": attempts_made,
         "finish_reason": None,
@@ -387,6 +409,9 @@ def run_model(
             "chart": chart_number,
             "requested_model": model,
             "actual_model": outcome["actual_model"],
+            "routed_via": outcome.get("routed_via"),
+            "provider": outcome.get("provider"),
+            "fallback_attempts": outcome.get("fallback_attempts"),
             "first_visible": first_visible,
             "decision_timestamp": decision_timestamp,
             "visible_candles": VISIBLE_CANDLES,
@@ -437,7 +462,7 @@ def main() -> int:
         "--models",
         type=parse_models,
         default=DEFAULT_MODELS,
-        help="Comma-separated model IDs (default: gemini-3.8-flash).",
+        help="Comma-separated model IDs (use 'auto' for FreeLLMAPI automatic vision routing).",
     )
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=75.0)
@@ -471,7 +496,7 @@ def main() -> int:
     log(f"Charts: {', '.join(str(number) for number in challenges)}")
     log(f"History candles: {len(candles)}")
     log(f"Concurrent model workers: {workers}")
-    log("Each model processes its charts sequentially; model outputs are never substituted.")
+    log("Each model processes its charts sequentially; Auto may select different vision models per request.")
     log("Future candles are excluded from every chart image.")
 
     summaries: list[dict[str, Any]] = []
