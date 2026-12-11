@@ -13,6 +13,8 @@ from scripts.run_parallel_vision_benchmark import (
     parse_models,
     resolve_challenges,
     save_results,
+    build_market_context,
+    validate_analysis_response,
 )
 
 
@@ -232,3 +234,55 @@ def test_call_model_auto_accepts_and_records_routed_model_and_provider(
     assert result["routed_via"] == "google/gemini-3.8-flash"
     assert result["provider"] == "google"
     assert result["fallback_attempts"] == "2"
+
+
+
+def test_build_market_context_reports_indicators_and_recent_ohlc() -> None:
+    candles = make_history()[:100]
+    for index, candle in enumerate(candles):
+        candle["open"] = 3000.0 + index * 0.1
+        candle["high"] = float(candle["open"]) + 2.0
+        candle["low"] = float(candle["open"]) - 1.0
+        candle["close"] = float(candle["open"]) + 1.0
+
+    context = build_market_context(candles)
+
+    assert "EMA20:" in context
+    assert "EMA50:" in context
+    assert "Simple ATR14:" in context
+    assert "RSI14" in context
+    assert "LAST 8 CANDLES" in context
+    assert candles[-1]["timestamp"] in context
+
+
+def test_validate_analysis_response_flags_zero_confidence_and_wrong_zone_side() -> None:
+    response = json.dumps({
+        "confidence": 0,
+        "setup_confidence": 0,
+        "current_price": 100.0,
+        "support_zones": [{
+            "low": 105.0, "high": 110.0,
+            "relation_to_current_price": "ABOVE",
+        }],
+        "resistance_zones": [],
+    })
+
+    warnings = validate_analysis_response(response)
+
+    assert any("confidence must be an integer" in item for item in warnings)
+    assert any("setup_confidence must be an integer" in item for item in warnings)
+    assert any("conflicts with support_zones" in item for item in warnings)
+
+
+def test_validate_analysis_response_accepts_consistent_fenced_json() -> None:
+    response = """```json
+{
+  "confidence": 72,
+  "setup_confidence": 15,
+  "current_price": 100.0,
+  "support_zones": [{"low": 95.0, "high": 99.0, "relation_to_current_price": "BELOW"}],
+  "resistance_zones": [{"low": 101.0, "high": 105.0, "relation_to_current_price": "ABOVE"}]
+}
+```"""
+
+    assert validate_analysis_response(response) == []
