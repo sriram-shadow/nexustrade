@@ -241,7 +241,7 @@ def call_model(
             }
         ],
         "temperature": 0,
-        "max_tokens": 1100,
+        "max_tokens": 1600,
     }
 
     last_error = "Unknown provider error"
