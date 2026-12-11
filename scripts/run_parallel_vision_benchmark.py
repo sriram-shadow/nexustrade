@@ -208,6 +208,140 @@ def model_matches(requested: str, actual: str) -> bool:
     )
 
 
+def _ema(values: list[float], period: int) -> float:
+    multiplier = 2.0 / (period + 1)
+    result = values[0]
+    for value in values[1:]:
+        result = value * multiplier + result * (1.0 - multiplier)
+    return result
+
+
+def build_market_context(visible: list[dict[str, Any]]) -> str:
+    """Build transparent, prefix-only OHLC context from the visible candles."""
+    if len(visible) < 50:
+        raise ValueError("Structured market context requires at least 50 candles.")
+    closes = [float(item["close"]) for item in visible]
+    highs = [float(item["high"]) for item in visible]
+    lows = [float(item["low"]) for item in visible]
+    current = closes[-1]
+    ema20 = _ema(closes[-20:], 20)
+    ema50 = _ema(closes[-50:], 50)
+
+    true_ranges: list[float] = []
+    for index in range(1, len(visible)):
+        true_ranges.append(max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        ))
+    atr14 = sum(true_ranges[-14:]) / 14
+    gains = [max(closes[i] - closes[i - 1], 0.0) for i in range(1, len(closes))]
+    losses = [max(closes[i - 1] - closes[i], 0.0) for i in range(1, len(closes))]
+    avg_gain = sum(gains[-14:]) / 14
+    avg_loss = sum(losses[-14:]) / 14
+    if avg_loss == 0:
+        rsi14 = 100.0 if avg_gain else 50.0
+    else:
+        rsi14 = 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+
+    recent_high = max(highs[-20:])
+    recent_low = min(lows[-20:])
+    range_position = (
+        (current - recent_low) / (recent_high - recent_low) * 100.0
+        if recent_high > recent_low else 50.0
+    )
+    prior_close = closes[-6] if len(closes) >= 6 else closes[0]
+    change_5 = current - prior_close
+    last_bars = []
+    for item in visible[-8:]:
+        timestamp = item.get("timestamp", "")
+        last_bars.append(
+            f"{timestamp}: O={float(item['open']):.2f} "
+            f"H={float(item['high']):.2f} L={float(item['low']):.2f} "
+            f"C={float(item['close']):.2f}"
+        )
+    gaps = []
+    for left, right in zip(visible, visible[1:]):
+        left_time = left.get("_parsed_timestamp") or parse_timestamp(str(left["timestamp"]))
+        right_time = right.get("_parsed_timestamp") or parse_timestamp(str(right["timestamp"]))
+        minutes = (right_time - left_time).total_seconds() / 60.0
+        if minutes > 15.0:
+            gaps.append(f"{left['timestamp']} -> {right['timestamp']} ({minutes:g} minutes)")
+    gap_text = "; ".join(gaps[-5:]) if gaps else "none detected"
+    return (
+        "STRUCTURED CONTEXT (calculated only from these same visible candles; "
+        "no future data):\n"
+        f"- Latest completed candle close: {current:.2f}\n"
+        f"- EMA20: {ema20:.2f}; EMA50: {ema50:.2f}; "
+        f"close vs EMA20: {current - ema20:+.2f}; close vs EMA50: {current - ema50:+.2f}\n"
+        f"- Simple ATR14: {atr14:.2f} USD; ATR as % of price: {atr14 / current * 100:.3f}%\n"
+        f"- RSI14 (simple average gain/loss): {rsi14:.1f}\n"
+        f"- Last 5-candle close change: {change_5:+.2f} USD\n"
+        f"- Last 20-candle range: {recent_low:.2f} to {recent_high:.2f}; "
+        f"current position within range: {range_position:.1f}%\n"
+        f"- Timestamp gaps in visible data: {gap_text}\n"
+        "LAST 8 CANDLES (UTC, oldest first):\n"
+        + "\n".join(last_bars)
+    )
+
+
+def validate_analysis_response(response_text: str) -> list[str]:
+    """Return audit warnings without discarding the model's original response."""
+    text_value = response_text.strip()
+    if text_value.startswith("```"):
+        text_value = re.sub(r"^```(?:json)?\s*", "", text_value, flags=re.IGNORECASE)
+        text_value = re.sub(r"\s*```$", "", text_value)
+    try:
+        payload = json.loads(text_value)
+    except (json.JSONDecodeError, TypeError):
+        return ["Response is not valid JSON."]
+    if not isinstance(payload, dict):
+        return ["Response JSON must be an object."]
+    warnings: list[str] = []
+    for field in ("confidence", "setup_confidence"):
+        value = payload.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
+            warnings.append(f"{field} must be an integer from 1 to 100.")
+    current = payload.get("current_price")
+    if isinstance(current, (int, float)) and not isinstance(current, bool):
+        for field, allowed in (
+            ("support_zones", {"BELOW", "OVERLAPPING"}),
+            ("resistance_zones", {"ABOVE", "OVERLAPPING"}),
+        ):
+            zones = payload.get(field)
+            if not isinstance(zones, list):
+                warnings.append(f"{field} must be an array.")
+                continue
+            for index, zone in enumerate(zones):
+                if not isinstance(zone, dict):
+                    warnings.append(f"{field}[{index}] must be a zone object.")
+                    continue
+                low, high = zone.get("low"), zone.get("high")
+                relation = zone.get("relation_to_current_price")
+                if (
+                    not isinstance(low, (int, float))
+                    or not isinstance(high, (int, float))
+                    or low > high
+                ):
+                    warnings.append(f"{field}[{index}] has invalid low/high values.")
+                if relation not in {"BELOW", "ABOVE", "OVERLAPPING"}:
+                    warnings.append(f"{field}[{index}] has invalid price relation.")
+                elif relation not in allowed:
+                    warnings.append(
+                        f"{field}[{index}] relation {relation} conflicts with {field}."
+                    )
+                elif isinstance(low, (int, float)) and isinstance(high, (int, float)):
+                    actual = (
+                        "BELOW" if high < current else
+                        "ABOVE" if low > current else "OVERLAPPING"
+                    )
+                    if relation != actual:
+                        warnings.append(
+                            f"{field}[{index}] says {relation}, but numeric levels imply {actual}."
+                        )
+    return warnings
+
+
 def call_model(
     *,
     model: str,
@@ -216,17 +350,48 @@ def call_model(
     api_key: str,
     timeout: float,
     retry_wait: float,
+    market_context: str | None = None,
 ) -> dict[str, Any]:
-    prompt = (
-        "You are evaluating a historical XAUUSD 15-minute candlestick chart. "
-        "Analyze only the 100 candles visible in this image. The image contains no "
-        "future candles and no volume data. Do not assume volume is available. "
-        "Return one concise JSON object with keys: decision (BUY, SELL, or NO_TRADE), "
-        "confidence (0-100), entry, stop_loss, target_1, target_2, support_zones, "
-        "resistance_zones, market_condition, reasoning, invalidation. Use null for "
-        "prices when decision is NO_TRADE. Do not invent certainty or claim access "
-        "to candles outside the image."
-    )
+    if market_context is None:
+        prompt = (
+            "You are evaluating a historical XAUUSD 15-minute candlestick chart. "
+            "Analyze only the 100 candles visible in this image. The image contains no "
+            "future candles and no volume data. Do not assume volume is available. "
+            "Return one concise JSON object with keys: decision (BUY, SELL, or NO_TRADE), "
+            "confidence (0-100), entry, stop_loss, target_1, target_2, support_zones, "
+            "resistance_zones, market_condition, reasoning, invalidation. Use null for "
+            "prices when decision is NO_TRADE. Do not invent certainty or claim access "
+            "to candles outside the image."
+        )
+    else:
+        prompt = (
+            "You are a careful XAUUSD market-structure analyst reading a historical 15-minute chart. "
+            "Use the entire visible chart, not just the last candle. Explain what the market is doing "
+            "across context (broad trend), structure (swing highs/lows), and immediate price action. "
+            "Treat the structured OHLC context as a cross-check, not as a substitute for the image. "
+            "If visual and numeric context conflict, explicitly flag the conflict and lower confidence. "
+            "Do not infer volume, order flow, news, or data that is not supplied. "
+            "Do not force a directional prediction: distinguish trend continuation, pullback, range, "
+            "breakout, failed breakout, reversal attempt, and uncertainty. "
+            "For levels, compare every zone with the latest close and classify its relation correctly: "
+            "below, above, or overlapping. A broken support above price may be overhead resistance; "
+            "do not label it current support. A broken resistance below price may be support only "
+            "if price has reclaimed/held it. Do not invent precision beyond the chart. "
+            "Return exactly one JSON object with keys: decision (BUY, SELL, NO_TRADE), "
+            "direction_bias (BULLISH, BEARISH, NEUTRAL), confidence (integer 1-100 measuring "
+            "confidence in the market diagnosis, not probability of profit), setup_confidence "
+            "(integer 1-100, use 1-20 if no actionable setup), market_regime, higher_level_trend, "
+            "short_term_structure, current_price, key_observations (array), support_zones, "
+            "resistance_zones, invalidated_levels (array), entry, stop_loss, target_1, target_2, "
+            "market_condition, reasoning, invalidation. Each zone must be an object with low, high, "
+            "relation_to_current_price (BELOW, ABOVE, OVERLAPPING), role (SUPPORT, RESISTANCE, "
+            "FORMER_SUPPORT, FORMER_RESISTANCE), and basis. Do not place a zone in support_zones "
+            "if it is above current price. Do not place a zone in resistance_zones if it is below "
+            "current price. Confidence must never be zero; if evidence is insufficient, use a low "
+            "positive score and explain why. Use null for trade prices when decision is NO_TRADE. "
+            "Do not claim future knowledge. "
+            + market_context
+        )
     headers = {"Authorization": f"Bearer {api_key}"}
     body = {
         "model": model,
@@ -376,6 +541,7 @@ def run_model(
     api_key: str,
     timeout: float,
     retry_wait: float,
+    market_context_enabled: bool = False,
 ) -> dict[str, Any]:
     model_dir = output_dir / model_slug(model)
     results_path = model_dir / "predictions.json"
@@ -399,6 +565,7 @@ def run_model(
         started = time.monotonic()
         log(f"[{model}] Chart {position}/{len(challenges)} (challenge {chart_number}) · {decision_timestamp}")
 
+        market_context = build_market_context(visible) if market_context_enabled else None
         outcome = call_model(
             model=model,
             image_path=chart_paths[chart_number],
@@ -406,6 +573,7 @@ def run_model(
             api_key=api_key,
             timeout=timeout,
             retry_wait=retry_wait,
+            market_context=market_context,
         )
         record = {
             "chart": chart_number,
@@ -417,9 +585,15 @@ def run_model(
             "first_visible": first_visible,
             "decision_timestamp": decision_timestamp,
             "visible_candles": VISIBLE_CANDLES,
+            "analysis_mode": "contextual" if market_context_enabled else "baseline",
             "image_file": str(chart_paths[chart_number]),
             "status": outcome["status"],
             "response": outcome["response"],
+            "market_context": market_context,
+            "analysis_validation_warnings": (
+                validate_analysis_response(outcome["response"])
+                if market_context_enabled and outcome.get("response") else []
+            ),
             "error": outcome["error"],
             "attempts": outcome["attempts"],
             "finish_reason": outcome.get("finish_reason"),
@@ -469,6 +643,11 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=75.0)
     parser.add_argument("--retry-wait", type=float, default=65.0)
+    parser.add_argument(
+        "--include-market-context",
+        action="store_true",
+        help="Add prefix-only OHLC-derived indicators and recent candle values to the vision prompt.",
+    )
     args = parser.parse_args()
 
     if args.workers < 1:
@@ -500,6 +679,7 @@ def main() -> int:
     log(f"Concurrent model workers: {workers}")
     log("Each model processes its charts sequentially; Auto may select different vision models per request.")
     log("Future candles are excluded from every chart image.")
+    log(f"Structured OHLC context: {'enabled' if args.include_market_context else 'disabled (baseline prompt)'}")
 
     summaries: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -515,6 +695,7 @@ def main() -> int:
                 api_key,
                 args.timeout,
                 args.retry_wait,
+                args.include_market_context,
             ): model
             for model in models
         }
