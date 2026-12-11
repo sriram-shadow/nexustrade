@@ -85,15 +85,16 @@ def load_history(path: Path) -> list[dict[str, Any]]:
 
 def resolve_challenges(candles: list[dict[str, Any]]) -> dict[int, int]:
     timestamp_to_index = {
-        candle["timestamp"]: index for index, candle in enumerate(candles)
+        candle["_parsed_timestamp"]: index for index, candle in enumerate(candles)
     }
     resolved: dict[int, int] = {}
     for chart_number, timestamp in CHALLENGES.items():
-        if timestamp not in timestamp_to_index:
+        anchor_time = parse_timestamp(timestamp)
+        if anchor_time not in timestamp_to_index:
             raise ValueError(
                 f"Chart {chart_number} anchor {timestamp} is missing from the history."
             )
-        index = timestamp_to_index[timestamp]
+        index = timestamp_to_index[anchor_time]
         if index < VISIBLE_CANDLES - 1:
             raise ValueError(f"Not enough preceding candles for chart {chart_number}.")
         resolved[chart_number] = index
