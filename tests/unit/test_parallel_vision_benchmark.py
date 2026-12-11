@@ -104,7 +104,9 @@ def test_save_results_writes_json_atomically(tmp_path: Path) -> None:
     assert list(destination.parent.iterdir()) == [destination]
 
 
-def test_call_model_records_actual_model_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_call_model_records_actual_model_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from scripts.run_parallel_vision_benchmark import call_model
 
     image_path = tmp_path / "chart.png"
