@@ -358,7 +358,7 @@ def run_model(
     completed = {
         int(record["chart"])
         for record in records
-        if record.get("status") in ("success", "model_mismatch")
+        if record.get("status") == "success"
         and record.get("response")
     }
     log(f"[{model}] Starting; already completed: {sorted(completed)}")
