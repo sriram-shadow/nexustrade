@@ -223,7 +223,6 @@ def build_market_context(visible: list[dict[str, Any]]) -> str:
     closes = [float(item["close"]) for item in visible]
     highs = [float(item["high"]) for item in visible]
     lows = [float(item["low"]) for item in visible]
-    opens = [float(item["open"]) for item in visible]
     current = closes[-1]
     ema20 = _ema(closes[-20:], 20)
     ema50 = _ema(closes[-50:], 50)
@@ -284,6 +283,63 @@ def build_market_context(visible: list[dict[str, Any]]) -> str:
         "LAST 8 CANDLES (UTC, oldest first):\n"
         + "\n".join(last_bars)
     )
+
+
+def validate_analysis_response(response_text: str) -> list[str]:
+    """Return audit warnings without discarding the model's original response."""
+    text_value = response_text.strip()
+    if text_value.startswith("```"):
+        text_value = re.sub(r"^\`\`\`(?:json)?\\s*", "", text_value, flags=re.IGNORECASE)
+        text_value = re.sub(r"\\s*\`\`\`$", "", text_value)
+    try:
+        payload = json.loads(text_value)
+    except (json.JSONDecodeError, TypeError):
+        return ["Response is not valid JSON."]
+    if not isinstance(payload, dict):
+        return ["Response JSON must be an object."]
+    warnings: list[str] = []
+    for field in ("confidence", "setup_confidence"):
+        value = payload.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
+            warnings.append(f"{field} must be an integer from 1 to 100.")
+    current = payload.get("current_price")
+    if isinstance(current, (int, float)) and not isinstance(current, bool):
+        for field, allowed in (
+            ("support_zones", {"BELOW", "OVERLAPPING"}),
+            ("resistance_zones", {"ABOVE", "OVERLAPPING"}),
+        ):
+            zones = payload.get(field)
+            if not isinstance(zones, list):
+                warnings.append(f"{field} must be an array.")
+                continue
+            for index, zone in enumerate(zones):
+                if not isinstance(zone, dict):
+                    warnings.append(f"{field}[{index}] must be a zone object.")
+                    continue
+                low, high = zone.get("low"), zone.get("high")
+                relation = zone.get("relation_to_current_price")
+                if (
+                    not isinstance(low, (int, float))
+                    or not isinstance(high, (int, float))
+                    or low > high
+                ):
+                    warnings.append(f"{field}[{index}] has invalid low/high values.")
+                if relation not in {"BELOW", "ABOVE", "OVERLAPPING"}:
+                    warnings.append(f"{field}[{index}] has invalid price relation.")
+                elif relation not in allowed:
+                    warnings.append(
+                        f"{field}[{index}] relation {relation} conflicts with {field}."
+                    )
+                elif isinstance(low, (int, float)) and isinstance(high, (int, float)):
+                    actual = (
+                        "BELOW" if high < current else
+                        "ABOVE" if low > current else "OVERLAPPING"
+                    )
+                    if relation != actual:
+                        warnings.append(
+                            f"{field}[{index}] says {relation}, but numeric levels imply {actual}."
+                        )
+    return warnings
 
 
 def call_model(
@@ -497,6 +553,7 @@ def run_model(
         started = time.monotonic()
         log(f"[{model}] Chart {position}/{len(challenges)} (challenge {chart_number}) · {decision_timestamp}")
 
+        market_context = build_market_context(visible) if market_context_enabled else None
         outcome = call_model(
             model=model,
             image_path=chart_paths[chart_number],
@@ -504,7 +561,7 @@ def run_model(
             api_key=api_key,
             timeout=timeout,
             retry_wait=retry_wait,
-            market_context=build_market_context(visible) if market_context_enabled else None,
+            market_context=market_context,
         )
         record = {
             "chart": chart_number,
@@ -519,6 +576,11 @@ def run_model(
             "image_file": str(chart_paths[chart_number]),
             "status": outcome["status"],
             "response": outcome["response"],
+            "market_context": market_context,
+            "analysis_validation_warnings": (
+                validate_analysis_response(outcome["response"])
+                if outcome.get("response") else []
+            ),
             "error": outcome["error"],
             "attempts": outcome["attempts"],
             "finish_reason": outcome.get("finish_reason"),
