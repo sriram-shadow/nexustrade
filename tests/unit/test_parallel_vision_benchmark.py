@@ -10,6 +10,7 @@ from scripts.run_parallel_vision_benchmark import (
     extract_text,
     load_history,
     model_matches,
+    parse_models,
     resolve_challenges,
     save_results,
 )
@@ -175,3 +176,16 @@ class FakeResponse:
 
     def json(self) -> dict[str, object]:
         return self._payload
+
+
+
+def test_parse_models_accepts_comma_separated_ids_and_removes_duplicates() -> None:
+    assert parse_models("gemini-3.8-flash, qwen2.5-vl-72b,gemini-3.8-flash") == (
+        "gemini-3.8-flash",
+        "qwen2.5-vl-72b",
+    )
+
+
+def test_parse_models_rejects_empty_input() -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        parse_models(" ,  ")
