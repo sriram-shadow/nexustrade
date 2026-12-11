@@ -592,7 +592,7 @@ def run_model(
             "market_context": market_context,
             "analysis_validation_warnings": (
                 validate_analysis_response(outcome["response"])
-                if outcome.get("response") else []
+                if market_context_enabled and outcome.get("response") else []
             ),
             "error": outcome["error"],
             "attempts": outcome["attempts"],
