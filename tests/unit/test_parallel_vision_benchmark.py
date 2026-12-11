@@ -170,8 +170,11 @@ def test_call_model_marks_token_limited_response_as_truncated(
 
 
 class FakeResponse:
-    def __init__(self, payload: dict[str, object]) -> None:
+    def __init__(
+        self, payload: dict[str, object], headers: dict[str, str] | None = None
+    ) -> None:
         self.status_code = 200
+        self.headers = headers or {}
         self._payload = payload
 
     def json(self) -> dict[str, object]:
@@ -189,3 +192,43 @@ def test_parse_models_accepts_comma_separated_ids_and_removes_duplicates() -> No
 def test_parse_models_rejects_empty_input() -> None:
     with pytest.raises(ValueError, match="at least one"):
         parse_models(" ,  ")
+
+
+
+def test_call_model_auto_accepts_and_records_routed_model_and_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.run_parallel_vision_benchmark import call_model
+
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(b"fake-png")
+    monkeypatch.setattr(
+        "scripts.run_parallel_vision_benchmark.httpx.post",
+        lambda *args, **kwargs: FakeResponse(
+            {
+                "model": "google/gemini-3.8-flash",
+                "choices": [
+                    {"message": {"content": "NO_TRADE"}, "finish_reason": "stop"}
+                ],
+            },
+            headers={
+                "x-routed-via": "google/gemini-3.8-flash",
+                "x-fallback-attempts": "2",
+            },
+        ),
+    )
+
+    result = call_model(
+        model="auto",
+        image_path=image_path,
+        api_url="http://localhost/v1/chat/completions",
+        api_key="test-key",
+        timeout=1,
+        retry_wait=1,
+    )
+
+    assert result["status"] == "success"
+    assert result["actual_model"] == "google/gemini-3.8-flash"
+    assert result["routed_via"] == "google/gemini-3.8-flash"
+    assert result["provider"] == "google"
+    assert result["fallback_attempts"] == "2"
