@@ -81,6 +81,39 @@ does not guarantee that a provider route supports images. Increase
 `--workers` only after confirming the selected routes can handle concurrent
 requests.
 
+
+## Improved chart-understanding experiment
+
+Use the opt-in structured-context mode to give each model both the chart image
+and a compact OHLC-derived description calculated from the exact same 100
+visible candles. It includes EMA20/EMA50, a simple ATR14, RSI14, the latest
+20-candle range and position, the last eight OHLC candles, and timestamp gaps.
+No future candles are included. These calculations are descriptive cross-checks,
+not ground truth or guaranteed signals.
+
+The upgraded prompt requires the model to explain broad trend, swing structure,
+and immediate price action separately; distinguish pullbacks, ranges, breakouts,
+failed breakouts and reversals; compare each price zone to the latest close; and
+avoid calling a level support when it is above price or resistance when it is
+below price. Confidence is defined as confidence in the market diagnosis, not
+probability of profit. A separate setup_confidence expresses whether an
+actionable setup exists. The runner preserves the raw response and records
+validation warnings for missing/zero/out-of-range confidence, malformed zones,
+or zone-side contradictions. Warnings do not silently rewrite model output.
+
+Run this as a separate experiment folder so the original blind predictions
+remain untouched:
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_parallel_vision_benchmark.py .\gold_deriv_test2_clean.json --models auto --workers 1 --include-market-context --output-dir vision_context_accuracy_test
+```
+
+The benchmark still cannot guarantee accurate predictions. Accuracy must be
+measured on additional unseen, time-separated charts with a predeclared scoring
+method; confidence must be checked for calibration, and any trade-like outputs
+must be evaluated with realistic costs and execution rules. This remains
+read-only research with no agent, broker, order, or paper-loop integration.
+
 ## Results and restart behaviour
 
 The script writes:
