@@ -50,8 +50,8 @@ Run the benchmark against the local exported candle file:
 Defaults:
 
 - API base: \`http://127.0.0.1:31415/v1\`
-- Concurrent model workers: 3 (one worker per model)
-- Five charts per model, processed sequentially within that model's worker
+- Concurrent model workers: 1 by default (models run sequentially)
+- Five charts per model, processed sequentially
 - One retry for a transient timeout, rate limit, or upstream 5xx response
 - Request timeout: 75 seconds
 
