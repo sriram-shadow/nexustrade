@@ -224,8 +224,8 @@ def build_market_context(visible: list[dict[str, Any]]) -> str:
     highs = [float(item["high"]) for item in visible]
     lows = [float(item["low"]) for item in visible]
     current = closes[-1]
-    ema20 = _ema(closes[-20:], 20)
-    ema50 = _ema(closes[-50:], 50)
+    ema20 = _ema(closes, 20)
+    ema50 = _ema(closes, 50)
 
     true_ranges: list[float] = []
     for index in range(1, len(visible)):
@@ -285,7 +285,9 @@ def build_market_context(visible: list[dict[str, Any]]) -> str:
     )
 
 
-def validate_analysis_response(response_text: str) -> list[str]:
+def validate_analysis_response(
+    response_text: str, expected_current_price: float | None = None
+) -> list[str]:
     """Return audit warnings without discarding the model's original response."""
     text_value = response_text.strip()
     if text_value.startswith("```"):
@@ -302,7 +304,19 @@ def validate_analysis_response(response_text: str) -> list[str]:
         value = payload.get(field)
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
             warnings.append(f"{field} must be an integer from 1 to 100.")
-    current = payload.get("current_price")
+    reported_current = payload.get("current_price")
+    current = expected_current_price
+    if current is None and isinstance(reported_current, (int, float)) and not isinstance(reported_current, bool):
+        current = float(reported_current)
+    if (
+        expected_current_price is not None
+        and isinstance(reported_current, (int, float))
+        and not isinstance(reported_current, bool)
+        and abs(float(reported_current) - expected_current_price) > max(0.05, expected_current_price * 0.0002)
+    ):
+        warnings.append(
+            f"current_price differs from the latest visible candle close ({expected_current_price:.2f})."
+        )
     if isinstance(current, (int, float)) and not isinstance(current, bool):
         for field, allowed in (
             ("support_zones", {"BELOW", "OVERLAPPING"}),
@@ -591,7 +605,9 @@ def run_model(
             "response": outcome["response"],
             "market_context": market_context,
             "analysis_validation_warnings": (
-                validate_analysis_response(outcome["response"])
+                validate_analysis_response(
+                    outcome["response"], expected_current_price=float(visible[-1]["close"])
+                )
                 if market_context_enabled and outcome.get("response") else []
             ),
             "error": outcome["error"],
