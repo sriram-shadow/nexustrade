@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from scripts.run_parallel_vision_benchmark import (
+    build_market_context,
     extract_text,
     load_history,
     model_matches,
     parse_models,
     resolve_challenges,
     save_results,
-    build_market_context,
     validate_analysis_response,
 )
 
@@ -286,3 +286,22 @@ def test_validate_analysis_response_accepts_consistent_fenced_json() -> None:
 ```"""
 
     assert validate_analysis_response(response) == []
+
+
+
+def test_validate_analysis_response_uses_actual_visible_close_for_zone_checks() -> None:
+    response = json.dumps({
+        "confidence": 70,
+        "setup_confidence": 20,
+        "current_price": 105.0,
+        "support_zones": [{
+            "low": 102.0, "high": 104.0,
+            "relation_to_current_price": "BELOW",
+        }],
+        "resistance_zones": [],
+    })
+
+    warnings = validate_analysis_response(response, expected_current_price=100.0)
+
+    assert any("current_price differs" in item for item in warnings)
+    assert any("numeric levels imply ABOVE" in item for item in warnings)
