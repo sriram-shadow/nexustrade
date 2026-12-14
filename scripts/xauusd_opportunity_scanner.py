@@ -90,7 +90,10 @@ def score_latest_setup(candles: list[dict[str, Any]], index: int) -> dict[str, A
         return None
     window = candles[: index + 1]
     current, previous = window[-1], window[-2]
-    times = [\n        item.get("_time") or parse_timestamp(str(item["timestamp"]))\n        for item in window[-2:]\n    ]
+    times = [
+        item.get("_time") or parse_timestamp(str(item["timestamp"]))
+        for item in window[-2:]
+    ]
     gap_minutes = (times[1] - times[0]).total_seconds() / 60.0
     if gap_minutes > 30:
         return None
