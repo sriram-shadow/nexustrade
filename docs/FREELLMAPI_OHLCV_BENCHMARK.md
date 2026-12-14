@@ -26,7 +26,7 @@ These are requested IDs, not a guarantee that each currently routes to the provi
 
 Use the local clean Deriv XAUUSD 15m JSON file, preferably gold_deriv_test2_clean.json. The loader accepts a top-level candle array or an object containing candles, bars, data, results, or ohlcv. Each candle needs timestamp, open, high, low, close, and optional volume. Long and short field names are accepted. Epoch seconds, epoch milliseconds, and ISO timestamps are supported.
 
-The script sorts candles, deduplicates timestamps, rejects malformed OHLC, and requires enough history. It chooses ten evenly spaced decision points based only on the number of candles, never on future price outcomes. Each model sees the same 48 candles ending at each decision timestamp, plus EMA20, EMA50, RSI14, ATR14, directional movement values, and ATR percentage.
+The script sorts candles, deduplicates timestamps, rejects malformed OHLC, and requires enough history. It chooses ten evenly spaced decision points based only on the number of candles, never on future price outcomes. Each model sees the same 64 candles ending at each decision timestamp, plus EMA20, EMA50, RSI14, ATR14, directional movement values, and ATR percentage.
 
 The evaluator separately holds the next 16 available candles after each decision point. The future close classifies the outcome as UP, DOWN, or FLAT: more than +0.15%, less than -0.15%, or otherwise. Daily market closures mean the horizon is 16 available bars, not necessarily four uninterrupted clock hours. Verify the source file is cleaned and its last candle is closed before running.
 
