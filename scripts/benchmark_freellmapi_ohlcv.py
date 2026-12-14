@@ -119,7 +119,8 @@ def score(obj, truths):
         except (TypeError,ValueError): conf=0; confok=False
         ok=d in ("BUY","SELL","NO_TRADE")
         if ok and confok: valid+=1
-        correct=d==t["outcome"] and ok
+        outcome_to_decision = {"UP": "BUY", "DOWN": "SELL", "FLAT": "NO_TRADE"}
+        correct=d == outcome_to_decision.get(t["outcome"]) and ok
         action+=int(correct)
         if ok and confok: brier+=(conf/100-float(correct))**2; nconf+=1
         close=t["decision_close"]; sl=p.get("stop_loss"); tp=p.get("take_profit"); rr=None; rv=False
