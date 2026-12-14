@@ -49,7 +49,7 @@ def test_cases_have_ten_blind_inputs_and_separate_outcomes():
     ])
     assert len(cases) == len(outcomes) == 10
     assert "outcome" not in cases[0]
-    assert len(cases[0]["candles"]) == 48
+    assert len(cases[0]["candles"]) == 64
     assert outcomes[0]["future_bars"] == 16
 
 
