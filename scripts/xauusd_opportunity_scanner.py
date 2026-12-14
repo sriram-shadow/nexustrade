@@ -125,12 +125,22 @@ def score_latest_setup(candles: list[dict[str, Any]], index: int) -> dict[str, A
             continue
         score = 35
         reasons = ["EMA20/EMA50 trend alignment", "price is on the trend side of EMA20"]
-        if pullback:
+        # A candle can satisfy both conditions. Treat the range breakout as
+        # the primary setup and award exactly one setup bonus, never both.
+        if breakout:
+            setup_type = "range_breakout"
+            score += 25
+            if pullback:
+                reasons.append(
+                    "both pullback and breakout conditions are present; "
+                    "range_breakout selected as primary setup (one setup bonus only)"
+                )
+            else:
+                reasons.append("close broke the prior 20-candle range")
+        else:
+            setup_type = "trend_pullback"
             score += 25
             reasons.append("recent pullback/retest with close back on trend side of EMA20")
-        if breakout:
-            score += 25
-            reasons.append("close broke the prior 20-candle range")
         if momentum_ok:
             score += 10
             reasons.append(f"RSI14={rsi14:.1f} is not at an extreme for this direction")
@@ -142,7 +152,7 @@ def score_latest_setup(candles: list[dict[str, Any]], index: int) -> dict[str, A
         candidates.append({
             "direction": direction,
             "score": min(score, 100),
-            "setup_type": "trend_pullback" if pullback else "range_breakout",
+            "setup_type": setup_type,
             "reasons": reasons,
         })
     if not candidates:
