@@ -95,9 +95,12 @@ def make_cases(data):
         truths.append({"case_id":f"Q{n:02d}","decision_close":close,"outcome":outcome,"change_pct":pct,"future_start":fut[0]["time"],"future_end":fut[-1]["time"],"future_bars":HORIZON,"max_up_pct":100*(max(x["h"] for x in fut)-close)/close,"max_down_pct":100*(min(x["l"] for x in fut)-close)/close})
     return cases,truths
 
+# Public name used by the unit tests and benchmark callers.
+build_cases = make_cases
+
 def prompt_for(cases):
     data=json.dumps(cases,separators=(",",":"),ensure_ascii=False)
-    return ("Analyze these XAUUSD 15-minute numerical OHLCV cases independently. Times are UTC. Each case ends at decision_timestamp; all future candles are hidden. Use only supplied data. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. Give stop_loss and take_profit prices for BUY/SELL; both null for NO_TRADE. Confidence integer 0-100. Give concise regime and one-sentence rationale. Do not force trades. Return ONLY JSON: "+'{"cases":[{"case_id":"Q01","decision":"BUY|SELL|NO_TRADE","confidence":0,"stop_loss":0.0,"take_profit":0.0,"regime":"...","rationale":"..."}]}'+" Include Q01-Q10 exactly once. DATA: "+data)
+    return ("Analyze these XAUUSD 15-minute numerical OHLCV cases independently. Times are UTC. Each case ends at decision_timestamp. The future is hidden; use only supplied data. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. Give stop_loss and take_profit prices for BUY/SELL; both null for NO_TRADE. Confidence integer 0-100. Give concise regime and one-sentence rationale. Do not force trades. Return ONLY JSON: "+'{"cases":[{"case_id":"Q01","decision":"BUY|SELL|NO_TRADE","confidence":0,"stop_loss":0.0,"take_profit":0.0,"regime":"...","rationale":"..."}]}'+" Include Q01-Q10 exactly once. DATA: "+data)
 
 def parse_answer(text):
     s=text.strip()
