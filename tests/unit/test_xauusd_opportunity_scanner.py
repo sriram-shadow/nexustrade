@@ -4,7 +4,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from scripts.xauusd_opportunity_scanner import load_candles, scan_history
+from scripts.xauusd_opportunity_scanner import (
+    apply_primary_setup_bonus,
+    load_candles,
+    scan_history,
+)
 
 
 def make_history(count: int = 120) -> list[dict[str, object]]:
@@ -25,6 +29,36 @@ def make_history(count: int = 120) -> list[dict[str, object]]:
     return candles
 
 
+def test_overlapping_setup_conditions_receive_only_one_bonus() -> None:
+    score, setup_type, reason = apply_primary_setup_bonus(
+        35, pullback=True, breakout=True
+    )
+
+    assert score == 60
+    assert setup_type == "range_breakout"
+    assert "one setup bonus only" in reason
+
+
+def test_pullback_only_candidate_gets_pullback_classification() -> None:
+    score, setup_type, reason = apply_primary_setup_bonus(
+        35, pullback=True, breakout=False
+    )
+
+    assert score == 60
+    assert setup_type == "trend_pullback"
+    assert "pullback/retest" in reason
+
+
+def test_breakout_only_candidate_gets_breakout_classification() -> None:
+    score, setup_type, reason = apply_primary_setup_bonus(
+        35, pullback=False, breakout=True
+    )
+
+    assert score == 60
+    assert setup_type == "range_breakout"
+    assert "broke the prior 20-candle range" in reason
+
+
 def test_scanner_returns_no_candidates_for_flat_market() -> None:
     candles = make_history()
     for item in candles:
@@ -42,6 +76,11 @@ def test_scanner_detects_trend_breakout_without_future_data() -> None:
     assert all(item["setup_type"] in {"range_breakout", "trend_pullback"} for item in result)
     assert all(item["status"] == "CANDIDATE_FOR_REVIEW" for item in result)
     assert all(item["score"] >= 60 for item in result)
+    # The primary setup receives one bonus only; score cannot exceed 75.
+    assert all(item["score"] <= 75 for item in result)
+    for item in result:
+        if any("both pullback and breakout" in reason for reason in item["reasons"]):
+            assert item["setup_type"] == "range_breakout"
 
 
 def test_scanner_rejects_duplicate_or_nonchronological_timestamps(tmp_path) -> None:
