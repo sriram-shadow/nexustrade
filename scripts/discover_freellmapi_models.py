@@ -7,6 +7,7 @@ attempt per model per stage. Results are checkpointed after every model.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -65,7 +66,7 @@ def result_key(stage: str, model_id: str) -> str:
 
 
 def ready_models(client: httpx.Client) -> list[dict[str, Any]]:
-    response = client.get("/models", params={"execution_status": "ready"})
+    response = client.get("models", params={"execution_status": "ready"})
     response.raise_for_status()
     payload = response.json()
     models = payload.get("data", []) if isinstance(payload, dict) else []
@@ -125,7 +126,7 @@ def run_one(
         ]
     try:
         response = client.post(
-            "/chat/completions",
+            "chat/completions",
             json={
                 "model": model_id,
                 "messages": [{"role": "user", "content": content}],
@@ -190,7 +191,7 @@ def print_summary(payload: dict[str, Any]) -> None:
         print("Observed routed providers:")
         for provider, count in sorted(providers.items()):
             print(f"  {provider}: {count}")
-    print(f"Saved results: {DEFAULT_OUTPUT}")
+    print("Saved results: discovery results file")
 
 
 def main() -> int:
@@ -214,7 +215,7 @@ def main() -> int:
 
     api_key = args.api_key or os.getenv("NEXUS__LLM__FAST__API_KEY")
     if not api_key:
-        api_key = input("FreeLLMAPI Static API Key (input hidden by terminal is recommended): ").strip()
+        api_key = getpass.getpass("FreeLLMAPI Static API Key: ").strip()
     if not api_key:
         parser.error("An API key is required.")
 
@@ -244,9 +245,11 @@ def main() -> int:
                 line.strip() for line in args.vision_models_file.read_text(encoding="utf-8").splitlines()
                 if line.strip() and not line.lstrip().startswith("#")
             ]
-        stages = [("text", [str(item["id"]) for item in models])]
         if vision_ids:
-            stages.append(("vision", list(dict.fromkeys(vision_ids))))
+            # Supplying a vision candidate file runs only the separate vision pass.
+            stages = [("vision", list(dict.fromkeys(vision_ids)))]
+        else:
+            stages = [("text", [str(item["id"]) for item in models])]
 
         remaining_budget = args.max_models if args.max_models > 0 else None
         for stage, model_ids in stages:
