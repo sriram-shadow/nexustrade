@@ -17,8 +17,13 @@ For each candle, using only data available up to that candle, it checks:
 - Duplicate same-direction candidates within a configurable number of bars;
   the strongest score in that short window is retained.
 
-The default score threshold is 60/100. Scores are rule-based screening scores,
-not calibrated probabilities, expected returns, or proof of a profitable edge.
+When a candle satisfies both pullback and breakout conditions, the scanner
+classifies it as a `range_breakout` and awards only one setup bonus. The
+primary setup bonus is never stacked.
+
+The default score threshold is 60. The maximum score is now 75 because the
+setup bonus is applied once. Scores are rule-based screening scores, not
+calibrated probabilities, expected returns, or proof of a profitable edge.
 The scanner does not produce entry, stop, target, position size, or trade orders.
 
 ## Run
