@@ -187,6 +187,16 @@ def score_latest_setup(candles: list[dict[str, Any]], index: int) -> dict[str, A
     }
 
 
+def _candidate_priority(candidate: dict[str, Any]) -> tuple[int, int]:
+    """Rank by score, then by the number of setup conditions independently met."""
+    has_overlapping_setup_evidence = any(
+        "both pullback and breakout conditions are present" in reason
+        for reason in candidate.get("reasons", [])
+    )
+    setup_evidence_count = 2 if has_overlapping_setup_evidence else 1
+    return int(candidate["score"]), setup_evidence_count
+
+
 def scan_history(candles: list[dict[str, Any]], min_score: int = 60, dedupe_bars: int = 4) -> list[dict[str, Any]]:
     if not 1 <= min_score <= 100:
         raise ValueError("min_score must be between 1 and 100.")
@@ -208,7 +218,9 @@ def scan_history(candles: list[dict[str, Any]], min_score: int = 60, dedupe_bars
         ), None)
         if prior_match is None:
             deduped.append(candidate)
-        elif candidate["score"] > prior_match["score"]:
+        elif _candidate_priority(candidate) > _candidate_priority(prior_match):
+            # Prefer higher score, then two independently satisfied setup conditions.
+            # Exact ties retain the earlier timestamp for deterministic results.
             deduped[deduped.index(prior_match)] = candidate
     return deduped
 
