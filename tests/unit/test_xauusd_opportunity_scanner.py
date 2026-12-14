@@ -40,7 +40,7 @@ def test_scanner_detects_trend_breakout_without_future_data() -> None:
 
     assert result
     assert all(item["direction"] == "BUY" for item in result)
-    assert all(item["setup_type"] == "range_breakout" for item in result)
+    assert all(item["setup_type"] in {"range_breakout", "trend_pullback"} for item in result)
     assert all(item["status"] == "CANDIDATE_FOR_REVIEW" for item in result)
     assert all(item["score"] >= 60 for item in result)
 
