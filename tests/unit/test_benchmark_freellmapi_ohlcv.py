@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+
+from scripts.benchmark_freellmapi_ohlcv import (
+    build_cases,
+    call_model,
+    load,
+    parse_answer,
+    prompt_for,
+    score,
+)
+
+
+def sample_candles(count: int = 100):
+    rows = []
+    price = 2000.0
+    for i in range(count):
+        price += 0.2 if i % 3 else -0.1
+        rows.append({
+            "timestamp": 1_800_000_000 + i * 900,
+            "open": price - 0.1,
+            "high": price + 0.5,
+            "low": price - 0.5,
+            "close": price,
+            "volume": 12,
+        })
+    return rows
+
+
+def test_load_accepts_timestamp_ohlcv_json(tmp_path: Path):
+    path = tmp_path / "candles.json"
+    path.write_text(json.dumps({"candles": sample_candles()}), encoding="utf-8")
+    result = load(path)
+    assert len(result) == 100
+    assert result[0]["v"] == 12
+
+
+def test_cases_have_ten_blind_inputs_and_separate_outcomes():
+    cases, outcomes = build_cases([
+        {"time": "2026-01-01T00:00:00+00:00", **x}
+        for x in [
+            {"o": 2000+i, "h": 2001+i, "l": 1999+i, "c": 2000+i, "v": 1}
+            for i in range(100)
+        ]
+    ])
+    assert len(cases) == len(outcomes) == 10
+    assert "outcome" not in cases[0]
+    assert len(cases[0]["candles"]) == 48
+    assert outcomes[0]["future_bars"] == 16
+
+
+def test_prompt_is_numeric_only_and_has_no_image_payload():
+    cases, _ = build_cases([
+        {"time": f"2026-01-01T00:{i:02d}:00+00:00", "o": 2000+i, "h": 2001+i,
+         "l": 1999+i, "c": 2000+i, "v": 1}
+        for i in range(100)
+    ])
+    prompt = prompt_for(cases)
+    assert "image_url" not in prompt
+    assert "Q10" in prompt
+    assert "future is hidden" in prompt.lower()
+
+
+def test_score_rewards_correct_decision_and_valid_risk_levels():
+    truths = [{
+        "case_id": "Q01", "decision_close": 2000.0, "outcome": "UP",
+        "change_pct": 0.5, "future_start": "x", "future_end": "y",
+        "future_bars": 16, "max_up_pct": 1, "max_down_pct": -0.2,
+    }]
+    pred = {"cases": [{
+        "case_id": "Q01", "decision": "BUY", "confidence": 90,
+        "stop_loss": 1990, "take_profit": 2020, "regime": "uptrend",
+        "rationale": "Higher highs",
+    }]}
+    result = score(pred, truths)
+    assert result["correct_actions"] == 1
+    assert result["details"][0]["risk_levels_valid"] is True
+    assert result["score"] > 80
+
+
+def test_model_call_is_one_text_only_request_and_records_route():
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request)
+        body = json.loads(request.content)
+        assert body["model"] == "sample-model"
+        assert isinstance(body["messages"][0]["content"], str)
+        assert "image_url" not in body["messages"][0]["content"]
+        return httpx.Response(
+            200,
+            headers={"X-Routed-Via": "groq/sample-model", "X-Fallback-Attempts": "0"},
+            json={"model": "sample-model", "choices": [{"message": {"content": '{"cases": []}'}}]},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gateway/v1/") as client:
+        result = call_model(client, "sample-model", "numeric candles only", 10)
+    assert len(calls) == 1
+    assert result["status"] == "responded"
+    assert result["routed_via"] == "groq/sample-model"
+
+
+def test_parse_answer_rejects_non_cases_json():
+    try:
+        parse_answer('{"items":[]}')
+    except ValueError as exc:
+        assert "cases" in str(exc)
+    else:
+        raise AssertionError("Expected invalid schema to be rejected")
