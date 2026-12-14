@@ -15,7 +15,9 @@ For each candle, using only data available up to that candle, it checks:
 - Timestamp continuity; a candidate immediately after a gap larger than 30
   minutes is skipped.
 - Duplicate same-direction candidates within a configurable number of bars;
-  the strongest score in that short window is retained.
+  the highest score is retained. When scores tie, a candle meeting both
+  independent setup conditions (pullback and breakout) wins over one meeting
+  only one. If evidence also ties, the earlier candidate is retained.
 
 When a candle satisfies both pullback and breakout conditions, the scanner
 classifies it as a `range_breakout` and awards only one setup bonus. The
