@@ -1,13 +1,13 @@
 """Blind numerical XAUUSD OHLCV benchmark. One request per model; no runtime or orders."""
 from __future__ import annotations
-import argparse, json, math, os, sys, tempfile, time
+import argparse, json, math, os, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 import httpx
 
 MODELS = ["qwen3.8-27b", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "gemini-3.5-flash", "huggingface-gemma-4-31b-claude-opus-distill-v2"]
 BASE = "http://127.0.0.1:31415/v1"
-LOOKBACK, HORIZON, FLAT_PCT = 48, 16, 0.15
+LOOKBACK, HORIZON, FLAT_PCT = 64, 16, 0.15
 
 def now():
     return datetime.now(timezone.utc).isoformat()
