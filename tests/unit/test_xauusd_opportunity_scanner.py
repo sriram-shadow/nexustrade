@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import scripts.xauusd_opportunity_scanner as scanner
+
 from scripts.xauusd_opportunity_scanner import (
     apply_primary_setup_bonus,
     load_candles,
@@ -57,6 +59,63 @@ def test_breakout_only_candidate_gets_breakout_classification() -> None:
     assert score == 60
     assert setup_type == "range_breakout"
     assert "broke the prior 20-candle range" in reason
+
+
+
+
+def test_dedupe_prefers_more_setup_evidence_when_scores_tie(monkeypatch) -> None:
+    candles = make_history(70)
+
+    def fake_score(_candles, index):
+        if index == 55:
+            return {
+                "index": index,
+                "direction": "BUY",
+                "score": 75,
+                "setup_type": "trend_pullback",
+                "reasons": ["recent pullback/retest"],
+            }
+        if index == 57:
+            return {
+                "index": index,
+                "direction": "BUY",
+                "score": 75,
+                "setup_type": "range_breakout",
+                "reasons": [
+                    "both pullback and breakout conditions are present; "
+                    "range_breakout selected as primary setup (one setup bonus only)"
+                ],
+            }
+        return None
+
+    monkeypatch.setattr(scanner, "score_latest_setup", fake_score)
+
+    result = scan_history(candles, dedupe_bars=4)
+
+    assert len(result) == 1
+    assert result[0]["index"] == 57
+
+
+def test_dedupe_keeps_earlier_candidate_when_priority_is_equal(monkeypatch) -> None:
+    candles = make_history(70)
+
+    def fake_score(_candles, index):
+        if index in {55, 57}:
+            return {
+                "index": index,
+                "direction": "BUY",
+                "score": 75,
+                "setup_type": "trend_pullback",
+                "reasons": ["recent pullback/retest"],
+            }
+        return None
+
+    monkeypatch.setattr(scanner, "score_latest_setup", fake_score)
+
+    result = scan_history(candles, dedupe_bars=4)
+
+    assert len(result) == 1
+    assert result[0]["index"] == 55
 
 
 def test_scanner_returns_no_candidates_for_flat_market() -> None:
