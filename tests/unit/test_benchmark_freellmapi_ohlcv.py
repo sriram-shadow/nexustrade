@@ -187,3 +187,33 @@ def test_select_models_rejects_unknown_or_duplicate_ids():
 def test_select_models_defaults_to_all_six():
     from scripts.benchmark_freellmapi_ohlcv import MODELS
     assert select_models(None) == MODELS
+
+
+
+def test_prompt_for_sends_only_one_case_and_keeps_full_lookback():
+    cases, _ = build_cases([
+        {"time": f"2026-01-01T00:{i:02d}:00+00:00", "o": 2000+i, "h": 2001+i,
+         "l": 1999+i, "c": 2000+i, "v": 1}
+        for i in range(100)
+    ])
+    prompt = prompt_for(cases[0])
+    assert '"case_id":"Q01"' in prompt
+    assert '"case_id":"Q02"' not in prompt
+    assert '"candles":[' in prompt
+    assert len(prompt) < 10000
+
+
+def test_parse_answer_accepts_exactly_one_requested_case():
+    answer = _valid_answer()["cases"][0]
+    parsed = parse_answer(json.dumps(answer), ["Q01"])
+    assert parsed["cases"][0]["case_id"] == "Q01"
+
+
+def test_parse_answer_rejects_wrong_single_case_id():
+    answer = _valid_answer()["cases"][0]
+    try:
+        parse_answer(json.dumps(answer), ["Q02"])
+    except ValueError as exc:
+        assert "requested case" in str(exc)
+    else:
+        raise AssertionError("Expected wrong case ID to be rejected")
