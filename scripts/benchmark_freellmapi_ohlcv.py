@@ -128,11 +128,11 @@ def prompt_for(case):
         "indicators. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. "
         "For BUY/SELL, stop_loss and take_profit must be JSON numbers on the correct "
         "sides of entry; for NO_TRADE, both must be JSON null. confidence is an "
-        "integer 0-100. regime and rationale are short strings. Do not force trades.\\n\\n"
+        "integer 0-100. regime and rationale are short strings. Do not force trades.\n\n"
         "Return exactly one JSON object and nothing else. No markdown or commentary. "
-        "Use this exact case_id and schema; do not add other cases:\\n"
+        "Use this exact case_id and schema; do not add other cases:\n"
         + json.dumps(schema,separators=(",",":"))
-        + "\\n\\nCASE DATA (historical input only): " + data
+        + "\n\nCASE DATA (historical input only): " + data
     )
 
 def parse_answer(text, expected_case_ids=None):
