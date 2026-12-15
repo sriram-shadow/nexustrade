@@ -64,3 +64,7 @@ Results are saved after each model to ohlcv_model_benchmark\results.json. Re-run
 - 10%: valid decision and confidence output.
 
 The evaluator records per-case outcomes, returns, future favourable/adverse excursions, route metadata, and component scores. It does not judge rationale quality with another model. Treat the ranking as a screening result only.
+
+## Model response format validation
+
+The request now explicitly requires one JSON object only, with no markdown or surrounding prose, and includes a concrete schema example. The parser validates exactly ten case objects, requires Q01-Q10 exactly once, checks the decision and confidence types, and enforces null stop/target values for NO_TRADE or numeric stop/target values for BUY/SELL. The original raw response remains stored in `response_text` if parsing fails, so format failures can be diagnosed without losing the model's answer. This improves format compliance and prevents incomplete or malformed responses from receiving a score; it does not retry or make additional API calls.
