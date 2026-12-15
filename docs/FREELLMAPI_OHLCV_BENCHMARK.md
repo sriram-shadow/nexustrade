@@ -68,3 +68,22 @@ The evaluator records per-case outcomes, returns, future favourable/adverse excu
 ## Model response format validation
 
 The request now explicitly requires one JSON object only, with no markdown or surrounding prose, and includes a concrete schema example. The parser validates exactly ten case objects, requires Q01-Q10 exactly once, checks the decision and confidence types, and enforces null stop/target values for NO_TRADE or numeric stop/target values for BUY/SELL. The original raw response remains stored in `response_text` if parsing fails, so format failures can be diagnosed without losing the model's answer. This improves format compliance and prevents incomplete or malformed responses from receiving a score; it does not retry or make additional API calls.
+
+
+## Rerun selected models only
+
+Use \`--models\` with exact IDs to restrict a run. For a targeted rerun, combine it with \`--rescan\`. The rescan replaces only the selected model's saved record and preserves all other model records in \`results.json\`.
+
+Example PowerShell commands (run separately so each model is isolated):
+
+\`\`\`powershell
+.\.venv\Scripts\python.exe .\scripts\benchmark_freellmapi_ohlcv.py .\gold_deriv_test2_clean.json --models qwen3.8-27b --rescan
+\`\`\`
+
+Then, only after reviewing the first result:
+
+\`\`\`powershell
+.\.venv\Scripts\python.exe .\scripts\benchmark_freellmapi_ohlcv.py .\gold_deriv_test2_clean.json --models claude-opus-4-5 --rescan
+\`\`\`
+
+Do not add \`--continue-after-error\` for these runs. Each command makes at most one model request. Gateway-side routing may still perform its configured failover attempts; the result records the actual route and fallback metadata. The other four candidates are not selected or contacted.
