@@ -12,6 +12,7 @@ from scripts.benchmark_freellmapi_ohlcv import (
     parse_answer,
     prompt_for,
     score,
+    select_models,
 )
 
 
@@ -165,3 +166,24 @@ def test_parse_answer_rejects_invalid_decision_and_confidence():
         assert "decision" in str(exc)
     else:
         raise AssertionError("Expected invalid decision to be rejected")
+
+
+def test_select_models_accepts_only_requested_ids():
+    assert select_models("qwen3.8-27b,claude-opus-4-5") == [
+        "qwen3.8-27b", "claude-opus-4-5"
+    ]
+
+
+def test_select_models_rejects_unknown_or_duplicate_ids():
+    for value in ("unknown-model", "qwen3.8-27b,qwen3.8-27b"):
+        try:
+            select_models(value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected invalid model selection to fail: {value}")
+
+
+def test_select_models_defaults_to_all_six():
+    from scripts.benchmark_freellmapi_ohlcv import MODELS
+    assert select_models(None) == MODELS
