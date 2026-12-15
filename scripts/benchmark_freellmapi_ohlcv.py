@@ -146,14 +146,21 @@ def parse_answer(text, expected_case_ids=None):
     obj=json.loads(s[a:b+1])
     if not isinstance(obj,dict):
         raise ValueError("Expected a JSON object.")
-    rows=obj.get("cases") if isinstance(obj.get("cases"),list) else [obj]
+    if "cases" in obj:
+        if not isinstance(obj["cases"],list):
+            raise ValueError("Response cases field must be an array.")
+        rows=obj["cases"]
+    elif "case_id" in obj:
+        rows=[obj]
+    else:
+        raise ValueError("Response must contain a cases array or one case object.")
     if expected_case_ids is None:
         expected_case_ids=[f"Q{i:02d}" for i in range(1,11)]
     if len(rows)!=len(expected_case_ids) or any(not isinstance(x,dict) for x in rows):
         raise ValueError(f"Expected exactly {len(expected_case_ids)} case object(s).")
     ids=[x.get("case_id") for x in rows]
     if len(set(ids))!=len(expected_case_ids) or set(ids)!=set(expected_case_ids):
-        raise ValueError("case_id values do not match the requested case exactly.")
+        raise ValueError("case_id values must contain Q01-Q10 exactly once (or the requested case exactly once).")
     for row in rows:
         cid=row["case_id"]
         if row.get("decision") not in ("BUY","SELL","NO_TRADE"):
