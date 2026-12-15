@@ -60,10 +60,13 @@ def test_prompt_is_numeric_only_and_has_no_image_payload():
          "l": 1999+i, "c": 2000+i, "v": 1}
         for i in range(100)
     ])
-    prompt = prompt_for(cases)
-    assert "image_url" not in prompt
-    assert "Q10" in prompt
+    prompt = prompt_for(cases[0])
+    assert "image_url" not in prompt and "data:image" not in prompt
+    assert "OHLCV" in prompt and "candles" in prompt
+    assert '"case_id":"Q01"' in prompt
+    assert '"case_id":"Q02"' not in prompt
     assert "future is hidden" in prompt.lower()
+    assert len(prompt) < 10000
 
 
 def test_score_rewards_correct_decision_and_valid_risk_levels():
