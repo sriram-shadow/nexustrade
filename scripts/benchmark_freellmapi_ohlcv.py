@@ -257,7 +257,7 @@ def main():
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             else:
                 rec=existing
-            completed={x.get("case_id") for x in rec.get("case_results",[])}
+            completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status") in ("parsed","invalid_model_output")}
             failed=False
             for case,prompt in zip(cases,prompts):
                 cid=case["case_id"]
@@ -272,6 +272,7 @@ def main():
                         item["status"]="parsed"
                     except (ValueError,TypeError,json.JSONDecodeError) as exc:
                         item["status"]="invalid_model_output"; item["parse_error"]=str(exc)
+                rec["case_results"]=[x for x in rec.get("case_results",[]) if x.get("case_id")!=cid]
                 rec["case_results"].append(item)
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
