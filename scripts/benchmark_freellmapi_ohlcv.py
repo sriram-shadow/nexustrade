@@ -1,4 +1,4 @@
-"""Blind numerical XAUUSD OHLCV benchmark. One request per model; no runtime or orders."""
+"""Blind numerical XAUUSD OHLCV benchmark. One compact request per case; no runtime or orders."""
 from __future__ import annotations
 import argparse, json, math, os, tempfile, time
 from datetime import datetime, timezone
@@ -111,39 +111,31 @@ def make_cases(data):
 # Public name used by the unit tests and benchmark callers.
 build_cases = make_cases
 
-def prompt_for(cases):
-    data=json.dumps(cases,separators=(",",":"),ensure_ascii=False)
-    schema = {
-        "cases": [{
-            "case_id": "Q01",
-            "decision": "NO_TRADE",
-            "confidence": 50,
-            "stop_loss": None,
-            "take_profit": None,
-            "regime": "range",
-            "rationale": "Brief evidence-based reason."
-        }]
-    }
+def prompt_for(case):
+    # One compact case per request; keep the full 64-bar lookback for indicator context.
+    if isinstance(case, list):
+        if len(case) != 1:
+            raise ValueError("prompt_for accepts exactly one case per request.")
+        case = case[0]
+    data=json.dumps(case,separators=(",",":"),ensure_ascii=False)
+    schema = {"case_id": case["case_id"], "decision": "NO_TRADE", "confidence": 50,
+              "stop_loss": None, "take_profit": None, "regime": "range",
+              "rationale": "Brief evidence-based reason."}
     return (
-        "You are completing a strict machine-graded benchmark. Analyze the ten XAUUSD "
-        "15-minute numerical OHLCV cases independently. Times are UTC. Each case ends "
-        "at decision_timestamp. The future is hidden; use only the supplied candles and "
-        "indicators. Choose exactly one decision: BUY, SELL, or NO_TRADE for the next "
-        "16 available candles. For BUY/SELL, stop_loss and take_profit must be JSON "
-        "numbers on the correct sides of entry; for NO_TRADE, both must be JSON null. "
-        "confidence must be an integer from 0 to 100. regime and rationale must be "
-        "short strings. Do not force trades.\n\n"
-        "OUTPUT RULES (mandatory): Return exactly one valid JSON object and nothing "
-        "else. No markdown fences, no preamble, no explanation outside JSON, and no "
-        "trailing commentary. Use double-quoted JSON keys and strings. Include exactly "
-        "ten entries, with case_id values Q01 through Q10 each appearing once. Do not "
-        "omit, rename, duplicate, or add case IDs. Follow this structure (the example "
-        "shows one entry only; your answer must contain all ten):\n"
-        + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
-        + "\n\nDATA (input only): " + data
+        "You are completing one case in a strict machine-graded XAUUSD 15-minute "
+        "OHLCV benchmark. Times are UTC. The case ends at decision_timestamp. "
+        "The future is hidden; use only the supplied 64 historical candles and "
+        "indicators. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. "
+        "For BUY/SELL, stop_loss and take_profit must be JSON numbers on the correct "
+        "sides of entry; for NO_TRADE, both must be JSON null. confidence is an "
+        "integer 0-100. regime and rationale are short strings. Do not force trades.\\n\\n"
+        "Return exactly one JSON object and nothing else. No markdown or commentary. "
+        "Use this exact case_id and schema; do not add other cases:\\n"
+        + json.dumps(schema,separators=(",",":"))
+        + "\\n\\nCASE DATA (historical input only): " + data
     )
 
-def parse_answer(text):
+def parse_answer(text, expected_case_ids=None):
     s=text.strip()
     fence=chr(96)*3
     if s.startswith(fence):
@@ -152,15 +144,16 @@ def parse_answer(text):
     a=s.find("{"); b=s.rfind("}")
     if a<0 or b<=a: raise ValueError("No JSON object in model response.")
     obj=json.loads(s[a:b+1])
-    if not isinstance(obj,dict) or not isinstance(obj.get("cases"),list):
-        raise ValueError("Expected a JSON object with a cases array.")
-    rows=obj["cases"]
-    if len(rows)!=10 or any(not isinstance(x,dict) for x in rows):
-        raise ValueError("Expected exactly 10 case objects.")
+    if not isinstance(obj,dict):
+        raise ValueError("Expected a JSON object.")
+    rows=obj.get("cases") if isinstance(obj.get("cases"),list) else [obj]
+    if expected_case_ids is None:
+        expected_case_ids=[f"Q{i:02d}" for i in range(1,11)]
+    if len(rows)!=len(expected_case_ids) or any(not isinstance(x,dict) for x in rows):
+        raise ValueError(f"Expected exactly {len(expected_case_ids)} case object(s).")
     ids=[x.get("case_id") for x in rows]
-    expected={f"Q{i:02d}" for i in range(1,11)}
-    if len(set(ids))!=10 or set(ids)!=expected:
-        raise ValueError("case_id values must contain Q01-Q10 exactly once.")
+    if len(set(ids))!=len(expected_case_ids) or set(ids)!=set(expected_case_ids):
+        raise ValueError("case_id values do not match the requested case exactly.")
     for row in rows:
         cid=row["case_id"]
         if row.get("decision") not in ("BUY","SELL","NO_TRADE"):
@@ -178,7 +171,7 @@ def parse_answer(text):
               or isinstance(tp,bool) or not isinstance(tp,(int,float))
               or not math.isfinite(float(sl)) or not math.isfinite(float(tp))):
             raise ValueError(f"{cid}: BUY/SELL requires numeric stop_loss and take_profit.")
-    return obj
+    return {"cases": rows}
 
 def score(obj, truths):
     preds={str(x.get("case_id")):x for x in obj["cases"] if isinstance(x,dict)}
@@ -228,42 +221,76 @@ def main():
     ap.add_argument("candles",type=Path); ap.add_argument("--base-url",default=os.getenv("FREELLMAPI_BASE_URL",BASE))
     ap.add_argument("--output",type=Path,default=Path("ohlcv_model_benchmark/results.json"))
     ap.add_argument("--api-key",default=os.getenv("NEXUS__LLM__FAST__API_KEY") or os.getenv("FREELLMAPI_API_KEY"))
-    ap.add_argument("--timeout",type=float,default=120); ap.add_argument("--dry-run",action="store_true")
+    ap.add_argument("--timeout",type=float,default=90); ap.add_argument("--dry-run",action="store_true")
     ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all six.")
-    ap.add_argument("--rescan",action="store_true",help="Rerun only selected models and preserve other saved results.")
+    ap.add_argument("--rescan",action="store_true",help="Reset only selected model records before rerunning.")
     ap.add_argument("--continue-after-error",action="store_true")
     args=ap.parse_args()
-    try:
-        selected_models=select_models(args.models)
-    except ValueError as exc:
-        ap.error(str(exc))
-    data=load(args.candles); cases,truths=make_cases(data); prompt=prompt_for(cases)
+    try: selected_models=select_models(args.models)
+    except ValueError as exc: ap.error(str(exc))
+    data=load(args.candles); cases,truths=make_cases(data)
+    prompts=[prompt_for(case) for case in cases]
     print(f"Valid candles: {len(data)} | blind questions: 10 | lookback: {LOOKBACK} | outcome horizon: {HORIZON}")
     print("Future outcomes are evaluator-only. No image data is sent.")
+    print(f"Per-case prompt sizes: {min(map(len,prompts)):,}-{max(map(len,prompts)):,} characters; 1 case per request.")
     if args.dry_run:
-        print(f"Prompt size: {len(prompt):,} characters. DRY RUN: zero API calls."); return 0
+        print("DRY RUN: zero API calls."); return 0
     if not args.api_key: ap.error("Set NEXUS__LLM__FAST__API_KEY in PowerShell; the key is not stored.")
-    payload={"schema_version":1,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m","valid_candles":len(data),"method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,"flat_threshold_pct":FLAT_PCT,"requests_per_model":1,"images_sent":False,"retries":0},"outcomes_private_to_evaluator":truths,"models":[]}
+    payload={"schema_version":2,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
+             "valid_candles":len(data),"method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,
+             "flat_threshold_pct":FLAT_PCT,"requests_per_model":10,"cases_per_request":1,"images_sent":False,"retries":0},
+             "outcomes_private_to_evaluator":truths,"models":[]}
     if args.output.exists():
         previous=json.loads(args.output.read_text(encoding="utf-8"))
         payload["models"]=previous.get("models",[])
     done={x.get("model_id") for x in payload["models"]}
-    print("Selected models:", ", ".join(selected_models))
-    with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
+    print("Selected models:",", ".join(selected_models))
+    with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},
+                      timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
-            if model in done and not args.rescan: print("[skip]",model); continue
-            print("[request]",model,"(one request for all 10 cases)",flush=True)
-            rec=call_model(client,model,prompt,args.timeout)
-            if rec["status"]=="responded":
-                try: rec["evaluation"]=score(parse_answer(rec["response_text"]),truths); rec["status"]="evaluated"
-                except (ValueError,TypeError,json.JSONDecodeError) as e: rec["status"]="invalid_model_output"; rec["error"]=str(e)
+            existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
+            if existing and existing.get("status")=="evaluated" and not args.rescan:
+                print("[skip]",model,"already evaluated"); continue
+            if args.rescan or not existing or existing.get("schema_version")!=2:
+                rec={"schema_version":2,"model_id":model,"tested_at":now(),"status":"partial",
+                     "case_results":[],"evaluation":None}
+                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+            else:
+                rec=existing
+            completed={x.get("case_id") for x in rec.get("case_results",[])}
+            failed=False
+            for case,prompt in zip(cases,prompts):
+                cid=case["case_id"]
+                if cid in completed: continue
+                print(f"[request] {model} {cid} (one case)",flush=True)
+                item=call_model(client,model,prompt,args.timeout)
+                item["case_id"]=cid
+                if item["status"]=="responded":
+                    try:
+                        parsed=parse_answer(item["response_text"],[cid])
+                        item["prediction"]=parsed["cases"][0]
+                        item["status"]="parsed"
+                    except (ValueError,TypeError,json.JSONDecodeError) as exc:
+                        item["status"]="invalid_model_output"; item["parse_error"]=str(exc)
+                rec["case_results"].append(item)
+                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+                save(args.output,payload)
+                print(" ",cid,item["status"],"HTTP",item.get("http_status"),"route",item.get("routed_via") or "unknown")
+                if item["status"] in ("rate_limited","service_unavailable","connection_error"):
+                    failed=True
+                    if not args.continue_after_error:
+                        print("Stopping this model after gateway/provider failure; completed cases are checkpointed.")
+                        break
+            predictions=[{"case_id":x["case_id"],**x["prediction"]} for x in rec["case_results"] if x.get("status")=="parsed" and isinstance(x.get("prediction"),dict)]
+            rec["evaluation"]=score({"cases":predictions},truths)
+            rec["status"]="evaluated" if len(rec["case_results"])==10 and all(x.get("status")=="parsed" for x in rec["case_results"]) else "partial"
             payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             save(args.output,payload)
-            print(" ",rec["status"],"HTTP",rec["http_status"],"route",rec["routed_via"] or "unknown")
-            if rec["status"] in ("rate_limited","service_unavailable","connection_error") and not args.continue_after_error:
-                print("Stopping after gateway/provider failure to protect quota."); break
-    print("Saved:",args.output.resolve()); print("Research only; no agents, broker, orders, or trading loop invoked.")
-    for x in payload["models"]: print(x["model_id"],x["status"],(x.get("evaluation") or {}).get("score"),x.get("routed_via"))
+            if failed and not args.continue_after_error: break
+    print("Saved:",args.output.resolve())
+    print("Research only; no agents, broker, orders, or trading loop invoked.")
+    for x in payload["models"]:
+        print(x["model_id"],x["status"],(x.get("evaluation") or {}).get("score"))
     return 0
 
 if __name__=="__main__": raise SystemExit(main())
