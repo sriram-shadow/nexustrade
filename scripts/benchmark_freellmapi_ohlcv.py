@@ -12,6 +12,19 @@ LOOKBACK, HORIZON, FLAT_PCT = 64, 16, 0.15
 def now():
     return datetime.now(timezone.utc).isoformat()
 
+def select_models(value):
+    if not value:
+        return list(MODELS)
+    selected=[item.strip() for item in value.split(",") if item.strip()]
+    unknown=sorted(set(selected)-set(MODELS))
+    if unknown:
+        raise ValueError("Unknown model ID(s): "+", ".join(unknown))
+    if not selected:
+        raise ValueError("--models must contain at least one model ID.")
+    if len(set(selected)) != len(selected):
+        raise ValueError("--models contains duplicate model IDs.")
+    return selected
+
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="."+path.name, suffix=".tmp")
@@ -216,8 +229,14 @@ def main():
     ap.add_argument("--output",type=Path,default=Path("ohlcv_model_benchmark/results.json"))
     ap.add_argument("--api-key",default=os.getenv("NEXUS__LLM__FAST__API_KEY") or os.getenv("FREELLMAPI_API_KEY"))
     ap.add_argument("--timeout",type=float,default=120); ap.add_argument("--dry-run",action="store_true")
-    ap.add_argument("--rescan",action="store_true"); ap.add_argument("--continue-after-error",action="store_true")
+    ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all six.")
+    ap.add_argument("--rescan",action="store_true",help="Rerun only selected models and preserve other saved results.")
+    ap.add_argument("--continue-after-error",action="store_true")
     args=ap.parse_args()
+    try:
+        selected_models=select_models(args.models)
+    except ValueError as exc:
+        ap.error(str(exc))
     data=load(args.candles); cases,truths=make_cases(data); prompt=prompt_for(cases)
     print(f"Valid candles: {len(data)} | blind questions: 10 | lookback: {LOOKBACK} | outcome horizon: {HORIZON}")
     print("Future outcomes are evaluator-only. No image data is sent.")
@@ -225,10 +244,13 @@ def main():
         print(f"Prompt size: {len(prompt):,} characters. DRY RUN: zero API calls."); return 0
     if not args.api_key: ap.error("Set NEXUS__LLM__FAST__API_KEY in PowerShell; the key is not stored.")
     payload={"schema_version":1,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m","valid_candles":len(data),"method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,"flat_threshold_pct":FLAT_PCT,"requests_per_model":1,"images_sent":False,"retries":0},"outcomes_private_to_evaluator":truths,"models":[]}
-    if args.output.exists() and not args.rescan: payload["models"]=json.loads(args.output.read_text(encoding="utf-8")).get("models",[])
+    if args.output.exists():
+        previous=json.loads(args.output.read_text(encoding="utf-8"))
+        payload["models"]=previous.get("models",[])
     done={x.get("model_id") for x in payload["models"]}
+    print("Selected models:", ", ".join(selected_models))
     with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
-        for model in MODELS:
+        for model in selected_models:
             if model in done and not args.rescan: print("[skip]",model); continue
             print("[request]",model,"(one request for all 10 cases)",flush=True)
             rec=call_model(client,model,prompt,args.timeout)
