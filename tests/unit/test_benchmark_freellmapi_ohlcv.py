@@ -111,3 +111,57 @@ def test_parse_answer_rejects_non_cases_json():
         assert "cases" in str(exc)
     else:
         raise AssertionError("Expected invalid schema to be rejected")
+
+
+def _valid_answer():
+    return {
+        "cases": [{
+            "case_id": f"Q{i:02d}",
+            "decision": "NO_TRADE",
+            "confidence": 50,
+            "stop_loss": None,
+            "take_profit": None,
+            "regime": "range",
+            "rationale": "No clear edge.",
+        } for i in range(1, 11)]
+    }
+
+
+def test_parse_answer_requires_all_ten_unique_case_ids():
+    answer = _valid_answer()
+    answer["cases"].pop()
+    try:
+        parse_answer(json.dumps(answer))
+    except ValueError as exc:
+        assert "exactly 10" in str(exc)
+    else:
+        raise AssertionError("Expected incomplete case list to be rejected")
+
+
+def test_parse_answer_rejects_duplicate_case_ids():
+    answer = _valid_answer()
+    answer["cases"][1]["case_id"] = "Q01"
+    try:
+        parse_answer(json.dumps(answer))
+    except ValueError as exc:
+        assert "Q01-Q10 exactly once" in str(exc)
+    else:
+        raise AssertionError("Expected duplicate case ID to be rejected")
+
+
+def test_parse_answer_accepts_complete_schema_and_json_fence():
+    answer = _valid_answer()
+    fence = chr(96) * 3
+    parsed = parse_answer(fence + "json\n" + json.dumps(answer) + "\n" + fence)
+    assert len(parsed["cases"]) == 10
+
+
+def test_parse_answer_rejects_invalid_decision_and_confidence():
+    answer = _valid_answer()
+    answer["cases"][0]["decision"] = "HOLD"
+    try:
+        parse_answer(json.dumps(answer))
+    except ValueError as exc:
+        assert "decision" in str(exc)
+    else:
+        raise AssertionError("Expected invalid decision to be rejected")
