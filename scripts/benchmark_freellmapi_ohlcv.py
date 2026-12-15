@@ -100,14 +100,71 @@ build_cases = make_cases
 
 def prompt_for(cases):
     data=json.dumps(cases,separators=(",",":"),ensure_ascii=False)
-    return ("Analyze these XAUUSD 15-minute numerical OHLCV cases independently. Times are UTC. Each case ends at decision_timestamp. The future is hidden; use only supplied data. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. Give stop_loss and take_profit prices for BUY/SELL; both null for NO_TRADE. Confidence integer 0-100. Give concise regime and one-sentence rationale. Do not force trades. Return ONLY JSON: "+'{"cases":[{"case_id":"Q01","decision":"BUY|SELL|NO_TRADE","confidence":0,"stop_loss":0.0,"take_profit":0.0,"regime":"...","rationale":"..."}]}'+" Include Q01-Q10 exactly once. DATA: "+data)
+    schema = {
+        "cases": [{
+            "case_id": "Q01",
+            "decision": "NO_TRADE",
+            "confidence": 50,
+            "stop_loss": None,
+            "take_profit": None,
+            "regime": "range",
+            "rationale": "Brief evidence-based reason."
+        }]
+    }
+    return (
+        "You are completing a strict machine-graded benchmark. Analyze the ten XAUUSD "
+        "15-minute numerical OHLCV cases independently. Times are UTC. Each case ends "
+        "at decision_timestamp. The future is hidden; use only the supplied candles and "
+        "indicators. Choose exactly one decision: BUY, SELL, or NO_TRADE for the next "
+        "16 available candles. For BUY/SELL, stop_loss and take_profit must be JSON "
+        "numbers on the correct sides of entry; for NO_TRADE, both must be JSON null. "
+        "confidence must be an integer from 0 to 100. regime and rationale must be "
+        "short strings. Do not force trades.\n\n"
+        "OUTPUT RULES (mandatory): Return exactly one valid JSON object and nothing "
+        "else. No markdown fences, no preamble, no explanation outside JSON, and no "
+        "trailing commentary. Use double-quoted JSON keys and strings. Include exactly "
+        "ten entries, with case_id values Q01 through Q10 each appearing once. Do not "
+        "omit, rename, duplicate, or add case IDs. Follow this structure (the example "
+        "shows one entry only; your answer must contain all ten):\n"
+        + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+        + "\n\nDATA (input only): " + data
+    )
 
 def parse_answer(text):
     s=text.strip()
+    fence=chr(96)*3
+    if s.startswith(fence):
+        s=s.strip(chr(96)).strip()
+        if s[:4].lower()=="json": s=s[4:].lstrip()
     a=s.find("{"); b=s.rfind("}")
     if a<0 or b<=a: raise ValueError("No JSON object in model response.")
     obj=json.loads(s[a:b+1])
-    if not isinstance(obj,dict) or not isinstance(obj.get("cases"),list): raise ValueError("Expected cases array.")
+    if not isinstance(obj,dict) or not isinstance(obj.get("cases"),list):
+        raise ValueError("Expected a JSON object with a cases array.")
+    rows=obj["cases"]
+    if len(rows)!=10 or any(not isinstance(x,dict) for x in rows):
+        raise ValueError("Expected exactly 10 case objects.")
+    ids=[x.get("case_id") for x in rows]
+    expected={f"Q{i:02d}" for i in range(1,11)}
+    if len(set(ids))!=10 or set(ids)!=expected:
+        raise ValueError("case_id values must contain Q01-Q10 exactly once.")
+    for row in rows:
+        cid=row["case_id"]
+        if row.get("decision") not in ("BUY","SELL","NO_TRADE"):
+            raise ValueError(f"{cid}: decision must be BUY, SELL, or NO_TRADE.")
+        conf=row.get("confidence")
+        if isinstance(conf,bool) or not isinstance(conf,int) or not 0<=conf<=100:
+            raise ValueError(f"{cid}: confidence must be an integer from 0 to 100.")
+        if not isinstance(row.get("regime"),str) or not isinstance(row.get("rationale"),str):
+            raise ValueError(f"{cid}: regime and rationale must be strings.")
+        sl=row.get("stop_loss"); tp=row.get("take_profit")
+        if row["decision"]=="NO_TRADE":
+            if sl is not None or tp is not None:
+                raise ValueError(f"{cid}: NO_TRADE requires null stop_loss and take_profit.")
+        elif (isinstance(sl,bool) or not isinstance(sl,(int,float))
+              or isinstance(tp,bool) or not isinstance(tp,(int,float))
+              or not math.isfinite(float(sl)) or not math.isfinite(float(tp))):
+            raise ValueError(f"{cid}: BUY/SELL requires numeric stop_loss and take_profit.")
     return obj
 
 def score(obj, truths):
