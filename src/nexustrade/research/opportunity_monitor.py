@@ -76,7 +76,11 @@ class OpportunityMonitor:
         assert self._stop_event is not None
         self._stop_event.set()
         assert self._task is not None
-        await self._task
+        self._task.cancel()
+        try:
+            await self._task
+        except asyncio.CancelledError:
+            pass
         self._task = None
         return True
 
