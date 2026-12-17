@@ -178,8 +178,8 @@ def test_parse_answer_rejects_invalid_decision_and_confidence():
 
 
 def test_select_models_accepts_only_requested_ids():
-    assert select_models("qwen3.8-27b,claude-opus-4-5") == [
-        "qwen3.8-27b", "claude-opus-4-5"
+    assert select_models("qwen3.8-27b,qwen3.6-27b") == [
+        "qwen3.8-27b", "qwen3.6-27b"
     ]
 
 
