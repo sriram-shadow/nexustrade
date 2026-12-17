@@ -19,7 +19,6 @@ from nexustrade.core.models import (
     MarketContext,
     OHLCV,
     PortfolioState,
-    SignalDirection,
     TechnicalIndicators,
 )
 from nexustrade.research.xauusd_opportunity import (
