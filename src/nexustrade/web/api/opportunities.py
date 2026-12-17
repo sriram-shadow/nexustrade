@@ -83,3 +83,75 @@ async def scan_configured_watchlist(
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, f"Configured-watchlist scan failed: {exc}") from exc
+
+
+
+class OpportunityMonitorStartRequest(BaseModel):
+    """Periodic scanner settings; this task is independent of trading execution."""
+
+    symbols: list[str] = Field(default_factory=list)
+    timeframes: list[str] = Field(default_factory=lambda: ["15m", "1h", "4h"])
+    interval_seconds: int = Field(default=900, ge=300, le=86400)
+    max_candidates: int = Field(default=1, ge=1, le=3)
+
+
+@router.post("/monitor/start")
+async def start_opportunity_monitor(
+    payload: OpportunityMonitorStartRequest,
+) -> dict[str, Any]:
+    """Start a periodic research scanner; never starts the trading loop."""
+    from nexustrade.research.opportunity_monitor import get_opportunity_monitor
+    from nexustrade.research.watchlist_opportunity import configured_watchlist
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        raise HTTPException(503, "Initialize the paper runtime before starting the opportunity monitor.")
+    if not payload.timeframes or len(payload.timeframes) > 3:
+        raise HTTPException(400, "Select one to three timeframes.")
+    if len(set(payload.timeframes)) != len(payload.timeframes):
+        raise HTTPException(400, "Timeframes must be unique.")
+    if any(frame not in {"15m", "1h", "4h"} for frame in payload.timeframes):
+        raise HTTPException(400, "Supported timeframes are 15m, 1h, and 4h.")
+    if len(set(payload.symbols)) != len(payload.symbols):
+        raise HTTPException(400, "Symbols must be unique.")
+    allowed = {symbol.upper() for symbol, _ in configured_watchlist(loop.config)}
+    if "XAUUSD=X" in allowed:
+        allowed.add("XAUUSD")
+    unknown = [symbol for symbol in payload.symbols if symbol.strip().upper() not in allowed]
+    if unknown:
+        raise HTTPException(400, f"Symbols are not in the configured watchlist: {', '.join(unknown)}")
+    monitor = get_opportunity_monitor(loop)
+    started = await monitor.start(
+        symbols=payload.symbols or None,
+        timeframes=payload.timeframes,
+        interval_seconds=payload.interval_seconds,
+        max_candidates=payload.max_candidates,
+    )
+    return {"started": started, **monitor.status()}
+
+
+@router.post("/monitor/stop")
+async def stop_opportunity_monitor() -> dict[str, Any]:
+    """Stop the periodic opportunity scanner without touching trading-loop state."""
+    from nexustrade.research.opportunity_monitor import get_opportunity_monitor
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        raise HTTPException(503, "Paper runtime is not initialized.")
+    monitor = get_opportunity_monitor(loop)
+    stopped = await monitor.stop()
+    return {"stopped": stopped, **monitor.status()}
+
+
+@router.get("/monitor/status")
+async def opportunity_monitor_status() -> dict[str, Any]:
+    """Return the process-local background scanner status and latest research result."""
+    from nexustrade.research.opportunity_monitor import get_opportunity_monitor
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        raise HTTPException(503, "Paper runtime is not initialized.")
+    return get_opportunity_monitor(loop).status()
