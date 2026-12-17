@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,15 +136,16 @@ def test_directional_side_normalization_is_conservative():
 
 def test_session_gap_can_be_allowed_without_bypassing_candle_validation():
     candles = []
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     for index in range(64):
         close = 2000.0 + index * 0.2
         timestamp = (
-            f"2026-01-01T00:{index:02d}:00+00:00"
+            base + timedelta(minutes=15 * index)
             if index < 63
-            else "2026-01-02T12:00:00+00:00"
+            else base + timedelta(days=2)
         )
         candles.append({
-            "timestamp": timestamp,
+            "timestamp": timestamp.isoformat(),
             "open": close - 0.1,
             "high": close + 0.5,
             "low": close - 0.5,
