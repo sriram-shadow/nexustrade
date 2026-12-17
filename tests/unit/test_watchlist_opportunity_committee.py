@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import yaml
+
+from nexustrade.agents.adapters.ai_hedge_fund import _parse_signal_response
+from nexustrade.research.watchlist_opportunity import (
+    AI_ANALYST_COUNT,
+    _parse_review,
+    _side,
+    _technical_indicators,
+    configured_watchlist,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_demo_config_enables_four_distinct_ai_analysts():
+    config = yaml.safe_load((ROOT / "config" / "demo.yaml").read_text(encoding="utf-8"))
+    analysts = [
+        entry for entry in config["agents"]["enabled"]
+        if entry.get("enabled") and entry.get("source") == "ai_hedge_fund"
+    ]
+    model_ids = [entry["llm_override"]["model"] for entry in analysts]
+    assert len(analysts) == AI_ANALYST_COUNT == 4
+    assert len(set(model_ids)) == AI_ANALYST_COUNT
+    assert {entry["name"] for entry in analysts} == {
+        "warren_buffett",
+        "charlie_munger",
+        "technical_analyst",
+        "market_structure_analyst",
+    }
+
+
+def test_candidate_route_registry_has_eight_unique_expected_routes():
+    routes = json.loads(
+        (ROOT / "config" / "freellmapi_candidate_routes.json").read_text(encoding="utf-8")
+    )
+    assert len(routes) == 8
+    assert len(set(routes.values())) == 8
+    assert "qwen3.8-27b" in routes
+    assert "nemotron-3-nano-30b-reasoning" in routes
+
+
+def test_strict_agent_parser_rejects_missing_confidence_and_direction():
+    missing_confidence = _parse_signal_response(
+        '{"direction":"buy","reasoning":"trend evidence"}',
+        "technical_analyst",
+    )
+    assert missing_confidence.metadata["parse_error"] is True
+    assert missing_confidence.metadata["parse_error_reason"] == "missing_or_invalid_confidence"
+
+    missing_direction = _parse_signal_response(
+        '{"confidence":0.8,"reasoning":"trend evidence"}',
+        "technical_analyst",
+    )
+    assert missing_direction.metadata["parse_error"] is True
+    assert missing_direction.metadata["parse_error_reason"] == "missing_or_invalid_direction"
+
+
+def test_strict_agent_parser_rejects_non_finite_confidence():
+    signal = _parse_signal_response(
+        '{"direction":"buy","confidence":NaN,"reasoning":"bad confidence"}',
+        "technical_analyst",
+    )
+    assert signal.metadata["parse_error"] is True
+    assert signal.metadata["parse_error_reason"] == "missing_or_invalid_confidence"
+
+
+def test_review_parser_requires_valid_schema_and_confidence():
+    parsed = _parse_review(
+        '{"direction":"BUY","confidence":0.7,"decision":"TRADE_SETUP",'
+        '"reasoning":"four analysts agree","dissent":[]}'
+    )
+    assert parsed["direction"] == "BUY"
+    assert parsed["decision"] == "TRADE_SETUP"
+    assert parsed["confidence"] == 0.7
+
+    try:
+        _parse_review(
+            '{"direction":"BUY","confidence":1.2,"decision":"TRADE_SETUP",'
+            '"reasoning":"invalid","dissent":[]}'
+        )
+    except ValueError as exc:
+        assert "confidence" in str(exc)
+    else:
+        raise AssertionError("Out-of-range review confidence must be rejected")
+
+
+def test_technical_indicators_are_calculated_from_the_same_closed_candles():
+    candles = []
+    for index in range(64):
+        close = 2000.0 + index * 0.25
+        candles.append({
+            "timestamp": f"2026-01-01T{index // 4:02d}:{(index % 4) * 15:02d}:00+00:00",
+            "open": close - 0.1,
+            "high": close + 0.5,
+            "low": close - 0.5,
+            "close": close,
+            "volume": 10.0,
+        })
+    indicators = _technical_indicators("XAUUSD=X", "15m", candles)
+    assert indicators.sma_20 is not None
+    assert indicators.sma_50 is not None
+    assert indicators.ema_9 is not None
+    assert indicators.ema_21 is not None
+    assert indicators.rsi is not None
+    assert indicators.atr is not None
+    assert indicators.timestamp.tzinfo is not None
+
+
+def test_watchlist_comes_only_from_configured_market_symbols():
+    config = SimpleNamespace(markets={
+        "us_equity": SimpleNamespace(symbols=["AAPL", "MSFT"]),
+        "forex": SimpleNamespace(symbols=["EURUSD=X"]),
+    })
+    assert configured_watchlist(config) == [
+        ("AAPL", "us_equity"),
+        ("MSFT", "us_equity"),
+        ("EURUSD=X", "forex"),
+    ]
+
+
+def test_directional_side_normalization_is_conservative():
+    assert _side("strong_buy") == "BUY"
+    assert _side("sell") == "SELL"
+    assert _side("hold") == "HOLD"
