@@ -174,6 +174,7 @@ def test_session_gap_can_be_allowed_without_bypassing_candle_validation():
 def test_market_specific_history_windows_cover_session_based_bar_counts():
     assert history_days_for_market("us_equity", "15m") == 7
     assert history_days_for_market("india_equity", "1h") == 30
+    assert history_days_for_market("us_equity", "4h") == 60
     assert history_days_for_market("forex", "15m") == 3
     assert history_days_for_market("precious_metals", "15m") == 2
 
