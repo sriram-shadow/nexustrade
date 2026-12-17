@@ -67,6 +67,8 @@ def test_persona_flattens_selected_timeframe_and_uses_agent_model_override():
     assert loader.variables["technicals"]["timeframe"] == "15m"
     assert "15m" not in loader.variables["technicals"]
     assert router.kwargs["agent_overrides"] == overrides
+    assert router.kwargs["allow_fallback"] is False
+    assert signal.metadata["configured_model"] == "openai/test-model"
 
 
 def test_agent_group_applies_per_agent_override():
