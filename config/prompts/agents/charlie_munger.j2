@@ -35,9 +35,6 @@ No news or macro data was supplied. Do not invent catalysts.
 5. Reject unsupported claims about peaks, central banks, geopolitical events or historical extremes.
 6. If risk/reward cannot be estimated from supplied levels, say so and avoid fabricating one.
 
-Return only JSON:
-{
-  "direction": "strong_buy|buy|hold|sell|strong_sell",
-  "confidence": 0.0,
-  "reasoning": "Risk-first view, strongest failure mode, invalidation evidence and missing inputs."
-}
+Output exactly one compact JSON object. No preamble, markdown, analysis text or code fence.
+Keep reasoning to 60 words maximum:
+{"direction":"strong_buy|buy|hold|sell|strong_sell","confidence":0.0,"reasoning":"Risk-first view, failure mode and missing inputs."}
