@@ -102,7 +102,7 @@ if st.button(
     disabled=not selected_markets or not timeframes,
 ):
     payload = {
-        "symbols": selected_symbols,
+        "symbols": selected_symbols or available_symbols,
         "timeframes": timeframes,
         "max_candidates": max_candidates,
     }
