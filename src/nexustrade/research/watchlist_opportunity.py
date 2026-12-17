@@ -373,7 +373,8 @@ async def scan_watchlist_opportunities(
                 age_minutes = max(
                     0.0, (datetime.now(UTC) - last_closed).total_seconds() / 60.0
                 )
-                if age_minutes > 72 * 60:
+                max_age_hours = {"15m": 24, "1h": 48, "4h": 96}[timeframe]
+                if age_minutes > max_age_hours * 60:
                     result = {
                         "status": "stale_market_data",
                         "timeframe": timeframe,
