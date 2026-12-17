@@ -245,9 +245,14 @@ def test_no_trade_is_excluded_from_directional_accuracy():
     assert result["no_trade_count"] == 1
 
 
-def test_route_assessment_requires_one_known_route():
+def test_route_assessment_requires_one_known_route_and_explicit_identity():
     assert assess_route([])["status"] == "route_unknown"
-    assert assess_route([{"routed_via": "google/model"}, {"routed_via": "google/model"}])["status"] == "stable_route"
+    stable = [{"routed_via": "google/model"}, {"routed_via": "google/model"}]
+    assert assess_route(stable)["status"] == "stable_route_unverified"
+    assert assess_route(stable, "google/model")["status"] == "route_verified"
+    mismatch = assess_route(stable, "nvidia/other")
+    assert mismatch["status"] == "route_mismatch"
+    assert mismatch["actual_route"] == "google/model"
     mixed = assess_route([{"routed_via": "google/model"}, {"routed_via": "nvidia/other"}])
     assert mixed["status"] == "mixed_route"
     assert mixed["routes_seen"] == ["google/model", "nvidia/other"]
