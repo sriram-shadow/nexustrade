@@ -215,14 +215,19 @@ def score(obj, truths):
     return {"cases":total,"valid_responses":valid,"directional_trade_count":trades,"directional_correct":correct_trades,"directional_wrong":trades-correct_trades,"directional_accuracy_pct":round(100*correct_trades/trades,2) if trades else None,"trade_participation_pct":round(100*trades/total,2) if total else 0.0,"no_trade_count":no_trade,"no_trade_rate_pct":round(100*no_trade/total,2) if total else 0.0,"risk_levels_valid_count":valid_risk,"risk_levels_valid_pct":round(100*valid_risk/trades,2) if trades else None,"average_reward_risk":round(sum(rr_values)/len(rr_values),3) if rr_values else None,"directional_confidence_brier":round(brier/confidence_n,4) if confidence_n else None,"details":rows}
 
 
-def assess_route(case_results):
+def assess_route(case_results, expected_route=None):
     routes=[str(x.get("routed_via") or "").strip() for x in case_results]
     if not routes or any(not route for route in routes):
         return {"status":"route_unknown","actual_route":None}
     unique=sorted(set(routes))
     if len(unique)>1:
         return {"status":"mixed_route","actual_route":None,"routes_seen":unique}
-    return {"status":"stable_route","actual_route":unique[0]}
+    actual=unique[0]
+    if expected_route:
+        if actual != expected_route.strip():
+            return {"status":"route_mismatch","actual_route":actual,"expected_route":expected_route.strip()}
+        return {"status":"route_verified","actual_route":actual,"expected_route":expected_route.strip()}
+    return {"status":"stable_route_unverified","actual_route":actual}
 
 def call_model(client, model, prompt, timeout):
     started=time.monotonic()
@@ -252,6 +257,7 @@ def main():
     ap.add_argument("--rescan",action="store_true",help="Reset only selected model records before rerunning.")
     ap.add_argument("--continue-after-error",action="store_true")
     ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases (default 10; use 100+ for a larger screen).")
+    ap.add_argument("--expected-route",help="Exact X-Routed-Via value expected for every case; required to mark a run ranking-eligible.")
     args=ap.parse_args()
     if args.case_count < 1: ap.error("--case-count must be at least 1.")
     try: selected_models=select_models(args.models)
@@ -279,7 +285,7 @@ def main():
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
-            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="stable_route" and len(existing.get("case_results",[]))==len(cases) and not args.rescan:
+            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="route_verified" and len(existing.get("case_results",[]))==len(cases) and not args.rescan:
                 print("[skip]",model,"already evaluated on stable route with matching case count"); continue
             if args.rescan or not existing:
                 rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown",
@@ -293,10 +299,10 @@ def main():
                 rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown","case_results":[],"evaluation":None}
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status")=="parsed"}
-            route_info=assess_route(rec.get("case_results",[])) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            route_info=assess_route(rec.get("case_results",[]),args.expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             failed=False
-            if route_info["status"] in ("mixed_route","route_unknown") and rec.get("case_results"):
+            if route_info["status"] in ("mixed_route","route_unknown","route_mismatch") and rec.get("case_results"):
                 print("[stop]",model,"existing results have no single verified route; use --rescan after fixing gateway routing")
                 failed=True
             for case,prompt in zip(cases,prompts):
@@ -318,13 +324,13 @@ def main():
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
                 print(" ",cid,item["status"],"HTTP",item.get("http_status"),"route",item.get("routed_via") or "unknown")
-                route_info=assess_route(rec.get("case_results",[]))
+                route_info=assess_route(rec.get("case_results",[]),args.expected_route)
                 rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
-                if route_info["status"]=="mixed_route":
+                if route_info["status"] in ("mixed_route","route_mismatch"):
                     failed=True
-                    print("[stop] actual provider/model route changed; candidate marked mixed_route and excluded from ranking.")
+                    print("[stop] actual provider/model route is mixed or does not match --expected-route; candidate excluded from ranking.")
                     break
                 if route_info["status"]=="route_unknown":
                     failed=True
@@ -336,11 +342,12 @@ def main():
                     break
             predictions=[{"case_id":x["case_id"],**x["prediction"]} for x in rec["case_results"] if x.get("status")=="parsed" and isinstance(x.get("prediction"),dict)]
             rec["evaluation"]=score({"cases":predictions},truths)
-            route_info=assess_route(rec.get("case_results",[])) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            route_info=assess_route(rec.get("case_results",[]),args.expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             complete=(len(rec["case_results"])==len(cases) and all(x.get("status")=="parsed" for x in rec["case_results"]))
-            rec["eligible_for_ranking"]=bool(complete and route_info["status"]=="stable_route")
-            rec["status"]="evaluated" if rec["eligible_for_ranking"] else route_info["status"] if route_info["status"] in ("mixed_route","route_unknown") else "partial"
+            rec["expected_route"]=args.expected_route
+            rec["eligible_for_ranking"]=bool(complete and route_info["status"]=="route_verified")
+            rec["status"]="evaluated" if rec["eligible_for_ranking"] else route_info["status"] if route_info["status"] in ("mixed_route","route_unknown","route_mismatch") else "stable_route_unverified" if complete and route_info["status"]=="stable_route_unverified" else "partial"
             payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             save(args.output,payload)
             if failed and not args.continue_after_error: break
