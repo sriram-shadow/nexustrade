@@ -13,6 +13,16 @@ API_URL = os.environ.get("NEXUSTRADE_API_URL", "http://localhost:8085").rstrip("
 CONFIG_PATH = Path(os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml"))
 
 
+def _get(path: str, timeout: float = 10.0) -> dict:
+    try:
+        response = httpx.get(f"{API_URL}{path}", timeout=timeout)
+        if response.status_code >= 400:
+            return {"_error": f"{response.status_code}: {response.text[:700]}"}
+        return response.json()
+    except httpx.HTTPError as exc:
+        return {"_error": f"Could not reach NexusTrade API at {API_URL}: {exc}"}
+
+
 def _post(path: str, payload: dict, timeout: float = 300.0) -> dict:
     try:
         response = httpx.post(f"{API_URL}{path}", json=payload, timeout=timeout)
@@ -94,6 +104,63 @@ max_candidates = st.slider(
     value=2,
     help="The heuristic scanner checks every selected symbol; only the top candidates use AI tokens.",
 )
+
+st.subheader("Background live monitor")
+st.caption(
+    "This scanner runs independently of the trading loop. It repeats market-data "
+    "screening and AI review at the chosen interval; it never places orders."
+)
+monitor_interval = st.select_slider(
+    "Scan interval",
+    options=[300, 600, 900, 1800, 3600],
+    value=900,
+    format_func=lambda seconds: f"{seconds // 60} minutes",
+)
+monitor_cols = st.columns(3)
+if monitor_cols[0].button("Start background monitor", use_container_width=True):
+    monitor_result = _post(
+        "/opportunities/monitor/start",
+        {
+            "symbols": selected_symbols or available_symbols,
+            "timeframes": timeframes,
+            "interval_seconds": monitor_interval,
+            "max_candidates": min(max_candidates, 1),
+        },
+        timeout=20,
+    )
+    if "_error" in monitor_result:
+        st.error(monitor_result["_error"])
+    elif monitor_result.get("started"):
+        st.success("Background opportunity monitor started.")
+    else:
+        st.info("The background monitor is already running.")
+if monitor_cols[1].button("Stop background monitor", use_container_width=True):
+    monitor_result = _post("/opportunities/monitor/stop", {}, timeout=20)
+    if "_error" in monitor_result:
+        st.error(monitor_result["_error"])
+    else:
+        st.info("Background monitor stopped." if monitor_result.get("stopped") else "Monitor was not running.")
+if monitor_cols[2].button("Refresh monitor status", use_container_width=True):
+    st.session_state["opportunity_monitor_status"] = _get("/opportunities/monitor/status")
+
+monitor_status = st.session_state.get("opportunity_monitor_status")
+if monitor_status is None:
+    monitor_status = _get("/opportunities/monitor/status")
+    st.session_state["opportunity_monitor_status"] = monitor_status
+if "_error" not in monitor_status:
+    status_cols = st.columns(3)
+    status_cols[0].metric("Monitor", "Running" if monitor_status.get("active") else "Stopped")
+    status_cols[1].metric("Completed scans", monitor_status.get("scan_count", 0))
+    status_cols[2].metric("Interval", f"{monitor_status.get('interval_seconds', 0) // 60} min")
+    st.caption(f"Last scan started: {monitor_status.get('last_scan_at') or 'Not yet scanned'}")
+    if monitor_status.get("last_error"):
+        st.warning(monitor_status["last_error"])
+    if monitor_status.get("last_result"):
+        st.session_state["watchlist_opportunity_result"] = monitor_status["last_result"]
+else:
+    st.caption("Initialize the runtime to view monitor status.")
+
+st.divider()
 
 if st.button(
     "Scan configured markets",
