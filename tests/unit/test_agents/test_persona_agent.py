@@ -103,6 +103,9 @@ class TestPersonaAgent:
         assert "fundamentals" in signal.reasoning.lower()
         assert signal.agent_name == "warren_buffett"
         assert signal.agent_type == "persona"
+        assert router.complete.await_args.kwargs["response_format"] == {
+            "type": "json_object"
+        }
 
     @pytest.mark.asyncio
     async def test_analyze_markdown_json(self) -> None:
