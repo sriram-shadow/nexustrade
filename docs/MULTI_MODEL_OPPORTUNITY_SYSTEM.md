@@ -21,7 +21,7 @@ The scanner reads symbols from `config/demo.yaml`, not from a hard-coded second 
 
 Supported timeframes in this first scanner release are 15m, 1h and 4h. The scanner can check up to 20 configured symbols in one request. Provider failures are isolated per symbol/timeframe so one unavailable feed does not discard all other results.
 
-Only closed candles are used. The latest closed candle must be no more than 72 hours old. Scheduled overnight/weekend/session closures are not automatically treated as missing candles because this first version does not contain exchange calendars. Results explicitly disclose that limitation. Provider OHLC validation still applies.
+Only closed candles are used. The latest closed candle must be no more than 24 hours old for 15m, 48 hours for 1h, or 96 hours for 4h. Scheduled overnight/weekend/session closures are not automatically treated as missing candles because this first version does not contain exchange calendars. Results explicitly disclose that limitation. Provider OHLC validation still applies.
 
 The heuristic screen checks EMA20/EMA50 trend, RSI14, ATR14, pullback/retest and prior-20-candle breakout conditions. Its 0-100 score is a ranking heuristic, **not a probability** and not evidence of a profitable strategy.
 
