@@ -421,7 +421,7 @@ def main():
                     failed=True
                     print("[stop] X-Routed-Via missing; refusing to continue an unverifiable benchmark.")
                     break
-                if item["status"] in ("rate_limited","service_unavailable","connection_error"):
+                if item["status"] in ("rate_limited","service_unavailable","connection_error","http_error","invalid_response"):
                     failed=True
                     print("Stopping after gateway/provider failure; completed cases are checkpointed.")
                     break
