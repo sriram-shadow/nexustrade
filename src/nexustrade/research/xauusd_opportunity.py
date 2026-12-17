@@ -45,6 +45,14 @@ def _normalize_bars(bars: list[Any], timeframe: str) -> list[dict[str, Any]]:
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"Invalid {field} in OHLC data.")
             candle[field] = value
+        try:
+            volume = _value(raw, "volume")
+            candle["volume"] = (
+                float(volume) if volume is not None and math.isfinite(float(volume))
+                and float(volume) >= 0 else 0.0
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            candle["volume"] = 0.0
         if candle["high"] < max(candle["open"], candle["close"], candle["low"]):
             raise ValueError("Inconsistent candle high.")
         if candle["low"] > min(candle["open"], candle["close"], candle["high"]):
