@@ -130,7 +130,18 @@ class PersonaAgent(AgentInterface):
             )
             text = (response.get("content", response.get("text", str(response)))
                     if isinstance(response, dict) else str(response))
-            return _parse_signal_response(str(text), self._agent_name)
+            signal = _parse_signal_response(str(text), self._agent_name)
+            channel_config = self._llm_router.get_channel_config("fast")
+            configured_model = self._llm_overrides.get(
+                "model", getattr(channel_config, "model", None)
+            )
+            signal.metadata = {
+                **(signal.metadata or {}),
+                "configured_model": configured_model,
+                "model_override_active": bool(self._llm_overrides),
+                "fallback_allowed": not bool(self._llm_overrides),
+            }
+            return signal
         except Exception as exc:
             logger.exception("Error in %s analyze", self._agent_name)
             return AgentSignal(
