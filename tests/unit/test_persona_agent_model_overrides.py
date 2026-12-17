@@ -49,6 +49,7 @@ def _context():
         ohlcv={"15m": [_Bar()]},
         news=[],
         fundamentals={},
+        config={"market": "forex"},
     )
 
 
@@ -66,6 +67,7 @@ def test_persona_flattens_selected_timeframe_and_uses_agent_model_override():
     assert loader.variables["technicals"]["rsi"] == 58.0
     assert loader.variables["technicals"]["sma_20"] == 3675.0
     assert loader.variables["technicals"]["timeframe"] == "15m"
+    assert loader.variables["market"] == "forex"
     assert "15m" not in loader.variables["technicals"]
     assert router.kwargs["agent_overrides"] == overrides
     assert router.kwargs["allow_fallback"] is False
