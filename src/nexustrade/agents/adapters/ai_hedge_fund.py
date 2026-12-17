@@ -125,6 +125,8 @@ class PersonaAgent(AgentInterface):
                 messages=[{"role": "user", "content": prompt}],
                 channel="fast",
                 agent_overrides=self._llm_overrides or None,
+                # A model-specific agent must not silently become another model.
+                allow_fallback=not bool(self._llm_overrides),
             )
             text = (response.get("content", response.get("text", str(response)))
                     if isinstance(response, dict) else str(response))
