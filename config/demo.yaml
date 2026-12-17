@@ -66,6 +66,36 @@ agents:
         model: "openai/qwen3.6-27b"
         temperature: 0.1
         max_tokens: 512
+    # Four backup slots are kept disabled until the eight-model qualification
+    # screen identifies reliable alternatives to the four primary candidates.
+    - name: volatility_analyst
+      source: ai_hedge_fund
+      enabled: false
+      llm_override:
+        model: "openai/qwen3.5-397b"
+        temperature: 0.1
+        max_tokens: 512
+    - name: liquidity_analyst
+      source: ai_hedge_fund
+      enabled: false
+      llm_override:
+        model: "openai/gemini-3.5-flash"
+        temperature: 0.1
+        max_tokens: 512
+    - name: macro_analyst
+      source: ai_hedge_fund
+      enabled: false
+      llm_override:
+        model: "openai/mistralaimistral-large-4-1t-a52b"
+        temperature: 0.1
+        max_tokens: 512
+    - name: trade_quality_analyst
+      source: ai_hedge_fund
+      enabled: false
+      llm_override:
+        model: "openai/nemotron-3-nano-30b-reasoning"
+        temperature: 0.1
+        max_tokens: 512
     - name: peter_lynch
       source: ai_hedge_fund
       enabled: false
