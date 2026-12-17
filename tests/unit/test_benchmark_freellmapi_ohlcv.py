@@ -18,6 +18,7 @@ from scripts.benchmark_freellmapi_ohlcv import (
     dataset_fingerprint,
     prepare_resume_record,
     expected_route_for,
+    ranking_eligibility,
 )
 
 
@@ -363,3 +364,11 @@ def test_explicit_expected_route_overrides_per_model_file(tmp_path: Path):
         expected_routes=tmp_path / "does-not-exist.json",
     )
     assert expected_route_for("qwen3.8-27b", args) == "provider/pinned-model"
+
+
+
+def test_two_case_screen_is_never_ranking_eligible():
+    assert not ranking_eligibility(True, "route_verified", 2)
+    assert not ranking_eligibility(True, "route_unknown", 10)
+    assert not ranking_eligibility(False, "route_verified", 10)
+    assert ranking_eligibility(True, "route_verified", 10)
