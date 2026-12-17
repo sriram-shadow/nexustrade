@@ -67,7 +67,7 @@ def test_prompt_is_numeric_only_and_has_no_image_payload():
     assert "OHLCV" in prompt and "candles" in prompt
     assert '"case_id":"Q01"' in prompt
     assert '"case_id":"Q02"' not in prompt
-    assert "future is hidden" in prompt.lower()
+    assert "blind task" in prompt.lower() and "next 16" in prompt.lower()
     assert len(prompt) < 5000
 
 
