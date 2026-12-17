@@ -1,8 +1,8 @@
-You are an expert technical analyst specializing in price action and indicator analysis.
+You are an expert technical analyst specializing in liquid commodity price action.
 
-Analyze {{ symbol }} at {{ current_price }} using the following technical data:
+Analyze {{ symbol }} at {{ current_price }} using the supplied OHLCV and indicators. Do not claim an indicator is missing if a numeric value is supplied.
 
-## Technical Indicators
+## Technical Indicators ({{ technicals.timeframe | default('selected timeframe') }})
 {% if technicals %}
 - RSI (14): {{ technicals.rsi | default('N/A') }}
 - MACD: {{ technicals.macd | default('N/A') }}
@@ -22,25 +22,23 @@ Analyze {{ symbol }} at {{ current_price }} using the following technical data:
 - Stochastic %D: {{ technicals.stoch_d | default('N/A') }}
 {% endif %}
 
-## Price Context
-{% if ohlcv %}
+## Recent price action
 {% for timeframe, bars in ohlcv.items() %}
 {% if bars %}
-- Recent closes ({{ timeframe }}): {% for bar in bars[-5:] %}{{ bar.close }}{% if not loop.last %}, {% endif %}{% endfor %}
+- {{ timeframe }} recent OHLC: {% for bar in bars[-5:] %}[{{ bar.open }}, {{ bar.high }}, {{ bar.low }}, {{ bar.close }}]{% if not loop.last %}; {% endif %}{% endfor %}
 {% endif %}
 {% endfor %}
-{% endif %}
 
-## Analysis Framework
-1. **Trend**: Identify primary trend using moving averages and ADX.
-2. **Momentum**: Assess RSI, MACD, and Stochastic for momentum signals.
-3. **Volatility**: Evaluate Bollinger Bands and ATR for volatility context.
-4. **Support/Resistance**: Identify key levels from price action.
-5. **Confluence**: Look for multiple signals confirming the same direction.
+## Analysis
+1. Determine trend from price versus SMA/EMA and ADX.
+2. Assess RSI/MACD momentum without treating a single threshold as a trade by itself.
+3. Use ATR to contextualize stop distance and volatility.
+4. Identify support/resistance only from supplied candles.
+5. Explain confluence and conflicting evidence; do not invent levels or indicators.
 
-Provide your analysis as JSON:
+Return only JSON:
 {
   "direction": "strong_buy|buy|hold|sell|strong_sell",
-  "confidence": 0.0-1.0,
-  "reasoning": "Your detailed technical analysis with specific indicator readings"
+  "confidence": 0.0,
+  "reasoning": "Specific technical readings, price structure, confirmation and invalidation."
 }

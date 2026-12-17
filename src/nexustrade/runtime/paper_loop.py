@@ -203,9 +203,18 @@ class PaperTradingLoop:
         """Instantiate implemented persona agents and deterministic baseline."""
         from nexustrade.agents.adapters.ai_hedge_fund import AIHedgeFundAgentGroup
 
-        enabled_names = [a.name for a in self.config.agents.enabled if a.enabled]
+        enabled_entries = [a for a in self.config.agents.enabled if a.enabled]
+        enabled_names = [a.name for a in enabled_entries]
+        agent_overrides = {
+            entry.name: entry.llm_override
+            for entry in enabled_entries
+            if entry.llm_override
+        }
         group = AIHedgeFundAgentGroup(self.prompt_loader, self.llm_router)
-        persona_agents = group.create_agents(enabled_names=enabled_names or None)
+        persona_agents = group.create_agents(
+            enabled_names=enabled_names or None,
+            agent_overrides=agent_overrides,
+        )
         agents: list[AgentInterface] = list(persona_agents)
         agents.append(_MomentumBaselineAgent())
         return agents

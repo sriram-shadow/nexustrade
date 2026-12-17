@@ -36,15 +36,27 @@ llm:
 
 agents:
   enabled:
+    # Initial multi-model assignments: these passed the basic HELLO_OK screen.
+    # They still require numerical OHLCV qualification before production use.
     - name: warren_buffett
       source: ai_hedge_fund
       enabled: true
+      llm_override:
+        model: "openai/llama-3.3-70b"
+        temperature: 0.2
     - name: charlie_munger
       source: ai_hedge_fund
       enabled: true
+      llm_override:
+        model: "openai/minimax-m3.1-flash"
+        temperature: 0.1
+        max_tokens: 512
     - name: technical_analyst
       source: ai_hedge_fund
       enabled: true
+      llm_override:
+        model: "openai/qwen3.8-27b"
+        temperature: 0.1
     - name: peter_lynch
       source: ai_hedge_fund
       enabled: false
