@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -187,7 +188,7 @@ async def test_background_monitor_scans_once_and_stops_without_trading_loop(monk
         max_candidates=1,
     )
     assert started is True
-    await __import__("asyncio").sleep(0.01)
+    await asyncio.sleep(0.01)
     assert monitor.active is True
     assert monitor.scan_count == 1
     assert calls == [(["AAPL"], ["15m"], 1)]
