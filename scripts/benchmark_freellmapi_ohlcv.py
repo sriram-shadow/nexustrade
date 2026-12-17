@@ -96,9 +96,11 @@ def indicators(hist):
     dx=100*abs(pdi-mdi)/(pdi+mdi or 1e-12)
     return {k:round(v,5) for k,v in {"ema20":ema(cs[-48:],20),"ema50":ema(cs[-48:],50),"rsi14":rsi,"atr14":atr,"plus_di14":pdi,"minus_di14":mdi,"dx14_proxy":dx,"atr_pct":100*atr/cs[-1]}.items()}
 
-def make_cases(data):
+def make_cases(data, count=10):
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError("case count must be a positive integer.")
     first=LOOKBACK-1; last=len(data)-HORIZON-1
-    indices=[round(first+i*(last-first)/9) for i in range(10)]
+    indices=[round(first+i*(last-first)/(count-1)) for i in range(count)] if count > 1 else [round((first+last)/2)]
     cases=[]; truths=[]
     for n,idx in enumerate(indices,1):
         hist=data[idx-LOOKBACK+1:idx+1]; fut=data[idx+1:idx+1+HORIZON]
@@ -181,29 +183,46 @@ def parse_answer(text, expected_case_ids=None):
     return {"cases": rows}
 
 def score(obj, truths):
+    """Report directional skill and participation separately; NO_TRADE is not a directional miss."""
     preds={str(x.get("case_id")):x for x in obj["cases"] if isinstance(x,dict)}
-    rows=[]; action=0; risk=0; brier=0; nconf=0; valid=0
+    rows=[]; trades=0; correct_trades=0; no_trade=0; valid=0
+    valid_risk=0; rr_values=[]; brier=0.0; confidence_n=0
     for t in truths:
         p=preds.get(t["case_id"],{}); d=str(p.get("decision","")).upper()
         try: conf=float(p.get("confidence")); confok=math.isfinite(conf) and 0<=conf<=100
         except (TypeError,ValueError): conf=0; confok=False
         ok=d in ("BUY","SELL","NO_TRADE")
         if ok and confok: valid+=1
-        outcome_to_decision = {"UP": "BUY", "DOWN": "SELL", "FLAT": "NO_TRADE"}
-        correct=d == outcome_to_decision.get(t["outcome"]) and ok
-        action+=int(correct)
-        if ok and confok: brier+=(conf/100-float(correct))**2; nconf+=1
+        directional=d in ("BUY","SELL")
+        if directional: trades+=1
+        if d=="NO_TRADE": no_trade+=1
+        correct=(d=="BUY" and t["outcome"]=="UP") or (d=="SELL" and t["outcome"]=="DOWN")
+        if directional:
+            correct_trades+=int(correct)
+            if confok:
+                brier+=(conf/100-float(correct))**2; confidence_n+=1
         close=t["decision_close"]; sl=p.get("stop_loss"); tp=p.get("take_profit"); rr=None; rv=False
         try:
             sl=float(sl) if sl is not None else None; tp=float(tp) if tp is not None else None
             if d=="BUY" and sl is not None and tp is not None and 0<sl<close<tp: rv=True; rr=(tp-close)/(close-sl)
             if d=="SELL" and sl is not None and tp is not None and 0<tp<close<sl: rv=True; rr=(close-tp)/(sl-close)
-            if d=="NO_TRADE" and sl is None and tp is None: rv=True; risk+=1
-            elif rv: risk+=1 if rr>=1.5 else .5
+            if rv:
+                valid_risk+=1
+                if rr is not None: rr_values.append(rr)
         except (TypeError,ValueError,ZeroDivisionError): pass
-        rows.append({"case_id":t["case_id"],"decision":d or "MISSING","known_outcome":t["outcome"],"change_pct":round(t["change_pct"],4),"correct":correct,"confidence":conf if confok else None,"risk_levels_valid":rv,"reward_risk":round(rr,3) if rr is not None else None,"regime":p.get("regime"),"rationale":p.get("rationale")})
-    total=len(truths); a=100*action/total; r=100*risk/total; c=100*(1-brier/nconf) if nconf else 0; f=100*valid/total
-    return {"score":round(.5*a+.25*r+.15*c+.10*f,2),"components":{"action_accuracy_50pct":round(a,2),"risk_quality_25pct":round(r,2),"confidence_calibration_15pct":round(c,2),"valid_output_10pct":round(f,2)},"correct_actions":action,"cases":total,"details":rows}
+        rows.append({"case_id":t["case_id"],"decision":d or "MISSING","known_outcome":t["outcome"],"change_pct":round(t["change_pct"],4),"directional_trade":directional,"directional_correct":bool(correct) if directional else None,"confidence":conf if confok else None,"risk_levels_valid":rv,"reward_risk":round(rr,3) if rr is not None else None,"regime":p.get("regime"),"rationale":p.get("rationale")})
+    total=len(truths)
+    return {"cases":total,"valid_responses":valid,"directional_trade_count":trades,"directional_correct":correct_trades,"directional_wrong":trades-correct_trades,"directional_accuracy_pct":round(100*correct_trades/trades,2) if trades else None,"trade_participation_pct":round(100*trades/total,2) if total else 0.0,"no_trade_count":no_trade,"no_trade_rate_pct":round(100*no_trade/total,2) if total else 0.0,"risk_levels_valid_count":valid_risk,"risk_levels_valid_pct":round(100*valid_risk/trades,2) if trades else None,"average_reward_risk":round(sum(rr_values)/len(rr_values),3) if rr_values else None,"directional_confidence_brier":round(brier/confidence_n,4) if confidence_n else None,"details":rows}
+
+
+def assess_route(case_results):
+    routes=[str(x.get("routed_via") or "").strip() for x in case_results]
+    if not routes or any(not route for route in routes):
+        return {"status":"route_unknown","actual_route":None}
+    unique=sorted(set(routes))
+    if len(unique)>1:
+        return {"status":"mixed_route","actual_route":None,"routes_seen":unique}
+    return {"status":"stable_route","actual_route":unique[0]}
 
 def call_model(client, model, prompt, timeout):
     started=time.monotonic()
@@ -232,41 +251,56 @@ def main():
     ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all six.")
     ap.add_argument("--rescan",action="store_true",help="Reset only selected model records before rerunning.")
     ap.add_argument("--continue-after-error",action="store_true")
+    ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases (default 10; use 100+ for a larger screen).")
     args=ap.parse_args()
+    if args.case_count < 1: ap.error("--case-count must be at least 1.")
     try: selected_models=select_models(args.models)
     except ValueError as exc: ap.error(str(exc))
-    data=load(args.candles); cases,truths=make_cases(data)
+    data=load(args.candles); cases,truths=make_cases(data,args.case_count)
     prompts=[prompt_for(case) for case in cases]
-    print(f"Valid candles: {len(data)} | blind questions: 10 | lookback: {LOOKBACK} | outcome horizon: {HORIZON}")
+    print(f"Valid candles: {len(data)} | blind questions: {len(cases)} | lookback: {LOOKBACK} | outcome horizon: {HORIZON}")
     print("Future outcomes are evaluator-only. No image data is sent.")
     print(f"Per-case prompt sizes: {min(map(len,prompts)):,}-{max(map(len,prompts)):,} characters; 1 case per request.")
     if args.dry_run:
         print("DRY RUN: zero API calls."); return 0
     if not args.api_key: ap.error("Set NEXUS__LLM__FAST__API_KEY in PowerShell; the key is not stored.")
-    payload={"schema_version":2,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
+    payload={"schema_version":3,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
              "valid_candles":len(data),"method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,
-             "flat_threshold_pct":FLAT_PCT,"requests_per_model":10,"cases_per_request":1,"images_sent":False,"retries":0},
-             "outcomes_private_to_evaluator":truths,"models":[]}
+             "case_count":len(cases),"flat_threshold_pct":FLAT_PCT,"requests_per_model":len(cases),"cases_per_request":1,"images_sent":False,"retries":0,
+             "route_policy":"same non-empty X-Routed-Via value required for every case"},
+             "outcomes_private_to_evaluator":truths,"legacy_results":[],"models":[]}
     if args.output.exists():
         previous=json.loads(args.output.read_text(encoding="utf-8"))
-        payload["models"]=previous.get("models",[])
+        payload["legacy_results"]=previous.get("legacy_results",[])+[x for x in previous.get("models",[]) if x.get("schema_version")!=3]
+        payload["models"]=[x for x in previous.get("models",[]) if x.get("schema_version")==3]
     done={x.get("model_id") for x in payload["models"]}
     print("Selected models:",", ".join(selected_models))
     with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
-            if existing and existing.get("status")=="evaluated" and not args.rescan:
-                print("[skip]",model,"already evaluated"); continue
-            if args.rescan or not existing or existing.get("schema_version")!=2:
-                rec={"schema_version":2,"model_id":model,"tested_at":now(),"status":"partial",
+            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="stable_route" and not args.rescan:
+                print("[skip]",model,"already evaluated on stable route"); continue
+            if args.rescan or not existing:
+                rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown",
                      "case_results":[],"evaluation":None}
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             else:
                 rec=existing
-            completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status") in ("parsed","invalid_model_output")}
+            if rec.get("schema_version")!=3 or (rec.get("case_results") and len(rec.get("case_results"))!=len(cases)):
+                print("[reset]",model,"old schema/case count; preserving it under legacy_results")
+                payload["legacy_results"].append(rec)
+                rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown","case_results":[],"evaluation":None}
+                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+            completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status")=="parsed"}
+            route_info=assess_route(rec.get("case_results",[])) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             failed=False
+            if route_info["status"] in ("mixed_route","route_unknown") and rec.get("case_results"):
+                print("[stop]",model,"existing results have no single verified route; use --rescan after fixing gateway routing")
+                failed=True
             for case,prompt in zip(cases,prompts):
+                if failed: break
                 cid=case["case_id"]
                 if cid in completed: continue
                 print(f"[request] {model} {cid} (one case)",flush=True)
@@ -284,21 +318,37 @@ def main():
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
                 print(" ",cid,item["status"],"HTTP",item.get("http_status"),"route",item.get("routed_via") or "unknown")
+                route_info=assess_route(rec.get("case_results",[]))
+                rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
+                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+                save(args.output,payload)
+                if route_info["status"]=="mixed_route":
+                    failed=True
+                    print("[stop] actual provider/model route changed; candidate marked mixed_route and excluded from ranking.")
+                    break
+                if route_info["status"]=="route_unknown":
+                    failed=True
+                    print("[stop] X-Routed-Via missing; refusing to continue an unverifiable benchmark.")
+                    break
                 if item["status"] in ("rate_limited","service_unavailable","connection_error"):
                     failed=True
-                    if not args.continue_after_error:
-                        print("Stopping this model after gateway/provider failure; completed cases are checkpointed.")
-                        break
+                    print("Stopping after gateway/provider failure; completed cases are checkpointed.")
+                    break
             predictions=[{"case_id":x["case_id"],**x["prediction"]} for x in rec["case_results"] if x.get("status")=="parsed" and isinstance(x.get("prediction"),dict)]
             rec["evaluation"]=score({"cases":predictions},truths)
-            rec["status"]="evaluated" if len(rec["case_results"])==10 and all(x.get("status")=="parsed" for x in rec["case_results"]) else "partial"
+            route_info=assess_route(rec.get("case_results",[])) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
+            complete=(len(rec["case_results"])==len(cases) and all(x.get("status")=="parsed" for x in rec["case_results"]))
+            rec["eligible_for_ranking"]=bool(complete and route_info["status"]=="stable_route")
+            rec["status"]="evaluated" if rec["eligible_for_ranking"] else route_info["status"] if route_info["status"] in ("mixed_route","route_unknown") else "partial"
             payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             save(args.output,payload)
             if failed and not args.continue_after_error: break
     print("Saved:",args.output.resolve())
     print("Research only; no agents, broker, orders, or trading loop invoked.")
     for x in payload["models"]:
-        print(x["model_id"],x["status"],(x.get("evaluation") or {}).get("score"))
+        ev=x.get("evaluation") or {}
+        print(x["model_id"],x["status"],"route=",x.get("actual_route"),"trades=",ev.get("directional_trade_count"),"accuracy=",ev.get("directional_accuracy_pct"),"participation=",ev.get("trade_participation_pct"))
     return 0
 
 if __name__=="__main__": raise SystemExit(main())
