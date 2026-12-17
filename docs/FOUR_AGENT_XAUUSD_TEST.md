@@ -1,108 +1,55 @@
-# Four-agent XAUUSD analysis test
+# Four-model XAUUSD committee
 
-This harness is analysis-only and uses synthetic OHLCV. It does not start the
-trading loop, call the risk engine, broker, or order endpoints, or queue orders.
+This note describes the current test harness. The broader multi-market scanner,
+four-model committee and qualification workflow are documented in
+docs/MULTI_MODEL_OPPORTUNITY_SYSTEM.md.
 
-## Current agent design
+## Analyst allocation
 
-The current demo configuration enables three LLM persona agents plus one
-deterministic Python control:
+The current demo configuration enables four distinct AI personas:
 
-| Agent | Responsibility | Execution |
-|---|---|---|
-| Warren Buffett persona | Macro/regime and patient trend assessment for gold | LLM |
-| Charlie Munger persona | Inversion, trade failure modes and risk assessment | LLM |
-| Technical Analyst | Price action and indicator confluence | LLM |
-| Momentum Baseline | Simple moving-average momentum control | Deterministic Python |
-
-The three personas are separate agents with different prompts and now have
-separate initial model assignments in `config/demo.yaml`:
-
-| Agent | Configured candidate model |
+| Role | Requested model |
 |---|---|
-| Warren Buffett / macro regime | `openai/llama-3.3-70b` |
-| Charlie Munger / risk inversion | `openai/minimax-m3.1-flash` |
-| Technical Analyst | `openai/qwen3.8-27b` |
-| Momentum Baseline | Deterministic Python; no LLM |
+| Macro / market regime | openai/llama-3.3-70b |
+| Risk / inversion | openai/minimax-m3.1-flash |
+| Technical analysis | openai/qwen3.8-27b |
+| Market structure | openai/qwen3.6-27b |
 
-These are three different configured AI models plus one deterministic
-baseline. The assignments passed the earlier basic HELLO_OK screen, but they
-are not yet qualified for numerical chart accuracy. The harness disables
-fallbacks for explicitly overridden agents so one model cannot silently
-masquerade as another. The separate review chair currently uses the shared
-fast-channel model (Qwen 3.8 27B).
+A deterministic Python momentum baseline is a fifth, non-AI control. The review
+chair uses the shared fast-channel Qwen 3.8 model and is not counted as an
+independent AI analyst.
 
-## Per-agent model routing
+These assignments are qualification candidates only. Previous basic HELLO_OK
+responses do not prove numerical chart-analysis skill. MiniMax had a response
+format failure in an earlier synthetic run, and Qwen 3.6 did not return the
+exact basic compliance response. The full candidate qualification must pass
+before any model is trusted.
 
-The runtime now passes each enabled agent's existing `llm_override` config to
-the LLM router. Example syntax (use only after a model has passed the
-FreeLLMAPI route and numerical-chart qualification):
+## Parser and consensus safeguards
 
-```yaml
-agents:
-  enabled:
-    - name: warren_buffett
-      source: ai_hedge_fund
-      enabled: true
-      llm_override:
-        model: "openai/<gateway-model-id>"
-        temperature: 0.2
-    - name: charlie_munger
-      source: ai_hedge_fund
-      enabled: true
-      llm_override:
-        model: "openai/<different-gateway-model-id>"
-        temperature: 0.2
-    - name: technical_analyst
-      source: ai_hedge_fund
-      enabled: true
-      llm_override:
-        model: "openai/<third-gateway-model-id>"
-        temperature: 0.1
-```
+- Persona prompts receive flat indicators for the latest timestamped timeframe.
+- Each persona can use a separate LLM model override.
+- Explicitly overridden agents do not silently fall back to another model.
+- The response parser requires direction, finite confidence in [0,1], and
+  non-empty reasoning. Malformed responses are flagged and excluded from votes.
+- A failed agent is not a HOLD vote and cannot be described as agreeing.
+- The deterministic baseline is reported separately from the four AI analysts.
+- The weighted-confidence aggregator is a diagnostic vote, not a debate.
+- A separate review-chair request receives the opinions and chart evidence.
+- The review chair is not a fifth independent model.
 
-The override is a LiteLLM parameter override. The configured fast channel's
-gateway URL and API key remain in effect unless explicitly overridden. Do not
-copy API keys into YAML or commit them.
+## Research-only safety
 
-Earlier discovery screening found these three candidates returned the exact
-simple compliance response: Qwen 3.8 27B, Llama 3.3 70B and MiniMax M3.1 Flash.
-That is only a basic connectivity/instruction-following screen; none should be
-described as numerically qualified until it completes the OHLCV benchmark and
-the actual upstream route is confirmed. The first Qwen chart benchmark was
-interrupted by an upstream rate-limit/provider error after two cases.
+The synthetic chart test does not start the trading loop, call the risk engine,
+call the broker, or create/queue orders. The multi-market opportunity scanner
+also does not create orders. Existing paper-only and manual-approval protections
+remain unchanged.
 
-## Data and review fixes
+A valid four-model committee result is not evidence of profitability and is not
+permission to enable live trading.
 
-- Persona prompts now receive a flat indicator object for the most recently
-  timestamped timeframe, matching the template contract.
-- Buffett- and Munger-inspired roles are reframed for tradable gold prices;
-  prompts prohibit unsupported historical-high and macro-catalyst claims.
-- The synthetic chart computes SMA, EMA, RSI and ATR from the exact same
-  64 OHLCV bars. The report uses those computed values rather than unrelated
-  hand-entered indicators.
-- The harness runs each initial agent sequentially to avoid a request burst.
-- Persona parsing scans for complete nested JSON objects and preserves a
-  bounded raw-response excerpt when parsing fails.
-- The MiniMax risk analyst is instructed to return concise JSON and has a
-  smaller output-token budget.
-- A separate review request receives all four records, but failed or
-  unparsable agents are explicitly marked as non-votes. The review status is
-  `partial` whenever any agent fails; it cannot claim a valid four-agent
-  consensus. The report lists aggregator inclusions and exclusions.
-- The review chair receives the latest five OHLC candles so it can check
-  specific price-action claims rather than relying only on indicator summaries.
-- The review request currently uses the configured fast-channel model unless
-  separately routed in a future change. It is a review stage, not evidence of
-  four different model providers.
+## Qualification
 
-## Run
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests\unit\test_persona_agent_model_overrides.py -q
-.\.venv\Scripts\python.exe .\scripts\test_four_agent_synthetic_chart.py
-```
-
-A successful run must return all configured agents, parse every agent response,
-and produce a valid structured review. This synthetic exercise is not evidence
-of profitability and must not be used to enable live trading.
+Use the eight-model two-case screen, then the deeper blind benchmark for the
+best four. Follow the commands and limitations in
+docs/MULTI_MODEL_OPPORTUNITY_SYSTEM.md.
