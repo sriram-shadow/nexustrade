@@ -321,10 +321,12 @@ def main():
     ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases. Each dataset/case-count combination has its own resumable run.")
     ap.add_argument("--expected-route",help="One exact X-Routed-Via value to apply to every selected model.")
     ap.add_argument("--expected-routes",type=Path,default=Path("config/freellmapi_candidate_routes.json"),help="JSON map of model ID to expected X-Routed-Via route.")
-    ap.add_argument("--delay-seconds",type=float,default=3.0,help="Pause between individual API requests to reduce gateway bursts.")
+    ap.add_argument("--delay-seconds",type=float,default=5.0,help="Pause between individual API requests to reduce gateway bursts.")
+    ap.add_argument("--model-delay-seconds",type=float,default=10.0,help="Pause between models during a multi-model screen.")
     args=ap.parse_args()
     if args.case_count < 1: ap.error("--case-count must be at least 1.")
     if args.delay_seconds < 0: ap.error("--delay-seconds cannot be negative.")
+    if args.model_delay_seconds < 0: ap.error("--model-delay-seconds cannot be negative.")
     try: selected_models=select_models(args.models)
     except ValueError as exc: ap.error(str(exc))
     data=load(args.candles); cases,truths=make_cases(data,args.case_count)
@@ -353,7 +355,9 @@ def main():
     print("Selected models:",", ".join(selected_models))
     with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
-        for model in selected_models:
+        for model_index, model in enumerate(selected_models):
+            if model_index and args.model_delay_seconds:
+                time.sleep(args.model_delay_seconds)
             expected_route = expected_route_for(model, args)
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
             if args.rescan:
@@ -420,8 +424,18 @@ def main():
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             complete=(len(rec["case_results"])==len(cases) and all(x.get("status")=="parsed" for x in rec["case_results"]))
             rec["expected_route"]=expected_route
-            rec["eligible_for_ranking"]=bool(complete and route_info["status"]=="route_verified")
-            rec["status"]="evaluated" if rec["eligible_for_ranking"] else route_info["status"] if route_info["status"] in ("mixed_route","route_unknown","route_mismatch") else "stable_route_unverified" if complete and route_info["status"]=="stable_route_unverified" else "partial"
+            sample_sufficient = len(cases) >= 10
+            rec["ranking_sample_sufficient"] = sample_sufficient
+            rec["eligible_for_ranking"] = bool(
+                complete and route_info["status"] == "route_verified" and sample_sufficient
+            )
+            rec["status"] = (
+                "evaluated" if rec["eligible_for_ranking"]
+                else "screened_insufficient_sample" if complete and route_info["status"] == "route_verified"
+                else route_info["status"] if route_info["status"] in ("mixed_route", "route_unknown", "route_mismatch")
+                else "stable_route_unverified" if complete and route_info["status"] == "stable_route_unverified"
+                else "partial"
+            )
             payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
             save(args.output,payload)
             if failed and not args.continue_after_error: break
