@@ -130,7 +130,9 @@ if monitor_cols[0].button("Start background monitor", use_container_width=True):
     )
     if "_error" in monitor_result:
         st.error(monitor_result["_error"])
-    elif monitor_result.get("started"):
+    else:
+        st.session_state["opportunity_monitor_status"] = monitor_result
+    if "_error" not in monitor_result and monitor_result.get("started"):
         st.success("Background opportunity monitor started.")
     else:
         st.info("The background monitor is already running.")
@@ -139,6 +141,7 @@ if monitor_cols[1].button("Stop background monitor", use_container_width=True):
     if "_error" in monitor_result:
         st.error(monitor_result["_error"])
     else:
+        st.session_state["opportunity_monitor_status"] = monitor_result
         st.info("Background monitor stopped." if monitor_result.get("stopped") else "Monitor was not running.")
 if monitor_cols[2].button("Refresh monitor status", use_container_width=True):
     st.session_state["opportunity_monitor_status"] = _get("/opportunities/monitor/status")
