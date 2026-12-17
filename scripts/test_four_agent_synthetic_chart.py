@@ -135,9 +135,9 @@ async def main() -> int:
     agents = [*personas, _MomentumBaselineAgent()]
     context = build_synthetic_context()
 
-    signals = await AgentExecutor(mode=config.agents.execution_mode).execute(
-        agents, context
-    )
+    # Run model-backed agents sequentially to avoid a burst of simultaneous
+    # gateway requests during qualification. Production remains parallel.
+    signals = await AgentExecutor(mode="sequential").execute(agents, context)
     composite = SignalAggregator(
         mode=config.agents.aggregation_mode,
         min_confidence=config.agents.min_confidence,
@@ -165,7 +165,8 @@ async def main() -> int:
         "configured_fast_model": config.llm.fast.model,
         "configured_fast_provider": config.llm.fast.provider,
         "fallbacks_disabled_for_test": True,
-        "execution_mode": config.agents.execution_mode,
+        "test_execution_mode": "sequential",
+        "configured_runtime_execution_mode": config.agents.execution_mode,
         "aggregation_mode": config.agents.aggregation_mode,
         "minimum_confidence": config.agents.min_confidence,
         "agents_expected": [agent.name for agent in agents],
