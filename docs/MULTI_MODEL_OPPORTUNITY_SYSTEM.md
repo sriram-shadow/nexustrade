@@ -61,11 +61,14 @@ The weighted-confidence aggregator is retained as a diagnostic summary. It is no
 
 Start the backend and dashboard using the existing project commands. Open the Streamlit page **NexusTrade Opportunity Scanner**.
 
-The page allows market, symbol, timeframe and candidate-limit selection. Initialize the paper runtime first; initialization does not start the trading loop.
+The page allows market, symbol, timeframe and candidate-limit selection. It supports both one-shot scans and a background monitor. The monitor defaults to a 15-minute interval, reviews at most one candidate per cycle by default, and runs independently of the trading loop. It continues if the dashboard page is closed, but it is process-local and stops when the backend restarts. The stop control cancels an in-progress research scan. Initialize the paper runtime first; initialization does not start the trading loop.
 
 API endpoint:
 
-- `POST /opportunities/scan-watchlist`
+- `POST /opportunities/scan-watchlist` — one-shot scan
+- `POST /opportunities/monitor/start` — start continuous background scanning
+- `POST /opportunities/monitor/stop` — cancel the background scanner
+- `GET /opportunities/monitor/status` — inspect scan count and latest result
 - Body example:
 
 ```json
