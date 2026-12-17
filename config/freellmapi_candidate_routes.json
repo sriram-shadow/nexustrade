@@ -1,0 +1,10 @@
+{
+  "qwen3.8-27b": "groq/qwen/qwen3.8-27b",
+  "qwen3.6-27b": "ovh/Qwen3.6-27B",
+  "qwen3.5-397b": "ovh/Qwen3.5-397B-A17B",
+  "gemini-3.5-flash": "google/gemini-3.5-flash",
+  "minimax-m3.1-flash": "nvidia/minimaxai/minimax-m3.1-flash",
+  "mistralaimistral-large-4-1t-a52b": "nvidia/mistralai/mistral-large-4-1t-a52b",
+  "llama-3.3-70b": "ovh/Meta-Llama-3_3-70B-Instruct",
+  "nemotron-3-nano-30b-reasoning": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+}

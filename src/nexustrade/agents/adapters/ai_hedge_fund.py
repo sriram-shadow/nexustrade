@@ -1,14 +1,13 @@
 """AI Hedge Fund persona agent adapter.
 
-Creates persona agents inspired by the ai-hedge-fund project. Each persona
-agent uses a Jinja2 prompt template and an LLM to produce a trading signal
-from the perspective of a famous investor.
+Each persona has a role-specific prompt and may use an independently configured
+LLM model through AgentEntry.llm_override.
 """
-
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -20,50 +19,25 @@ logger = logging.getLogger(__name__)
 
 
 def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
-    """Parse an LLM JSON response into an AgentSignal.
+    """Parse and validate a strict structured agent response.
 
-    Handles markdown code blocks (```json ... ```) and bare JSON.
-    Returns a HOLD signal with low confidence on parse failure.
+    A malformed response is a failed agent, not a low-confidence HOLD vote.
     """
-    # Strip markdown code fences if present
-    cleaned = re.sub(r"```(?:json)?\s*", "", text)
-    cleaned = cleaned.strip().rstrip("`")
+    cleaned = re.sub(r"```(?:json)?\s*", "", text, flags=re.IGNORECASE).strip().rstrip("`")
+    data = None
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(cleaned):
+        if character != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(cleaned[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict):
+            data = candidate
+            break
 
-    try:
-        data = json.loads(cleaned)
-    except json.JSONDecodeError:
-        # Try to find JSON object in text
-        match = re.search(r"\{[^{}]*\}", cleaned, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group())
-            except json.JSONDecodeError:
-                logger.warning(
-                    "Failed to parse JSON from %s response, returning HOLD",
-                    agent_name,
-                )
-                return AgentSignal(
-                    direction=SignalDirection.HOLD,
-                    confidence=0.1,
-                    reasoning=f"Failed to parse LLM response: {text[:200]}",
-                    agent_name=agent_name,
-                    agent_type="persona",
-                )
-        else:
-            logger.warning(
-                "No JSON found in %s response, returning HOLD",
-                agent_name,
-            )
-            return AgentSignal(
-                direction=SignalDirection.HOLD,
-                confidence=0.1,
-                reasoning=f"No JSON found in LLM response: {text[:200]}",
-                agent_name=agent_name,
-                agent_type="persona",
-            )
-
-    # Extract fields with safe defaults
-    raw_direction = str(data.get("direction", "hold")).lower().strip()
+    error = None
     direction_map = {
         "strong_buy": SignalDirection.STRONG_BUY,
         "buy": SignalDirection.BUY,
@@ -73,43 +47,60 @@ def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
         "bullish": SignalDirection.BUY,
         "bearish": SignalDirection.SELL,
     }
-    direction = direction_map.get(raw_direction, SignalDirection.HOLD)
+    if not isinstance(data, dict):
+        error = "no_valid_json_object"
+    elif str(data.get("direction", "")).lower().strip() not in direction_map:
+        error = "missing_or_invalid_direction"
+    elif (
+        isinstance(data.get("confidence"), bool)
+        or not isinstance(data.get("confidence"), (int, float))
+        or not math.isfinite(float(data["confidence"]))
+        or not 0.0 <= float(data["confidence"]) <= 1.0
+    ):
+        error = "missing_or_invalid_confidence"
+    elif not isinstance(data.get("reasoning"), str) or not data["reasoning"].strip():
+        error = "missing_or_invalid_reasoning"
+    elif not isinstance(data.get("metadata", {}), dict):
+        error = "metadata_must_be_object"
 
-    raw_confidence = data.get("confidence", 0.5)
-    try:
-        confidence = float(raw_confidence)
-        confidence = max(0.0, min(1.0, confidence))
-    except (TypeError, ValueError):
-        confidence = 0.5
+    if error:
+        logger.warning(
+            "Rejected %s response: %s (length=%d)",
+            agent_name, error, len(text),
+        )
+        return AgentSignal(
+            direction=SignalDirection.HOLD,
+            confidence=0.1,
+            reasoning=f"Invalid LLM response ({error}); excluded from consensus.",
+            agent_name=agent_name,
+            agent_type="persona",
+            metadata={
+                "parse_error": True,
+                "parse_error_reason": error,
+                "raw_response_length": len(text),
+                "raw_response_excerpt": text[:1000],
+            },
+        )
 
-    reasoning = str(data.get("reasoning", data.get("analysis", "")))
-
+    direction = direction_map[str(data["direction"]).lower().strip()]
     return AgentSignal(
         direction=direction,
-        confidence=confidence,
-        reasoning=reasoning,
+        confidence=float(data["confidence"]),
+        reasoning=data["reasoning"].strip(),
         agent_name=agent_name,
         agent_type="persona",
         metadata=data.get("metadata", {}),
     )
 
-
 class PersonaAgent(AgentInterface):
-    """A single persona agent that mimics a famous investor's analysis style.
+    """LLM persona with an optional per-agent LiteLLM parameter override."""
 
-    Uses a Jinja2 template for the system/user prompt and routes through
-    an LLM to produce trading signals.
-    """
-
-    def __init__(
-        self,
-        agent_name: str,
-        prompt_loader: PromptLoader,
-        llm_router: Any,
-    ) -> None:
+    def __init__(self, agent_name: str, prompt_loader: PromptLoader,
+                 llm_router: Any, llm_overrides: dict[str, Any] | None = None) -> None:
         self._agent_name = agent_name
         self._prompt_loader = prompt_loader
         self._llm_router = llm_router
+        self._llm_overrides = dict(llm_overrides or {})
 
     @property
     def name(self) -> str:
@@ -121,135 +112,107 @@ class PersonaAgent(AgentInterface):
 
     def get_capabilities(self) -> dict[str, Any]:
         return {
-            "requires_vision": False,
-            "requires_gpu": False,
+            "requires_vision": False, "requires_gpu": False,
             "llm_channel": "fast",
-            "supported_markets": [
-                "us_equity",
-                "crypto",
-                "forex",
-                "india_equity",
-            ],
+            "supported_markets": ["us_equity", "crypto", "forex",
+                                  "india_equity", "precious_metals"],
+            "model_override_configured": bool(self._llm_overrides),
         }
 
     async def analyze(self, context: MarketContext) -> AgentSignal:
-        """Produce a trading signal by rendering the persona prompt and calling the LLM."""
+        """Render the most recent timeframe's flat indicators and call its model."""
         try:
-            # Prepare template variables from context
-            technicals_dict = {
-                tf: ind.to_dict() if hasattr(ind, "to_dict") else str(ind)
-                for tf, ind in context.technicals.items()
-            }
+            selected_tf = None
+            selected_indicators: dict[str, Any] = {}
+            if context.technicals:
+                # Indicator dictionaries are normally keyed by timeframe;
+                # select the most recently timestamped set and flatten it for
+                # legacy templates that read technicals.rsi / technicals.sma_20.
+                selected_tf, indicator_obj = max(
+                    context.technicals.items(),
+                    key=lambda item: str(getattr(item[1], "timestamp", "")),
+                )
+                selected_indicators = (
+                    indicator_obj.to_dict()
+                    if hasattr(indicator_obj, "to_dict")
+                    else dict(indicator_obj)
+                )
+                selected_indicators["timeframe"] = selected_tf
+
             ohlcv_dict = {
-                tf: [bar.to_dict() if hasattr(bar, "to_dict") else str(bar) for bar in bars]
+                tf: [bar.to_dict() if hasattr(bar, "to_dict") else str(bar)
+                     for bar in bars]
                 for tf, bars in context.ohlcv.items()
             }
             news_list = [
                 item.to_dict() if hasattr(item, "to_dict") else str(item)
                 for item in context.news
             ]
-
             prompt = self._prompt_loader.render_agent_prompt(
-                self._agent_name,
-                symbol=context.symbol,
+                self._agent_name, symbol=context.symbol,
+                market=(getattr(context, "config", {}) or {}).get("market", "unknown"),
                 current_price=context.current_price,
-                technicals=technicals_dict,
-                fundamentals=context.fundamentals,
-                news=news_list,
-                ohlcv=ohlcv_dict,
+                technicals=selected_indicators, fundamentals=context.fundamentals,
+                news=news_list, ohlcv=ohlcv_dict,
             )
-
             response = await self._llm_router.complete(
                 messages=[{"role": "user", "content": prompt}],
                 channel="fast",
+                agent_overrides=self._llm_overrides or None,
+                # A model-specific agent must not silently become another model.
+                allow_fallback=not bool(self._llm_overrides),
+                response_format={"type": "json_object"},
             )
-
-            # Extract text from response (handle str or dict)
-            if isinstance(response, dict):
-                text = response.get("content", response.get("text", str(response)))
-            else:
-                text = str(response)
-
-            return _parse_signal_response(str(text), self._agent_name)
-
-        except FileNotFoundError:
-            logger.warning(
-                "Prompt template not found for %s, returning HOLD",
-                self._agent_name,
+            text = (response.get("content", response.get("text", str(response)))
+                    if isinstance(response, dict) else str(response))
+            signal = _parse_signal_response(str(text), self._agent_name)
+            get_channel_config = getattr(self._llm_router, "get_channel_config", None)
+            channel_config = get_channel_config("fast") if get_channel_config else None
+            configured_model = self._llm_overrides.get(
+                "model", getattr(channel_config, "model", None)
             )
-            return AgentSignal(
-                direction=SignalDirection.HOLD,
-                confidence=0.1,
-                reasoning=f"Prompt template not found for {self._agent_name}",
-                agent_name=self._agent_name,
-                agent_type="persona",
-            )
-        except Exception as e:
+            signal.metadata = {
+                **(signal.metadata or {}),
+                "configured_model": configured_model,
+                "model_override_active": bool(self._llm_overrides),
+                "fallback_allowed": not bool(self._llm_overrides),
+            }
+            return signal
+        except Exception as exc:
             logger.exception("Error in %s analyze", self._agent_name)
             return AgentSignal(
-                direction=SignalDirection.HOLD,
-                confidence=0.1,
-                reasoning=f"Error during analysis: {e}",
-                agent_name=self._agent_name,
-                agent_type="persona",
+                direction=SignalDirection.HOLD, confidence=0.1,
+                reasoning=f"Error during analysis: {exc}",
+                agent_name=self._agent_name, agent_type="persona",
             )
 
 
 class AIHedgeFundAgentGroup:
-    """Factory that creates persona agents inspired by ai-hedge-fund.
+    """Factory for configured persona agents."""
 
-    Provides all 18 persona agents, or a filtered subset based on
-    configuration.
-    """
-
-    AGENTS: list[str] = [
-        "warren_buffett",
-        "charlie_munger",
-        "technical_analyst",
-        "ben_graham",
-        "peter_lynch",
-        "cathie_wood",
-        "stanley_druckenmiller",
-        "ray_dalio",
-        "george_soros",
-        "carl_icahn",
-        "bill_ackman",
-        "david_tepper",
-        "joel_greenblatt",
-        "seth_klarman",
-        "michael_burry",
-        "howard_marks",
-        "jim_simons",
-        "aswath_damodaran",
+    AGENTS = [
+        "warren_buffett", "charlie_munger", "technical_analyst", "ben_graham",
+        "peter_lynch", "cathie_wood", "stanley_druckenmiller", "ray_dalio",
+        "george_soros", "carl_icahn", "bill_ackman", "david_tepper",
+        "market_structure_analyst", "volatility_analyst", "liquidity_analyst",
+        "macro_analyst", "trade_quality_analyst",
+        "joel_greenblatt", "seth_klarman", "michael_burry", "howard_marks",
+        "jim_simons", "aswath_damodaran",
     ]
 
-    def __init__(
-        self,
-        prompt_loader: PromptLoader,
-        llm_router: Any,
-    ) -> None:
+    def __init__(self, prompt_loader: PromptLoader, llm_router: Any) -> None:
         self._prompt_loader = prompt_loader
         self._llm_router = llm_router
 
     def create_agents(
-        self,
-        enabled_names: list[str] | None = None,
+        self, enabled_names: list[str] | None = None,
+        agent_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> list[PersonaAgent]:
-        """Create PersonaAgent instances for the specified (or all) persona names.
-
-        Args:
-            enabled_names: List of persona names to enable. If None, all 18 are created.
-
-        Returns:
-            List of PersonaAgent instances.
-        """
+        """Create enabled personas and apply their optional LLM overrides."""
         names = enabled_names if enabled_names is not None else self.AGENTS
+        overrides = agent_overrides or {}
         return [
-            PersonaAgent(
-                agent_name=name,
-                prompt_loader=self._prompt_loader,
-                llm_router=self._llm_router,
-            )
-            for name in names
-            if name in self.AGENTS
+            PersonaAgent(name, self._prompt_loader, self._llm_router,
+                         llm_overrides=overrides.get(name))
+            for name in names if name in self.AGENTS
         ]

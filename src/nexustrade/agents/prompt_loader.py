@@ -75,6 +75,8 @@ class PromptLoader:
 
         Looks for template at agents/{agent_name}.j2
         """
+        # OHLCV is optional for legacy callers and prompts without candle sections.
+        variables.setdefault("ohlcv", {})
         return self.render(f"agents/{agent_name}.j2", **variables)
 
     def render_debate_prompt(

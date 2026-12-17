@@ -74,6 +74,7 @@ class LLMRouter:
         messages: list[dict[str, str]],
         channel: str = FAST,
         agent_overrides: dict[str, Any] | None = None,
+        allow_fallback: bool = True,
         **kwargs: Any,
     ) -> str:
         """Send a completion request through the specified channel.
@@ -99,6 +100,10 @@ class LLMRouter:
             return await self._call_llm(params, messages)
         except Exception as e:
             logger.warning("Primary LLM (%s) failed: %s", channel, e)
+            if not allow_fallback:
+                raise RuntimeError(
+                    f"Primary LLM provider failed for channel '{channel}'"
+                ) from e
 
         # Try fallbacks
         for fallback_config in self._fallbacks:
