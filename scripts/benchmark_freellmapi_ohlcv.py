@@ -279,8 +279,8 @@ def main():
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
-            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="stable_route" and not args.rescan:
-                print("[skip]",model,"already evaluated on stable route"); continue
+            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="stable_route" and len(existing.get("case_results",[]))==len(cases) and not args.rescan:
+                print("[skip]",model,"already evaluated on stable route with matching case count"); continue
             if args.rescan or not existing:
                 rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown",
                      "case_results":[],"evaluation":None}
