@@ -99,14 +99,18 @@ def _atr(candles: list[dict[str, Any]], period: int = 14) -> float:
     return sum(ranges[-period:]) / period
 
 
-def screen_latest(candles: list[dict[str, Any]], timeframe: str) -> dict[str, Any]:
+def screen_latest(
+    candles: list[dict[str, Any]],
+    timeframe: str,
+    check_gap: bool = True,
+) -> dict[str, Any]:
     closes = [item["close"] for item in candles]
     current, previous = candles[-1], candles[-2]
     interval = _TIMEFRAME_MINUTES[timeframe]
     current_time = datetime.fromisoformat(current["timestamp"])
     previous_time = datetime.fromisoformat(previous["timestamp"])
     gap_minutes = (current_time - previous_time).total_seconds() / 60.0
-    if gap_minutes > interval * 2.1:
+    if check_gap and gap_minutes > interval * 2.1:
         return {"status": "data_gap", "timeframe": timeframe,
                 "detail": f"Latest candle follows a {gap_minutes:.0f}-minute gap."}
 
