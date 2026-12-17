@@ -279,7 +279,7 @@ def assess_route(case_results, expected_route=None):
 
 def expected_route_for(model, args):
     """Resolve the expected gateway route for each candidate independently."""
-    if expected_route:
+    if args.expected_route:
         return args.expected_route.strip()
     route_file = args.expected_routes
     if route_file and route_file.exists():
@@ -371,7 +371,7 @@ def main():
             if existing and rec is not existing:
                 print("[archive]",model,"previous run preserved; starting a separate run for this dataset/case count")
             completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status")=="parsed"}
-            route_info=assess_route(rec.get("case_results",[]),args.expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            route_info=assess_route(rec.get("case_results",[]),expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             failed=False
             if route_info["status"] in ("mixed_route","route_unknown","route_mismatch") and rec.get("case_results"):
