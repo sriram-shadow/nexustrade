@@ -109,5 +109,7 @@ def get_opportunity_monitor(loop: Any) -> OpportunityMonitor:
     """Return the process-local monitor associated with the initialized runtime."""
     global _MONITOR
     if _MONITOR is None or _MONITOR.loop is not loop:
+        if _MONITOR is not None and _MONITOR.active:
+            asyncio.create_task(_MONITOR.stop())
         _MONITOR = OpportunityMonitor(loop)
     return _MONITOR
