@@ -64,7 +64,7 @@ def test_prompt_is_numeric_only_and_has_no_image_payload():
     ])
     prompt = prompt_for(cases[0])
     assert "image_url" not in prompt and "data:image" not in prompt
-    assert "OHLCV" in prompt and "candles" in prompt
+    assert "OHLCV" in prompt and "ohlcv" in prompt
     assert '"case_id":"Q01"' in prompt
     assert '"case_id":"Q02"' not in prompt
     assert "blind task" in prompt.lower() and "next 16" in prompt.lower()
@@ -227,7 +227,7 @@ def test_prompt_for_sends_only_one_case_and_keeps_full_lookback():
     prompt = prompt_for(cases[0])
     assert '"case_id":"Q01"' in prompt
     assert '"case_id":"Q02"' not in prompt
-    assert '"candles":[' in prompt
+    assert '"ohlcv":[' in prompt
     assert len(prompt) < 5000
 
 
