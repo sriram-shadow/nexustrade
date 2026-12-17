@@ -222,7 +222,12 @@ async def scan_live_gold(loop: Any, symbol: str, timeframes: list[str]) -> dict[
         start = end - timedelta(days=_TIMEFRAME_DAYS[timeframe])
         bars = await loop.data_provider.get_ohlcv(symbol, timeframe, start, end)
         candles = _normalize_bars(bars, timeframe)
-        timeframe_results.append(screen_latest(candles, timeframe))
+        result = screen_latest(candles, timeframe)
+        result["chart_data"] = [
+            {key: candle[key] for key in ("timestamp", "open", "high", "low", "close")}
+            for candle in candles[-60:]
+        ]
+        timeframe_results.append(result)
 
     review: dict[str, Any]
     try:
