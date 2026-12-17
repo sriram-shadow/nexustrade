@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
+import pytest
 
 from nexustrade.agents.adapters.ai_hedge_fund import _parse_signal_response
 from nexustrade.research.watchlist_opportunity import (
@@ -16,6 +17,7 @@ from nexustrade.research.watchlist_opportunity import (
     configured_watchlist,
     history_days_for_market,
 )
+from nexustrade.research.opportunity_monitor import OpportunityMonitor
 from nexustrade.research.xauusd_opportunity import screen_latest
 
 
@@ -163,3 +165,34 @@ def test_market_specific_history_windows_cover_session_based_bar_counts():
     assert history_days_for_market("india_equity", "1h") == 30
     assert history_days_for_market("forex", "15m") == 3
     assert history_days_for_market("precious_metals", "15m") == 2
+
+
+
+@pytest.mark.asyncio
+async def test_background_monitor_scans_once_and_stops_without_trading_loop(monkeypatch):
+    from nexustrade.research import opportunity_monitor
+
+    calls = []
+
+    async def fake_scan(loop, symbols=None, timeframes=None, max_candidates=2):
+        calls.append((symbols, timeframes, max_candidates))
+        return {"research_only": True, "orders_created": 0}
+
+    monkeypatch.setattr(opportunity_monitor, "scan_watchlist_opportunities", fake_scan)
+    monitor = OpportunityMonitor(SimpleNamespace())
+    started = await monitor.start(
+        symbols=["AAPL"],
+        timeframes=["15m"],
+        interval_seconds=3600,
+        max_candidates=1,
+    )
+    assert started is True
+    await __import__("asyncio").sleep(0.01)
+    assert monitor.active is True
+    assert monitor.scan_count == 1
+    assert calls == [(["AAPL"], ["15m"], 1)]
+    assert monitor.status()["trading_loop_started"] is False
+    assert monitor.status()["orders_created"] == 0
+    stopped = await monitor.stop()
+    assert stopped is True
+    assert monitor.active is False
