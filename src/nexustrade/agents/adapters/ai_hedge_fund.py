@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -18,12 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
-    """Parse an LLM JSON response into an AgentSignal."""
-    cleaned = re.sub(r"```(?:json)?\\s*", "", text).strip().rstrip("`")
+    """Parse and validate a strict structured agent response.
+
+    A malformed response is a failed agent, not a low-confidence HOLD vote.
+    """
+    cleaned = re.sub(r"```(?:json)?\s*", "", text, flags=re.IGNORECASE).strip().rstrip("`")
     data = None
     decoder = json.JSONDecoder()
-    # Models sometimes prepend prose or wrap JSON in markdown. Scan for the
-    # first complete object; unlike a flat regex this supports nested JSON.
     for index, character in enumerate(cleaned):
         if character != "{":
             continue
@@ -34,41 +36,61 @@ def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
         if isinstance(candidate, dict):
             data = candidate
             break
+
+    error = None
+    direction_map = {
+        "strong_buy": SignalDirection.STRONG_BUY,
+        "buy": SignalDirection.BUY,
+        "hold": SignalDirection.HOLD,
+        "sell": SignalDirection.SELL,
+        "strong_sell": SignalDirection.STRONG_SELL,
+        "bullish": SignalDirection.BUY,
+        "bearish": SignalDirection.SELL,
+    }
     if not isinstance(data, dict):
+        error = "no_valid_json_object"
+    elif str(data.get("direction", "")).lower().strip() not in direction_map:
+        error = "missing_or_invalid_direction"
+    elif (
+        isinstance(data.get("confidence"), bool)
+        or not isinstance(data.get("confidence"), (int, float))
+        or not math.isfinite(float(data["confidence"]))
+        or not 0.0 <= float(data["confidence"]) <= 1.0
+    ):
+        error = "missing_or_invalid_confidence"
+    elif not isinstance(data.get("reasoning"), str) or not data["reasoning"].strip():
+        error = "missing_or_invalid_reasoning"
+    elif not isinstance(data.get("metadata", {}), dict):
+        error = "metadata_must_be_object"
+
+    if error:
         logger.warning(
-            "Could not parse JSON from %s response (length=%d)",
-            agent_name, len(text),
+            "Rejected %s response: %s (length=%d)",
+            agent_name, error, len(text),
         )
         return AgentSignal(
-            direction=SignalDirection.HOLD, confidence=0.1,
-            reasoning=f"Failed to parse LLM response: {text[:1000]}",
-            agent_name=agent_name, agent_type="persona",
+            direction=SignalDirection.HOLD,
+            confidence=0.1,
+            reasoning=f"Invalid LLM response ({error}); excluded from consensus.",
+            agent_name=agent_name,
+            agent_type="persona",
             metadata={
                 "parse_error": True,
+                "parse_error_reason": error,
                 "raw_response_length": len(text),
                 "raw_response_excerpt": text[:1000],
             },
         )
 
-    direction_map = {
-        "strong_buy": SignalDirection.STRONG_BUY, "buy": SignalDirection.BUY,
-        "hold": SignalDirection.HOLD, "sell": SignalDirection.SELL,
-        "strong_sell": SignalDirection.STRONG_SELL, "bullish": SignalDirection.BUY,
-        "bearish": SignalDirection.SELL,
-    }
-    direction = direction_map.get(str(data.get("direction", "hold")).lower().strip(),
-                                  SignalDirection.HOLD)
-    try:
-        confidence = max(0.0, min(1.0, float(data.get("confidence", 0.5))))
-    except (TypeError, ValueError):
-        confidence = 0.5
+    direction = direction_map[str(data["direction"]).lower().strip()]
     return AgentSignal(
-        direction=direction, confidence=confidence,
-        reasoning=str(data.get("reasoning", data.get("analysis", ""))),
-        agent_name=agent_name, agent_type="persona",
+        direction=direction,
+        confidence=float(data["confidence"]),
+        reasoning=data["reasoning"].strip(),
+        agent_name=agent_name,
+        agent_type="persona",
         metadata=data.get("metadata", {}),
     )
-
 
 class PersonaAgent(AgentInterface):
     """LLM persona with an optional per-agent LiteLLM parameter override."""
@@ -170,6 +192,7 @@ class AIHedgeFundAgentGroup:
         "warren_buffett", "charlie_munger", "technical_analyst", "ben_graham",
         "peter_lynch", "cathie_wood", "stanley_druckenmiller", "ray_dalio",
         "george_soros", "carl_icahn", "bill_ackman", "david_tepper",
+        "market_structure_analyst",
         "joel_greenblatt", "seth_klarman", "michael_burry", "howard_marks",
         "jim_simons", "aswath_damodaran",
     ]
