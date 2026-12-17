@@ -173,6 +173,13 @@ async def main() -> int:
         "timeframe": "15m",
         "last_close": context.current_price,
         "indicators": context.technicals["15m"].to_dict(),
+        "last_five_ohlc": [
+            {
+                "open": bar.open, "high": bar.high,
+                "low": bar.low, "close": bar.close,
+            }
+            for bar in context.ohlcv["15m"][-5:]
+        ],
         "support": context.config["support_reference"],
         "resistance": context.config["resistance_reference"],
     }
