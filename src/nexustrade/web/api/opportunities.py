@@ -113,6 +113,8 @@ async def start_opportunity_monitor(
         raise HTTPException(400, "Timeframes must be unique.")
     if any(frame not in {"15m", "1h", "4h"} for frame in payload.timeframes):
         raise HTTPException(400, "Supported timeframes are 15m, 1h, and 4h.")
+    if len(payload.symbols) > 20:
+        raise HTTPException(400, "Select at most 20 configured symbols.")
     if len(set(payload.symbols)) != len(payload.symbols):
         raise HTTPException(400, "Symbols must be unique.")
     allowed = {symbol.upper() for symbol, _ in configured_watchlist(loop.config)}
