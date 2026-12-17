@@ -1,6 +1,6 @@
 """Blind numerical XAUUSD OHLCV benchmark. One compact request per case; no runtime or orders."""
 from __future__ import annotations
-import argparse, json, math, os, tempfile, time
+import argparse, hashlib, json, math, os, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 import httpx
@@ -11,6 +11,39 @@ LOOKBACK, HORIZON, FLAT_PCT = 64, 16, 0.15
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+def dataset_fingerprint(data):
+    """Stable identity for the normalized candle dataset; prevents cross-dataset resume."""
+    encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def new_model_record(model, case_count, fingerprint):
+    return {
+        "schema_version": 3, "model_id": model, "tested_at": now(),
+        "status": "partial", "route_status": "route_unknown",
+        "case_count": case_count, "dataset_fingerprint": fingerprint,
+        "case_results": [], "evaluation": None,
+    }
+
+
+def prepare_resume_record(existing, model, case_count, fingerprint, archived_runs):
+    """Resume only an exact dataset/case-count run; archive incompatible results intact."""
+    if (existing and existing.get("schema_version") == 3
+            and existing.get("case_count") == case_count
+            and existing.get("dataset_fingerprint") == fingerprint):
+        return existing
+    if existing:
+        archived = dict(existing)
+        archived["archive_reason"] = (
+            "legacy_run_missing_fingerprint_or_case_count"
+            if not existing.get("dataset_fingerprint") or not existing.get("case_count")
+            else "dataset_or_case_count_changed"
+        )
+        archived["archived_at"] = now()
+        archived_runs.append(archived)
+    return new_model_record(model, case_count, fingerprint)
+
 
 def select_models(value):
     if not value:
@@ -269,9 +302,9 @@ def main():
     ap.add_argument("--api-key",default=os.getenv("NEXUS__LLM__FAST__API_KEY") or os.getenv("FREELLMAPI_API_KEY"))
     ap.add_argument("--timeout",type=float,default=90); ap.add_argument("--dry-run",action="store_true")
     ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all six.")
-    ap.add_argument("--rescan",action="store_true",help="Reset only selected model records before rerunning.")
+    ap.add_argument("--rescan",action="store_true",help="Archive and restart selected model runs; prior results remain in archived_runs.")
     ap.add_argument("--continue-after-error",action="store_true")
-    ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases (default 10; use 100+ for a larger screen).")
+    ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases. Each dataset/case-count combination has its own resumable run.")
     ap.add_argument("--expected-route",help="Exact X-Routed-Via value expected for every case; required to mark a run ranking-eligible.")
     args=ap.parse_args()
     if args.case_count < 1: ap.error("--case-count must be at least 1.")
@@ -285,14 +318,19 @@ def main():
     if args.dry_run:
         print("DRY RUN: zero API calls."); return 0
     if not args.api_key: ap.error("Set NEXUS__LLM__FAST__API_KEY in PowerShell; the key is not stored.")
-    payload={"schema_version":3,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
-             "valid_candles":len(data),"method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,
+    fingerprint = dataset_fingerprint(data)
+    payload={"schema_version":4,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
+             "valid_candles":len(data),"dataset_fingerprint":fingerprint,
+             "method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,
              "case_count":len(cases),"flat_threshold_pct":FLAT_PCT,"requests_per_model":len(cases),"cases_per_request":1,"images_sent":False,"retries":0,
              "route_policy":"same non-empty X-Routed-Via value required for every case"},
-             "outcomes_private_to_evaluator":truths,"legacy_results":[],"models":[]}
+             "outcomes_private_to_evaluator":truths,"legacy_results":[],"archived_runs":[],"models":[]}
     if args.output.exists():
         previous=json.loads(args.output.read_text(encoding="utf-8"))
-        payload["legacy_results"]=previous.get("legacy_results",[])+[x for x in previous.get("models",[]) if x.get("schema_version")!=3]
+        payload["legacy_results"]=previous.get("legacy_results",[])
+        payload["archived_runs"]=previous.get("archived_runs",[])
+        payload["archived_runs"].extend(previous.get("runs",[]))
+        payload["legacy_results"].extend(x for x in previous.get("models",[]) if x.get("schema_version")!=3)
         payload["models"]=[x for x in previous.get("models",[]) if x.get("schema_version")==3]
     done={x.get("model_id") for x in payload["models"]}
     print("Selected models:",", ".join(selected_models))
@@ -300,19 +338,20 @@ def main():
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
-            if existing and existing.get("status")=="evaluated" and existing.get("route_status")=="route_verified" and len(existing.get("case_results",[]))==len(cases) and not args.rescan:
-                print("[skip]",model,"already evaluated on stable route with matching case count"); continue
-            if args.rescan or not existing:
-                rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown",
-                     "case_results":[],"evaluation":None}
-                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+            if args.rescan:
+                if existing:
+                    archived=dict(existing)
+                    archived["archive_reason"]="explicit_rescan"
+                    archived["archived_at"]=now()
+                    payload["archived_runs"].append(archived)
+                rec=new_model_record(model,len(cases),fingerprint)
             else:
-                rec=existing
-            if rec.get("schema_version")!=3 or (rec.get("case_results") and len(rec.get("case_results"))!=len(cases)):
-                print("[reset]",model,"old schema/case count; preserving it under legacy_results")
-                payload["legacy_results"].append(rec)
-                rec={"schema_version":3,"model_id":model,"tested_at":now(),"status":"partial","route_status":"route_unknown","case_results":[],"evaluation":None}
-                payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+                rec=prepare_resume_record(existing,model,len(cases),fingerprint,payload["archived_runs"])
+            payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
+            if rec.get("status")=="evaluated" and rec.get("route_status")=="route_verified" and len(rec.get("case_results",[]))==len(cases):
+                print("[skip]",model,"already evaluated on this dataset and case-count run"); continue
+            if existing and rec is not existing:
+                print("[archive]",model,"previous run preserved; starting a separate run for this dataset/case count")
             completed={x.get("case_id") for x in rec.get("case_results",[]) if x.get("status")=="parsed"}
             route_info=assess_route(rec.get("case_results",[]),args.expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
