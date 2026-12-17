@@ -387,8 +387,8 @@ async def scan_watchlist_opportunities(
                     result = screen_latest(candles, timeframe, check_gap=False)
                     result["last_closed_age_minutes"] = round(age_minutes, 1)
                     result["session_gap_check"] = "not_calendar_aware"
+                    timeframe_candles[timeframe] = candles
                 result["chart_data"] = candles[-60:]
-                timeframe_candles[timeframe] = candles
             except Exception as exc:
                 result = {
                     "status": "data_unavailable",
