@@ -296,11 +296,11 @@ def expected_route_for(model, args):
     return None
 
 
-def call_model(client, model, prompt, timeout):
+def call_model(client, model, prompt, timeout, max_tokens=256):
     started=time.monotonic()
     rec={"model_id":model,"tested_at":now(),"status":"error","http_status":None,"routed_via":None,"fallback_attempts":None,"response_model":None,"usage":None,"response_text":"","error":None,"latency_seconds":None,"evaluation":None}
     try:
-        r=client.post("chat/completions",json={"model":model,"messages":[{"role":"user","content":prompt}],"temperature":0,"max_tokens":256},timeout=timeout)
+        r=client.post("chat/completions",json={"model":model,"messages":[{"role":"user","content":prompt}],"temperature":0,"max_tokens":max_tokens},timeout=timeout)
         rec.update({"http_status":r.status_code,"routed_via":r.headers.get("X-Routed-Via"),"fallback_attempts":r.headers.get("X-Fallback-Attempts")})
         r.raise_for_status(); body=r.json(); rec["response_model"]=body.get("model"); rec["usage"]=body.get("usage")
         choices=body.get("choices") or []; content=(choices[0].get("message") or {}).get("content","") if choices else ""
@@ -320,6 +320,7 @@ def main():
     ap.add_argument("--output",type=Path,default=Path("ohlcv_model_benchmark/results.json"))
     ap.add_argument("--api-key",default=os.getenv("NEXUS__LLM__FAST__API_KEY") or os.getenv("FREELLMAPI_API_KEY"))
     ap.add_argument("--timeout",type=float,default=90); ap.add_argument("--dry-run",action="store_true")
+    ap.add_argument("--max-tokens",type=int,default=256,help="Maximum output tokens per benchmark response.")
     ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all eight.")
     ap.add_argument("--rescan",action="store_true",help="Archive and restart selected model runs; prior results remain in archived_runs.")
     ap.add_argument("--continue-after-error",action="store_true")
@@ -330,6 +331,7 @@ def main():
     ap.add_argument("--model-delay-seconds",type=float,default=10.0,help="Pause between models during a multi-model screen.")
     args=ap.parse_args()
     if args.case_count < 1: ap.error("--case-count must be at least 1.")
+    if args.max_tokens < 1: ap.error("--max-tokens must be at least 1.")
     if args.delay_seconds < 0: ap.error("--delay-seconds cannot be negative.")
     if args.model_delay_seconds < 0: ap.error("--model-delay-seconds cannot be negative.")
     try: selected_models=select_models(args.models)
@@ -346,7 +348,7 @@ def main():
     payload={"schema_version":4,"created_at":now(),"source_file":str(args.candles),"symbol":"XAUUSD","timeframe":"15m",
              "valid_candles":len(data),"dataset_fingerprint":fingerprint,
              "method":{"lookback_bars":LOOKBACK,"future_horizon_available_bars":HORIZON,
-             "case_count":len(cases),"flat_threshold_pct":FLAT_PCT,"requests_per_model":len(cases),"cases_per_request":1,"images_sent":False,"retries":0,
+             "case_count":len(cases),"max_output_tokens":args.max_tokens,"flat_threshold_pct":FLAT_PCT,"requests_per_model":len(cases),"cases_per_request":1,"images_sent":False,"retries":0,
              "route_policy":"same non-empty X-Routed-Via value required for every case"},
              "outcomes_private_to_evaluator":truths,"legacy_results":[],"archived_runs":[],"models":[]}
     if args.output.exists():
@@ -391,7 +393,7 @@ def main():
                 cid=case["case_id"]
                 if cid in completed: continue
                 print(f"[request] {model} {cid} (one case)",flush=True)
-                item=call_model(client,model,prompt,args.timeout)
+                item=call_model(client,model,prompt,args.timeout,args.max_tokens)
                 if args.delay_seconds:
                     time.sleep(args.delay_seconds)
                 item["case_id"]=cid
