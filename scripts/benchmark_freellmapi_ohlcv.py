@@ -113,28 +113,43 @@ def make_cases(data, count=10):
 # Public name used by the unit tests and benchmark callers.
 build_cases = make_cases
 
+def compact_case_payload(case):
+    """Encode the same 64 OHLCV bars as positional rows to avoid repeated JSON keys/timestamps."""
+    return {
+        "case_id": case["case_id"],
+        "as_of_utc": case["decision_timestamp"],
+        "entry_close": case["decision_close"],
+        "indicators": case["indicators"],
+        # Rows are chronological: [open, high, low, close, volume].
+        # Preserve source precision and null volume values.
+        "ohlcv": [[bar["o"], bar["h"], bar["l"], bar["c"], bar["v"]]
+                  for bar in case["candles"]],
+    }
+
+
 def prompt_for(case):
-    # One compact case per request; keep the full 64-bar lookback for indicator context.
+    # One compact case per request; retain all 64 OHLCV rows and the full indicator set.
     if isinstance(case, list):
         if len(case) != 1:
             raise ValueError("prompt_for accepts exactly one case per request.")
         case = case[0]
-    data=json.dumps(case,separators=(",",":"),ensure_ascii=False)
+    data = json.dumps(compact_case_payload(case), separators=(",", ":"), ensure_ascii=False)
     schema = {"case_id": case["case_id"], "decision": "NO_TRADE", "confidence": 50,
               "stop_loss": None, "take_profit": None, "regime": "range",
               "rationale": "Brief evidence-based reason."}
     return (
-        "You are completing one case in a strict machine-graded XAUUSD 15-minute "
-        "OHLCV benchmark. Times are UTC. The case ends at decision_timestamp. "
-        "The future is hidden; use only the supplied 64 historical candles and "
-        "indicators. Choose BUY, SELL, or NO_TRADE for the next 16 available candles. "
-        "For BUY/SELL, stop_loss and take_profit must be JSON numbers on the correct "
-        "sides of entry; for NO_TRADE, both must be JSON null. confidence is an "
-        "integer 0-100. regime and rationale are short strings. Do not force trades.\n\n"
-        "Return exactly one JSON object and nothing else. No markdown or commentary. "
-        "Use this exact case_id and schema; do not add other cases:\n"
-        + json.dumps(schema,separators=(",",":"))
-        + "\n\nCASE DATA (historical input only): " + data
+        "XAUUSD 15m blind task. Predict BUY, SELL, or NO_TRADE for the next 16 "
+        "available bars using only this 64-bar history. OHLCV rows are chronological "
+        "and each row is [open,high,low,close,volume]; volume may be null or tick "
+        "volume. Missing market-closure intervals are omitted. Indicators are "
+        "EMA20,EMA50,RSI14,ATR14,+DI14,-DI14,DX14 proxy,ATR%. Entry is entry_close. "
+        "For BUY/SELL give numeric stop_loss and take_profit on the correct sides "
+        "of entry_close. For NO_TRADE both must be null. confidence: integer 0-100; "
+        "regime and rationale: short strings. Do not force a trade.\n"
+        "Return only one JSON object matching this schema, with the exact case_id; "
+        "no markdown or extra text:\n"
+        + json.dumps(schema, separators=(",", ":"))
+        + "\nDATA:" + data
     )
 
 def parse_answer(text, expected_case_ids=None):
@@ -233,7 +248,7 @@ def call_model(client, model, prompt, timeout):
     started=time.monotonic()
     rec={"model_id":model,"tested_at":now(),"status":"error","http_status":None,"routed_via":None,"fallback_attempts":None,"response_model":None,"usage":None,"response_text":"","error":None,"latency_seconds":None,"evaluation":None}
     try:
-        r=client.post("chat/completions",json={"model":model,"messages":[{"role":"user","content":prompt}],"temperature":0,"max_tokens":6000},timeout=timeout)
+        r=client.post("chat/completions",json={"model":model,"messages":[{"role":"user","content":prompt}],"temperature":0,"max_tokens":256},timeout=timeout)
         rec.update({"http_status":r.status_code,"routed_via":r.headers.get("X-Routed-Via"),"fallback_attempts":r.headers.get("X-Fallback-Attempts")})
         r.raise_for_status(); body=r.json(); rec["response_model"]=body.get("model"); rec["usage"]=body.get("usage")
         choices=body.get("choices") or []; content=(choices[0].get("message") or {}).get("content","") if choices else ""
