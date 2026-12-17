@@ -32,7 +32,10 @@ st.warning(
 )
 
 with st.expander("Runtime setup", expanded=False):
-    st.write("The paper runtime must be initialized so its configured Deriv/Biquote data router is available.")
+    st.write(
+        "The paper runtime must be initialized so its configured Deriv/Biquote "
+        "data router is available."
+    )
     if st.button("Initialize paper runtime (does not start the trading loop)", type="secondary"):
         with st.spinner("Initializing paper-only runtime..."):
             initialized = _post("/runtime/initialize", {"config_path": CONFIG_PATH}, timeout=45)
@@ -49,7 +52,10 @@ timeframes = st.multiselect(
     "Select independent XAUUSD chart timeframes",
     options=["15m", "1h", "4h"],
     default=["15m", "1h", "4h"],
-    help="Each timeframe is fetched and screened separately. The LLM receives one combined review request.",
+    help=(
+        "Each timeframe is fetched and screened separately. "
+        "The LLM receives one combined review request."
+    ),
 )
 st.caption("15m = short-term · 1h = intraday trend · 4h = broader trend")
 run_scan = st.button(
