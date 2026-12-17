@@ -35,6 +35,15 @@ MAX_COMMITTEE_CANDIDATES = 3
 AI_ANALYST_COUNT = 4
 
 
+def history_days_for_market(market: str, timeframe: str) -> int:
+    """Request enough history for 60 closed bars across 24h and session markets."""
+    if market in {"us_equity", "india_equity"}:
+        return {"15m": 7, "1h": 30, "4h": 90}[timeframe]
+    if market == "forex":
+        return {"15m": 3, "1h": 10, "4h": 30}[timeframe]
+    return _TIMEFRAME_DAYS[timeframe]
+
+
 def configured_watchlist(config: Any) -> list[tuple[str, str]]:
     """Return (symbol, market) pairs from the active NexusTrade config."""
     result: list[tuple[str, str]] = []
@@ -359,7 +368,7 @@ async def scan_watchlist_opportunities(
         timeframe_candles: dict[str, list[dict[str, Any]]] = {}
         for timeframe in timeframes:
             end = datetime.now(UTC)
-            start = end - timedelta(days=_TIMEFRAME_DAYS[timeframe])
+            start = end - timedelta(days=history_days_for_market(market, timeframe))
             set_symbol_market = getattr(loop.data_provider, "set_symbol_market", None)
             if callable(set_symbol_market):
                 set_symbol_market(symbol, market)
