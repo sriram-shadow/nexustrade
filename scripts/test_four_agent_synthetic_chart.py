@@ -46,12 +46,13 @@ def build_synthetic_context() -> MarketContext:
     """Create 64 bullish-trend bars and calculate indicators from those bars."""
     now = datetime.now(UTC).replace(second=0, microsecond=0)
     closes = [
-        3600.0 + index * 1.12 + 2.8 * math.sin(index * 0.55)
+        3600.0 + index * 0.45 + 4.0 * math.sin(index * 0.8)
         for index in range(64)
     ]
-    # Finish with a shallow pullback and recovery while preserving an uptrend.
-    closes[-5:] = [closes[-6] + 1.0, closes[-6] + 0.2,
-                   closes[-6] + 0.8, closes[-6] + 1.7, closes[-6] + 2.5]
+    # Finish with a modest three-bar dip and a small recovery, rather than
+    # forcing five consecutive up-closes that create an extreme RSI reading.
+    closes[-5:] = [closes[-6] + 0.4, closes[-6] - 0.1,
+                   closes[-6] - 0.7, closes[-6] - 0.2, closes[-6] + 0.4]
     bars: list[OHLCV] = []
     for index, close in enumerate(closes):
         previous = closes[index - 1] if index else close - 0.8
@@ -175,12 +176,19 @@ async def main() -> int:
         "support": context.config["support_reference"],
         "resistance": context.config["resistance_reference"],
     }
+    failed_agents = [item["agent"] for item in opinions if item["error_or_mock"]]
+    valid_agents = [item["agent"] for item in opinions if not item["error_or_mock"]]
     review_prompt = (
         "You are the independent review chair for an XAUUSD trading committee. "
-        "Review every initial opinion below against the supplied chart facts. "
+        "Review every valid initial opinion against the supplied chart facts. "
         "Challenge unsupported statements, identify disagreements, and do not "
-        "treat confidence as proof. You must consider all four agents, including "
-        "the deterministic baseline. If inputs are insufficient, choose hold.\\n"
+        "treat confidence as proof. A failed or unparsable agent is NOT a vote "
+        "and must never be described as agreeing with the others. State exactly "
+        "which agents supplied valid opinions and which failed. If fewer than "
+        "all four agents are valid, explicitly call the review partial. "
+        "If evidence is insufficient, choose hold.\\n"
+        f"VALID AGENTS: {json.dumps(valid_agents)}\\n"
+        f"FAILED AGENTS (not votes): {json.dumps(failed_agents)}\\n"
         f"CHART FACTS: {json.dumps(chart_facts, default=str)}\\n"
         f"INITIAL OPINIONS: {json.dumps(opinions, default=str)}\\n"
         'Return only JSON: {"direction":"strong_buy|buy|hold|sell|strong_sell",'
@@ -194,7 +202,10 @@ async def main() -> int:
             channel="fast", allow_fallback=False,
         )
         review = _parse_review(str(review_text))
-        review["status"] = "accepted"
+        review["status"] = "accepted" if not failed_agents else "partial"
+        review["valid_agents"] = valid_agents
+        review["failed_agents"] = failed_agents
+        review["consensus_valid"] = not failed_agents
     except Exception as exc:
         review = {"status": "unavailable", "error": str(exc)}
 
@@ -246,6 +257,8 @@ async def main() -> int:
             "confidence": composite.confidence,
             "reasoning": composite.reasoning,
         },
+        "valid_agent_count": len(valid_agents),
+        "failed_agent_count": len(failed_agents),
         "review_stage": review,
         "safety": {
             "paper_broker_called": False, "order_api_called": False,
