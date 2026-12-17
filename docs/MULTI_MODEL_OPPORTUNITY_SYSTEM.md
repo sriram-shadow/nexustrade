@@ -40,6 +40,17 @@ The demo config now has four enabled persona agents with four distinct requested
 
 There is also a deterministic Python momentum baseline. It is not counted as an AI analyst. The review chair uses the shared fast-channel Qwen 3.8 model and is not counted as a fifth independent analyst.
 
+Four additional analyst slots are configured but disabled as backups until qualification selects them:
+
+| Backup role | Requested model |
+|---|---|
+| Volatility | `openai/qwen3.5-397b` |
+| Liquidity / market quality | `openai/gemini-3.5-flash` |
+| Macro context | `openai/mistralaimistral-large-4-1t-a52b` |
+| Trade quality | `openai/nemotron-3-nano-30b-reasoning` |
+
+This gives eight distinct configured model candidates: four active analyst slots and four disabled backups. The two-case screen tests all eight; after the deeper benchmark, the best four can be assigned to the active roles. Do not enable a backup merely because it responds.
+
 These four are **qualification candidates**, not certified working models. Earlier basic connectivity tests are not sufficient proof of chart-analysis quality. In particular, the prior synthetic test had a MiniMax response-format failure, and Qwen 3.6 did not return the exact basic compliance string. The four-model committee must therefore be tested before its results are trusted.
 
 The persona parser now requires a valid direction, numeric finite confidence in [0,1], and non-empty reasoning. A malformed response is explicitly marked as a failed analyst and cannot masquerade as a HOLD vote.
