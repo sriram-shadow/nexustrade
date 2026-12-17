@@ -17,6 +17,7 @@ from scripts.benchmark_freellmapi_ohlcv import (
     select_models,
     dataset_fingerprint,
     prepare_resume_record,
+    expected_route_for,
 )
 
 
@@ -339,3 +340,26 @@ def test_legacy_run_without_fingerprint_is_preserved_not_resumed():
     assert fresh["case_results"] == []
     assert archived[0]["case_results"][0]["case_id"] == "Q01"
     assert archived[0]["archive_reason"] == "legacy_run_missing_fingerprint_or_case_count"
+
+
+
+def test_expected_routes_are_resolved_per_model(tmp_path: Path):
+    route_file = tmp_path / "routes.json"
+    route_file.write_text(json.dumps({
+        "qwen3.8-27b": "groq/qwen/qwen3.8-27b",
+        "llama-3.3-70b": "ovh/Meta-Llama-3_3-70B-Instruct",
+    }), encoding="utf-8")
+    from types import SimpleNamespace
+    args = SimpleNamespace(expected_route=None, expected_routes=route_file)
+    assert expected_route_for("qwen3.8-27b", args) == "groq/qwen/qwen3.8-27b"
+    assert expected_route_for("llama-3.3-70b", args) == "ovh/Meta-Llama-3_3-70B-Instruct"
+    assert expected_route_for("unknown", args) is None
+
+
+def test_explicit_expected_route_overrides_per_model_file(tmp_path: Path):
+    from types import SimpleNamespace
+    args = SimpleNamespace(
+        expected_route="provider/pinned-model",
+        expected_routes=tmp_path / "does-not-exist.json",
+    )
+    assert expected_route_for("qwen3.8-27b", args) == "provider/pinned-model"
