@@ -193,7 +193,7 @@ def test_select_models_rejects_unknown_or_duplicate_ids():
             raise AssertionError(f"Expected invalid model selection to fail: {value}")
 
 
-def test_select_models_defaults_to_all_six():
+def test_select_models_defaults_to_all_eight():
     from scripts.benchmark_freellmapi_ohlcv import MODELS
     assert select_models(None) == MODELS
 
