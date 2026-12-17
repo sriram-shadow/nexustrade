@@ -236,7 +236,10 @@ async def _run_committee(
     chart_evidence = {
         "symbol": symbol,
         "market": market,
-        "timeframes": timeframe_results,
+        "timeframes": [
+            {key: value for key, value in item.items() if key != "chart_data"}
+            for item in timeframe_results
+        ],
         "latest_timeframe": latest_timeframe,
         "last_five_ohlc": {
             timeframe: [
@@ -364,7 +367,26 @@ async def scan_watchlist_opportunities(
             try:
                 bars = await loop.data_provider.get_ohlcv(symbol, timeframe, start, end)
                 candles = _normalize_bars(bars, timeframe)
-                result = screen_latest(candles, timeframe)
+                last_closed = (
+                    datetime.fromisoformat(candles[-1]["timestamp"])
+                    + timedelta(minutes=_TIMEFRAME_MINUTES[timeframe])
+                )
+                age_minutes = max(
+                    0.0, (datetime.now(UTC) - last_closed).total_seconds() / 60.0
+                )
+                if age_minutes > 72 * 60:
+                    result = {
+                        "status": "stale_market_data",
+                        "timeframe": timeframe,
+                        "last_closed_candle": candles[-1]["timestamp"],
+                        "age_minutes": round(age_minutes, 1),
+                    }
+                else:
+                    # Do not mistake normal overnight/weekend/session closures for
+                    # missing candles; staleness is checked separately above.
+                    result = screen_latest(candles, timeframe, check_gap=False)
+                    result["last_closed_age_minutes"] = round(age_minutes, 1)
+                    result["session_gap_check"] = "not_calendar_aware"
                 result["chart_data"] = candles[-60:]
                 timeframe_candles[timeframe] = candles
             except Exception as exc:
