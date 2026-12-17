@@ -185,6 +185,13 @@ async def main() -> int:
     }
     failed_agents = [item["agent"] for item in opinions if item["error_or_mock"]]
     valid_agents = [item["agent"] for item in opinions if not item["error_or_mock"]]
+    expected_ai = [
+        entry.name for entry in config.agents.enabled
+        if entry.enabled and entry.source == "ai_hedge_fund"
+    ]
+    failed_ai = [name for name in failed_agents if name in expected_ai]
+    valid_ai = [name for name in valid_agents if name in expected_ai]
+    baseline_failed = "momentum_baseline" in failed_agents
     review_prompt = (
         "You are the independent review chair for an XAUUSD trading committee. "
         "Review every valid initial opinion against the supplied chart facts. "
@@ -192,7 +199,8 @@ async def main() -> int:
         "treat confidence as proof. A failed or unparsable agent is NOT a vote "
         "and must never be described as agreeing with the others. State exactly "
         "which agents supplied valid opinions and which failed. If fewer than "
-        "all four agents are valid, explicitly call the review partial. "
+        "four AI analysts are valid, or the deterministic baseline failed, "
+        "explicitly call the review partial. "
         "If evidence is insufficient, choose hold.\\n"
         f"VALID AGENTS: {json.dumps(valid_agents)}\\n"
         f"FAILED AGENTS (not votes): {json.dumps(failed_agents)}\\n"
@@ -209,10 +217,15 @@ async def main() -> int:
             channel="fast", allow_fallback=False,
         )
         review = _parse_review(str(review_text))
-        review["status"] = "accepted" if not failed_agents else "partial"
+        review["status"] = (
+            "accepted" if len(valid_ai) == 4 and not failed_agents else "partial"
+        )
         review["valid_agents"] = valid_agents
         review["failed_agents"] = failed_agents
-        review["consensus_valid"] = not failed_agents
+        review["valid_ai_analysts"] = valid_ai
+        review["failed_ai_analysts"] = failed_ai
+        review["baseline_failed"] = baseline_failed
+        review["consensus_valid"] = len(valid_ai) == 4 and not failed_agents
     except Exception as exc:
         review = {"status": "unavailable", "error": str(exc)}
 
@@ -266,6 +279,10 @@ async def main() -> int:
         },
         "valid_agent_count": len(valid_agents),
         "failed_agent_count": len(failed_agents),
+        "ai_analysts_expected": expected_ai,
+        "valid_ai_analyst_count": len(valid_ai),
+        "failed_ai_analysts": failed_ai,
+        "baseline_failed": baseline_failed,
         "review_stage": review,
         "safety": {
             "paper_broker_called": False, "order_api_called": False,
