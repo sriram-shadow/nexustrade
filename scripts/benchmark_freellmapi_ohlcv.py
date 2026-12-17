@@ -277,6 +277,11 @@ def assess_route(case_results, expected_route=None):
         return {"status":"route_verified","actual_route":actual,"expected_route":expected_route.strip()}
     return {"status":"stable_route_unverified","actual_route":actual}
 
+def ranking_eligibility(complete, route_status, case_count):
+    """Require a verified route and at least ten blind cases before ranking."""
+    return bool(complete and route_status == "route_verified" and case_count >= 10)
+
+
 def expected_route_for(model, args):
     """Resolve the expected gateway route for each candidate independently."""
     if args.expected_route:
@@ -426,8 +431,8 @@ def main():
             rec["expected_route"]=expected_route
             sample_sufficient = len(cases) >= 10
             rec["ranking_sample_sufficient"] = sample_sufficient
-            rec["eligible_for_ranking"] = bool(
-                complete and route_info["status"] == "route_verified" and sample_sufficient
+            rec["eligible_for_ranking"] = ranking_eligibility(
+                complete, route_info["status"], len(cases)
             )
             rec["status"] = (
                 "evaluated" if rec["eligible_for_ranking"]
