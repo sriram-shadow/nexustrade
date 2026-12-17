@@ -10,8 +10,10 @@ import yaml
 import pytest
 
 from nexustrade.agents.adapters.ai_hedge_fund import _parse_signal_response
+from nexustrade.core.models import AgentSignal, SignalDirection
 from nexustrade.research.watchlist_opportunity import (
     AI_ANALYST_COUNT,
+    _run_committee,
     _parse_review,
     _side,
     _technical_indicators,
@@ -208,3 +210,94 @@ async def test_background_monitor_scans_once_and_stops_without_trading_loop(monk
     stopped = await monitor.stop()
     assert stopped is True
     assert monitor.active is False
+
+
+
+@pytest.mark.asyncio
+async def test_review_chair_requests_json_mode(monkeypatch):
+    from nexustrade.research import watchlist_opportunity
+
+    analyst_names = [
+        "warren_buffett",
+        "charlie_munger",
+        "technical_analyst",
+        "market_structure_analyst",
+    ]
+    signals = [
+        AgentSignal(
+            direction=SignalDirection.BUY,
+            confidence=0.8,
+            reasoning="Bullish evidence is consistent.",
+            agent_name=name,
+            agent_type="persona",
+        )
+        for name in analyst_names
+    ]
+    signals.append(
+        AgentSignal(
+            direction=SignalDirection.BUY,
+            confidence=0.8,
+            reasoning="Deterministic baseline agrees.",
+            agent_name="momentum_baseline",
+            agent_type="baseline",
+        )
+    )
+
+    async def fake_execute(self, agents, context):
+        return signals
+
+    monkeypatch.setattr(watchlist_opportunity.AgentExecutor, "execute", fake_execute)
+
+    class FakeRouter:
+        def __init__(self):
+            self.kwargs = None
+
+        async def complete(self, **kwargs):
+            self.kwargs = kwargs
+            return (
+                '{"direction":"BUY","confidence":0.8,'
+                '"decision":"TRADE_SETUP","reasoning":"Evidence agrees.",'
+                '"dissent":[]}'
+            )
+
+    router = FakeRouter()
+    enabled = [
+        SimpleNamespace(name=name, enabled=True, source="ai_hedge_fund")
+        for name in analyst_names
+    ]
+    loop = SimpleNamespace(
+        agents=analyst_names,
+        config=SimpleNamespace(
+            agents=SimpleNamespace(
+                enabled=enabled,
+                aggregation_mode="weighted_confidence",
+                min_confidence=0.6,
+            )
+        ),
+        llm_router=router,
+    )
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    candles = []
+    for index in range(64):
+        close = 2000.0 + index * 0.2
+        candles.append({
+            "timestamp": (base + timedelta(minutes=15 * index)).isoformat(),
+            "open": close - 0.1,
+            "high": close + 0.5,
+            "low": close - 0.5,
+            "close": close,
+            "volume": 1.0,
+        })
+
+    result = await _run_committee(
+        loop,
+        "XAUUSD=X",
+        "precious_metals",
+        {"15m": candles},
+        [],
+    )
+
+    assert router.kwargs["response_format"] == {"type": "json_object"}
+    assert result["review_status"] == "accepted"
+    assert result["committee_decision"] == "TRADE_SETUP"
+    assert result["safety"]["orders_created"] == 0
