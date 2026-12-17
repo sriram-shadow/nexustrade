@@ -298,7 +298,7 @@ def test_dataset_fingerprint_is_stable_and_changes_with_candles():
     rows = sample_candles(100)
     assert dataset_fingerprint(rows) == dataset_fingerprint(rows)
     changed = [dict(row) for row in rows]
-    changed[0]["c"] += 0.01
+    changed[0]["close"] += 0.01
     assert dataset_fingerprint(rows) != dataset_fingerprint(changed)
 
 
