@@ -38,7 +38,7 @@ AI_ANALYST_COUNT = 4
 def history_days_for_market(market: str, timeframe: str) -> int:
     """Request enough history for 60 closed bars across 24h and session markets."""
     if market in {"us_equity", "india_equity"}:
-        return {"15m": 7, "1h": 30, "4h": 90}[timeframe]
+        return {"15m": 7, "1h": 30, "4h": 60}[timeframe]
     if market == "forex":
         return {"15m": 3, "1h": 10, "4h": 30}[timeframe]
     return _TIMEFRAME_DAYS[timeframe]
