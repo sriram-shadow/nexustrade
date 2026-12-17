@@ -140,12 +140,26 @@ def screen_latest(
         if not trend or not momentum_ok or not (pullback or breakout):
             continue
         setup = "range_breakout" if breakout else "trend_pullback"
-        score = 35 + 25 + 10 + (5 if 0.025 <= atr_pct <= 0.60 else 0)
+        trend_gap_atr = abs(ema20 - ema50) / max(atr14, 1e-9)
+        trend_score = min(20.0, trend_gap_atr * 4.0)
+        momentum_center = 57.0 if direction == "BUY" else 43.0
+        momentum_score = max(0.0, 10.0 - abs(rsi14 - momentum_center) * 0.25)
+        setup_score = 10.0 if breakout else 8.0
+        volatility_score = 5.0 if 0.025 <= atr_pct <= 0.60 else 0.0
+        score = round(min(
+            100.0, 30.0 + trend_score + momentum_score + setup_score + volatility_score
+        ), 1)
         setups.append({
-            "direction": direction, "score": min(score, 100),
+            "direction": direction, "score": score,
             "setup_type": setup,
+            "score_components": {
+                "trend_separation": round(trend_score, 2),
+                "momentum": round(momentum_score, 2),
+                "setup": setup_score,
+                "volatility": volatility_score,
+            },
             "reasons": [
-                "EMA20/EMA50 trend alignment",
+                f"EMA20/EMA50 trend alignment; separation={trend_gap_atr:.2f} ATR",
                 "Price is on the trend side of EMA20",
                 "Breakout of the prior 20-candle range" if breakout
                 else "Pullback/retest of EMA20",
