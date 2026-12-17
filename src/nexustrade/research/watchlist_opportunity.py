@@ -277,6 +277,7 @@ async def _run_committee(
             messages=[{"role": "user", "content": review_prompt}],
             channel="fast",
             allow_fallback=False,
+            response_format={"type": "json_object"},
         )
         review = _parse_review(str(raw_review))
         review_status = "accepted" if len(valid_ai) == AI_ANALYST_COUNT else "partial"
