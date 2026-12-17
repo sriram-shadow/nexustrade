@@ -14,6 +14,7 @@ from nexustrade.research.watchlist_opportunity import (
     _technical_indicators,
     configured_watchlist,
 )
+from nexustrade.research.xauusd_opportunity import screen_latest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,3 +130,25 @@ def test_directional_side_normalization_is_conservative():
     assert _side("strong_buy") == "BUY"
     assert _side("sell") == "SELL"
     assert _side("hold") == "HOLD"
+
+
+
+def test_session_gap_can_be_allowed_without_bypassing_candle_validation():
+    candles = []
+    for index in range(64):
+        close = 2000.0 + index * 0.2
+        timestamp = (
+            f"2026-01-01T00:{index:02d}:00+00:00"
+            if index < 63
+            else "2026-01-02T12:00:00+00:00"
+        )
+        candles.append({
+            "timestamp": timestamp,
+            "open": close - 0.1,
+            "high": close + 0.5,
+            "low": close - 0.5,
+            "close": close,
+            "volume": 1.0,
+        })
+    assert screen_latest(candles, "15m", check_gap=True)["status"] == "data_gap"
+    assert screen_latest(candles, "15m", check_gap=False)["status"] != "data_gap"
