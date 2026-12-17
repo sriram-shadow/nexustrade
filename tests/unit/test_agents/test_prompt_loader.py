@@ -41,8 +41,12 @@ class TestPromptLoader:
             },
         )
 
-        assert "Recent closes (1d): 100.0, 101.0" in prompt
-        assert "Recent closes (1h): 99.5" in prompt
+        # The multi-asset prompt presents supplied OHLC rows, including closes.
+        assert "1d:" in prompt
+        assert "1h:" in prompt
+        assert "100.0" in prompt
+        assert "101.0" in prompt
+        assert "99.5" in prompt
 
     def test_load_debate_template(self):
         loader = PromptLoader(PROMPTS_DIR)
