@@ -20,7 +20,7 @@ Research-only comparison of FreeLLMAPI model IDs on historical XAUUSD 15-minute 
 
 ## Candidates and route selection
 
-Prompt compression changes only the wire representation, not the 64-bar history, OHLCV fields, indicators, future horizon, labels, or scoring. Verify the actual input-token reduction from the provider's `usage.prompt_tokens` field; character count is only a rough size proxy.\n\nThe six requested IDs remain: qwen3.8-27b, claude-opus-4-5, claude-sonnet-4-5, claude-haiku-4-5, gemini-3.5-flash, and huggingface-gemma-4-31b-claude-opus-distill-v2.
+Prompt compression changes only the wire representation, not the 64-bar history, OHLCV fields, indicators, future horizon, labels, or scoring. Verify the actual input-token reduction from the provider's `usage.prompt_tokens` field; character count is only a rough size proxy.\n\nThe eight provisionally selected IDs are: qwen3.8-27b, qwen3.6-27b, qwen3.5-397b, gemini-3.5-flash, minimax-m3.1-flash, mistralaimistral-large-4-1t-a52b, llama-3.3-70b, and nemotron-3-nano-30b-reasoning. The shortlist is based on initial route/response checks only; benchmark performance has not yet been established.
 
 The requested ID is not proof of the serving model. The recorded \`X-Routed-Via\` value is the actual route identity used for eligibility. A stable route may still be an alias to a different model; inspect the recorded provider/model before attributing results to a branded model. Results are comparable only when the actual route is the same intended model/provider.
 
@@ -52,7 +52,7 @@ Check compact prompt sizes without API calls (dry run sends zero API requests):
 .\\.venv\\Scripts\\python.exe .\\scripts\\benchmark_freellmapi_ohlcv.py .\\gold_deriv_test2_clean.json --dry-run
 \`\`\`
 
-After pulling the updated branch, run the unit tests and dry run first. Then test one case and inspect `usage.prompt_tokens`; compare it with the earlier ~5,095-token request. Only continue if the prompt is materially smaller and the same route is verified.\n\nRun a 100-case screen for one candidate:
+After pulling the updated branch, run the unit tests and dry run first. Then test one case and inspect `usage.prompt_tokens`; compare it with the earlier ~5,095-token request. Only continue if the prompt is materially smaller and the same route is verified.\n\nRun a 10-case initial screen for one candidate, pinning its observed route explicitly (repeat one model at a time):
 
 \`\`\`powershell
 .\\.venv\\Scripts\\python.exe .\\scripts\\benchmark_freellmapi_ohlcv.py .\\gold_deriv_test2_clean.json --models gemini-3.5-flash --case-count 100
@@ -60,4 +60,4 @@ After pulling the updated branch, run the unit tests and dry run first. Then tes
 
 If interrupted or rate-limited, rerun the same command without \`--rescan\`; completed cases are skipped. Use \`--rescan\` only to intentionally reset that model's current-schema results and spend quota again. Old schema results remain preserved under \`legacy_results\`.
 
-All results are exploratory historical diagnostics, not independent out-of-sample evidence or profitability claims. With a limited history, a 100-case sample will contain overlapping lookbacks/outcome windows and must not be treated as 100 independent observations.
+Repeat the command for each of the eight IDs, substituting the corresponding observed route listed above. Keep each invocation sequential; the checkpoint file resumes completed cases for that model/dataset/case-count combination. All results are exploratory historical diagnostics, not independent out-of-sample evidence or profitability claims. Even 10 evenly spaced cases can have overlapping lookbacks/outcome windows and must not be treated as independent observations.
