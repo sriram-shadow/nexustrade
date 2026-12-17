@@ -131,7 +131,8 @@ class PersonaAgent(AgentInterface):
             text = (response.get("content", response.get("text", str(response)))
                     if isinstance(response, dict) else str(response))
             signal = _parse_signal_response(str(text), self._agent_name)
-            channel_config = self._llm_router.get_channel_config("fast")
+            get_channel_config = getattr(self._llm_router, "get_channel_config", None)
+            channel_config = get_channel_config("fast") if get_channel_config else None
             configured_model = self._llm_overrides.get(
                 "model", getattr(channel_config, "model", None)
             )
