@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from nexustrade.agents.adapters.ai_hedge_fund import (
     AIHedgeFundAgentGroup,
     PersonaAgent,
+    _parse_signal_response,
 )
 
 
@@ -83,3 +84,25 @@ def test_agent_group_applies_per_agent_override():
 
     assert len(agents) == 1
     assert agents[0]._llm_overrides == overrides["technical_analyst"]
+
+
+def test_parser_extracts_nested_json_after_leading_prose():
+    signal = _parse_signal_response(
+        'Analysis follows. JSON: {"direction":"buy","confidence":0.8,'
+        '"reasoning":"trend","metadata":{"source":"test"}}',
+        "technical_analyst",
+    )
+
+    assert signal.direction.value == "buy"
+    assert signal.confidence == 0.8
+    assert signal.metadata["source"] == "test"
+
+
+def test_parser_marks_invalid_response_without_treating_it_as_a_real_vote():
+    raw = "I cannot provide the requested JSON format."
+    signal = _parse_signal_response(raw, "charlie_munger")
+
+    assert signal.direction.value == "hold"
+    assert signal.confidence == 0.1
+    assert signal.metadata["parse_error"] is True
+    assert signal.metadata["raw_response_excerpt"] == raw
