@@ -92,10 +92,12 @@ class PersonaAgent(AgentInterface):
             selected_tf = None
             selected_indicators: dict[str, Any] = {}
             if context.technicals:
+                # Indicator dictionaries are normally keyed by timeframe;
+                # select the most recently timestamped set and flatten it for
+                # legacy templates that read technicals.rsi / technicals.sma_20.
                 selected_tf, indicator_obj = max(
                     context.technicals.items(),
-                    key=lambda item: getattr(item[1], "timestamp", None)
-                    or context.ohlcv.get(item[0], [{}])[-1].timestamp,
+                    key=lambda item: str(getattr(item[1], "timestamp", "")),
                 )
                 selected_indicators = (
                     indicator_obj.to_dict()
