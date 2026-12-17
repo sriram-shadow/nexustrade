@@ -116,6 +116,12 @@ monitor_interval = st.select_slider(
     value=900,
     format_func=lambda seconds: f"{seconds // 60} minutes",
 )
+monitor_max_candidates = st.slider(
+    "Monitor candidates sent to the AI committee per cycle",
+    min_value=1,
+    max_value=3,
+    value=1,
+)
 monitor_cols = st.columns(3)
 if monitor_cols[0].button("Start background monitor", use_container_width=True):
     monitor_result = _post(
@@ -124,7 +130,7 @@ if monitor_cols[0].button("Start background monitor", use_container_width=True):
             "symbols": selected_symbols or available_symbols,
             "timeframes": timeframes,
             "interval_seconds": monitor_interval,
-            "max_candidates": min(max_candidates, 1),
+            "max_candidates": monitor_max_candidates,
         },
         timeout=20,
     )
