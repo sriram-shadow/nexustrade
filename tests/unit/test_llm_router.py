@@ -87,6 +87,15 @@ class TestLLMRouter:
         assert params["temperature"] == 0.1
         assert params["max_tokens"] == 1024
 
+    def test_build_params_forwards_json_response_format(self):
+        config = make_config()
+        router = LLMRouter(config)
+        params = router._build_params(
+            router.get_channel_config(FAST),
+            response_format={"type": "json_object"},
+        )
+        assert params["response_format"] == {"type": "json_object"}
+
     def test_no_vision_channel(self):
         config = LLMConfig(
             fast=LLMProviderConfig(provider="ollama", model="llama3:8b"),
