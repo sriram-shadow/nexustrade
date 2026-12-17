@@ -8,6 +8,7 @@ import httpx
 from scripts.benchmark_freellmapi_ohlcv import (
     build_cases,
     call_model,
+    compact_case_payload,
     load,
     parse_answer,
     prompt_for,
@@ -67,7 +68,7 @@ def test_prompt_is_numeric_only_and_has_no_image_payload():
     assert '"case_id":"Q01"' in prompt
     assert '"case_id":"Q02"' not in prompt
     assert "future is hidden" in prompt.lower()
-    assert len(prompt) < 10000
+    assert len(prompt) < 5000
 
 
 def test_score_rewards_correct_decision_and_valid_risk_levels():
@@ -196,6 +197,27 @@ def test_select_models_defaults_to_all_six():
 
 
 
+def test_compact_payload_preserves_all_64_ohlcv_rows_and_indicators():
+    cases, _ = build_cases([
+        {"time": f"2026-01-01T00:{i:02d}:00+00:00", "o": 2000+i, "h": 2001+i,
+         "l": 1999+i, "c": 2000+i, "v": 12+i}
+        for i in range(100)
+    ])
+    payload = compact_case_payload(cases[0])
+    assert len(payload["ohlcv"]) == 64
+    assert all(len(row) == 5 for row in payload["ohlcv"])
+    assert payload["ohlcv"][0] == [
+        cases[0]["candles"][0]["o"], cases[0]["candles"][0]["h"],
+        cases[0]["candles"][0]["l"], cases[0]["candles"][0]["c"],
+        cases[0]["candles"][0]["v"],
+    ]
+    assert set(payload["indicators"]) == {
+        "ema20", "ema50", "rsi14", "atr14", "plus_di14",
+        "minus_di14", "dx14_proxy", "atr_pct",
+    }
+    assert "time" not in payload["ohlcv"][0]
+
+
 def test_prompt_for_sends_only_one_case_and_keeps_full_lookback():
     cases, _ = build_cases([
         {"time": f"2026-01-01T00:{i:02d}:00+00:00", "o": 2000+i, "h": 2001+i,
@@ -206,7 +228,7 @@ def test_prompt_for_sends_only_one_case_and_keeps_full_lookback():
     assert '"case_id":"Q01"' in prompt
     assert '"case_id":"Q02"' not in prompt
     assert '"candles":[' in prompt
-    assert len(prompt) < 10000
+    assert len(prompt) < 5000
 
 
 def test_parse_answer_accepts_exactly_one_requested_case():
