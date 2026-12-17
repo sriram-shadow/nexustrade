@@ -398,7 +398,7 @@ def main():
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
                 print(" ",cid,item["status"],"HTTP",item.get("http_status"),"route",item.get("routed_via") or "unknown")
-                route_info=assess_route(rec.get("case_results",[]),args.expected_route)
+                route_info=assess_route(rec.get("case_results",[]),expected_route)
                 rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
                 payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
                 save(args.output,payload)
@@ -416,10 +416,10 @@ def main():
                     break
             predictions=[{"case_id":x["case_id"],**x["prediction"]} for x in rec["case_results"] if x.get("status")=="parsed" and isinstance(x.get("prediction"),dict)]
             rec["evaluation"]=score({"cases":predictions},truths)
-            route_info=assess_route(rec.get("case_results",[]),args.expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
+            route_info=assess_route(rec.get("case_results",[]),expected_route) if rec.get("case_results") else {"status":"route_unknown","actual_route":None}
             rec.update({"route_status":route_info["status"],"actual_route":route_info.get("actual_route"),"routes_seen":route_info.get("routes_seen",[])})
             complete=(len(rec["case_results"])==len(cases) and all(x.get("status")=="parsed" for x in rec["case_results"]))
-            rec["expected_route"]=args.expected_route
+            rec["expected_route"]=expected_route
             rec["eligible_for_ranking"]=bool(complete and route_info["status"]=="route_verified")
             rec["status"]="evaluated" if rec["eligible_for_ranking"] else route_info["status"] if route_info["status"] in ("mixed_route","route_unknown","route_mismatch") else "stable_route_unverified" if complete and route_info["status"]=="stable_route_unverified" else "partial"
             payload["models"]=[x for x in payload["models"] if x.get("model_id")!=model]+[rec]
