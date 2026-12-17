@@ -8,7 +8,10 @@ Research-only comparison of FreeLLMAPI model IDs on historical XAUUSD 15-minute 
 - Default is 10 cases; use \`--case-count 100\` (or more) for a larger screen.
 - Each request retains all 64 OHLCV bars and the same eight indicators, but encodes bars as compact positional rows `[open,high,low,close,volume]` instead of repeating JSON keys and per-bar timestamps. The case-level UTC timestamp remains; rows are chronological and market-closure gaps are omitted.
 - Source numeric precision and volume values are preserved (including null volume); no bars or indicators are removed. The response cap is reduced to 256 tokens because the required output is one short JSON decision.
-- Checkpoints each case. Completed cases resume unless \`--rescan\` is supplied.
+- Checkpoints each case. Re-running with the same normalized dataset and case count resumes only missing/unparsed cases.
+- Each run is identified by a SHA-256 fingerprint of the normalized candle dataset plus the requested case count. Changing either starts a separate run and preserves the previous model record under `archived_runs`; it does not silently discard or mix completed results.
+- `--rescan` explicitly archives the selected model's current run before starting over.
+- Legacy case-count or dataset records are retained as archived runs rather than silently overwritten. Completed cases resume unless \`--rescan\` is supplied.
 - The benchmark requires the exact same non-empty \`X-Routed-Via\` value on every case.
 - If the route is missing or changes, the run stops immediately and is marked \`route_unknown\` or \`mixed_route\`; it is **not eligible for ranking**.
 - This detects gateway fallback/routing changes; it does not force FreeLLMAPI to pin a route. Configure/pin the provider route in the gateway before running if possible.
