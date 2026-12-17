@@ -36,8 +36,8 @@ llm:
 
 agents:
   enabled:
-    # Initial multi-model assignments: these passed the basic HELLO_OK screen.
-    # They still require numerical OHLCV qualification before production use.
+    # Four distinct model candidates are enabled for controlled qualification.
+    # None is considered production-qualified until route and OHLCV tests pass.
     - name: warren_buffett
       source: ai_hedge_fund
       enabled: true
