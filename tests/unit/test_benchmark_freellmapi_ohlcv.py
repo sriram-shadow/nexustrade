@@ -101,19 +101,21 @@ def test_model_call_is_one_text_only_request_and_records_route():
         calls.append(request)
         body = json.loads(request.content)
         assert body["model"] == "sample-model"
+        assert body["max_tokens"] == 512
         assert isinstance(body["messages"][0]["content"], str)
         assert "image_url" not in body["messages"][0]["content"]
         return httpx.Response(
             200,
             headers={"X-Routed-Via": "groq/sample-model", "X-Fallback-Attempts": "0"},
-            json={"model": "sample-model", "choices": [{"message": {"content": '{"cases": []}'}}]},
+            json={"model": "sample-model", "usage": {"prompt_tokens": 120, "completion_tokens": 20, "total_tokens": 140}, "choices": [{"message": {"content": '{"cases": []}'}}]},
         )
 
     with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gateway/v1/") as client:
-        result = call_model(client, "sample-model", "numeric candles only", 10)
+        result = call_model(client, "sample-model", "numeric candles only", 10, 512)
     assert len(calls) == 1
     assert result["status"] == "responded"
     assert result["routed_via"] == "groq/sample-model"
+    assert result["usage"]["total_tokens"] == 140
 
 
 def test_parse_answer_rejects_non_cases_json():
