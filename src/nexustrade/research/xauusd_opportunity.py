@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 _TIMEFRAME_MINUTES = {"15m": 15, "1h": 60, "4h": 240}
-_TIMEFRAME_DAYS = {"15m": 30, "1h": 90, "4h": 180}
+_TIMEFRAME_DAYS = {"15m": 2, "1h": 7, "4h": 30}
 
 
 def _value(bar: Any, key: str) -> Any:
