@@ -27,18 +27,28 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_demo_config_enables_four_distinct_ai_analysts():
     config = yaml.safe_load((ROOT / "config" / "demo.yaml").read_text(encoding="utf-8"))
-    analysts = [
+    profiles = [
         entry for entry in config["agents"]["enabled"]
-        if entry.get("enabled") and entry.get("source") == "ai_hedge_fund"
+        if entry.get("source") == "ai_hedge_fund" and entry.get("llm_override")
     ]
-    model_ids = [entry["llm_override"]["model"] for entry in analysts]
-    assert len(analysts) == AI_ANALYST_COUNT == 4
-    assert len(set(model_ids)) == AI_ANALYST_COUNT
-    assert {entry["name"] for entry in analysts} == {
+    active = [entry for entry in profiles if entry.get("enabled")]
+    backups = [entry for entry in profiles if not entry.get("enabled")]
+    model_ids = [entry["llm_override"]["model"] for entry in profiles]
+    assert len(active) == AI_ANALYST_COUNT == 4
+    assert len(profiles) == 8
+    assert len(backups) == 4
+    assert len(set(model_ids)) == 8
+    assert {entry["name"] for entry in active} == {
         "warren_buffett",
         "charlie_munger",
         "technical_analyst",
         "market_structure_analyst",
+    }
+    assert {entry["name"] for entry in backups} == {
+        "volatility_analyst",
+        "liquidity_analyst",
+        "macro_analyst",
+        "trade_quality_analyst",
     }
 
 
