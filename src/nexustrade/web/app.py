@@ -28,8 +28,8 @@ from nexustrade.web.api.backtest import router as backtest_router
 from nexustrade.web.api.config import router as config_router
 from nexustrade.web.api.health import router as health_router
 from nexustrade.web.api.markets import router as markets_router
-from nexustrade.web.api.orders import router as orders_router
 from nexustrade.web.api.opportunities import router as opportunities_router
+from nexustrade.web.api.orders import router as orders_router
 from nexustrade.web.api.portfolio import router as portfolio_router
 from nexustrade.web.api.risk import router as risk_router
 from nexustrade.web.api.runtime import router as runtime_router
