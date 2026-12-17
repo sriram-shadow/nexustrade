@@ -14,6 +14,7 @@ from nexustrade.research.watchlist_opportunity import (
     _side,
     _technical_indicators,
     configured_watchlist,
+    history_days_for_market,
 )
 from nexustrade.research.xauusd_opportunity import screen_latest
 
@@ -154,3 +155,11 @@ def test_session_gap_can_be_allowed_without_bypassing_candle_validation():
         })
     assert screen_latest(candles, "15m", check_gap=True)["status"] == "data_gap"
     assert screen_latest(candles, "15m", check_gap=False)["status"] != "data_gap"
+
+
+
+def test_market_specific_history_windows_cover_session_based_bar_counts():
+    assert history_days_for_market("us_equity", "15m") == 7
+    assert history_days_for_market("india_equity", "1h") == 30
+    assert history_days_for_market("forex", "15m") == 3
+    assert history_days_for_market("precious_metals", "15m") == 2
