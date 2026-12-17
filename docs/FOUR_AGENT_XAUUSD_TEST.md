@@ -82,9 +82,16 @@ interrupted by an upstream rate-limit/provider error after two cases.
   64 OHLCV bars. The report uses those computed values rather than unrelated
   hand-entered indicators.
 - The harness runs each initial agent sequentially to avoid a request burst.
-- A separate review request receives all four opinions, including opinions
-  excluded by the configured confidence threshold. The report lists which
-  signals the aggregator included and excluded.
+- Persona parsing scans for complete nested JSON objects and preserves a
+  bounded raw-response excerpt when parsing fails.
+- The MiniMax risk analyst is instructed to return concise JSON and has a
+  smaller output-token budget.
+- A separate review request receives all four records, but failed or
+  unparsable agents are explicitly marked as non-votes. The review status is
+  `partial` whenever any agent fails; it cannot claim a valid four-agent
+  consensus. The report lists aggregator inclusions and exclusions.
+- The review chair receives the latest five OHLC candles so it can check
+  specific price-action claims rather than relying only on indicator summaries.
 - The review request currently uses the configured fast-channel model unless
   separately routed in a future change. It is a review stage, not evidence of
   four different model providers.
