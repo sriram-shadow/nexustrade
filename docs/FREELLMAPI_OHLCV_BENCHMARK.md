@@ -32,7 +32,7 @@ Cases are evenly spaced based only on dataset length. Each case contains the sam
 - **Trade participation** = BUY/SELL decisions divided by all cases.
 - **NO_TRADE count/rate**, directional trade count, correct/wrong counts, risk-level validity and directional confidence calibration are reported separately.
 - There is no composite score. A tiny number of trades cannot look artificially strong without its sample size being visible.
-- A model is ranking-eligible only when every requested case parsed and all cases used one identified, stable route.
+- A model is ranking-eligible only when every requested case parsed and all cases used the explicitly verified expected route.
 
 ## Run (PowerShell)
 
