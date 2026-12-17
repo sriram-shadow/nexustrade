@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import httpx
 
-MODELS = ["qwen3.8-27b", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "gemini-3.5-flash", "huggingface-gemma-4-31b-claude-opus-distill-v2"]
+MODELS = ["qwen3.8-27b", "qwen3.6-27b", "qwen3.5-397b", "gemini-3.5-flash", "minimax-m3.1-flash", "mistralaimistral-large-4-1t-a52b", "llama-3.3-70b", "nemotron-3-nano-30b-reasoning"]
 BASE = "http://127.0.0.1:31415/v1"
 LOOKBACK, HORIZON, FLAT_PCT = 64, 16, 0.15
 
@@ -301,7 +301,7 @@ def main():
     ap.add_argument("--output",type=Path,default=Path("ohlcv_model_benchmark/results.json"))
     ap.add_argument("--api-key",default=os.getenv("NEXUS__LLM__FAST__API_KEY") or os.getenv("FREELLMAPI_API_KEY"))
     ap.add_argument("--timeout",type=float,default=90); ap.add_argument("--dry-run",action="store_true")
-    ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all six.")
+    ap.add_argument("--models", help="Comma-separated exact model IDs; defaults to all eight.")
     ap.add_argument("--rescan",action="store_true",help="Archive and restart selected model runs; prior results remain in archived_runs.")
     ap.add_argument("--continue-after-error",action="store_true")
     ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases. Each dataset/case-count combination has its own resumable run.")
