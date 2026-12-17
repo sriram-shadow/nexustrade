@@ -14,8 +14,11 @@ log_level: INFO
 llm:
   mode: cloud
   fast:
-    provider: groq
-    model: "llama-3.1-8b-instant"
+    # FreeLLMAPI OpenAI-compatible gateway; API key comes from
+    # NEXUS__LLM__FAST__API_KEY and must never be committed here.
+    provider: openai
+    model: "openai/qwen3.8-27b"
+    base_url: "http://127.0.0.1:31415/v1"
     temperature: 0.3
     max_tokens: 1024
   deep:
