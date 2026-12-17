@@ -15,6 +15,8 @@ from scripts.benchmark_freellmapi_ohlcv import (
     score,
     assess_route,
     select_models,
+    dataset_fingerprint,
+    prepare_resume_record,
 )
 
 
@@ -290,3 +292,50 @@ def test_build_cases_supports_larger_case_counts():
     assert len(cases) == len(outcomes) == 25
     assert cases[0]["case_id"] == "Q01"
     assert cases[-1]["case_id"] == "Q25"
+
+
+def test_dataset_fingerprint_is_stable_and_changes_with_candles():
+    rows = sample_candles(100)
+    assert dataset_fingerprint(rows) == dataset_fingerprint(rows)
+    changed = [dict(row) for row in rows]
+    changed[0]["c"] += 0.01
+    assert dataset_fingerprint(rows) != dataset_fingerprint(changed)
+
+
+def test_resume_reuses_only_matching_dataset_and_case_count():
+    archived = []
+    existing = {"schema_version": 3, "model_id": "qwen3.8-27b", "case_count": 2,
+                "dataset_fingerprint": "same-data", "case_results": [{"case_id": "Q01", "status": "parsed"}]}
+    resumed = prepare_resume_record(existing, "qwen3.8-27b", 2, "same-data", archived)
+    assert resumed is existing
+    assert archived == []
+
+
+def test_changed_case_count_archives_completed_results_instead_of_losing_them():
+    archived = []
+    existing = {"schema_version": 3, "model_id": "qwen3.8-27b", "case_count": 2,
+                "dataset_fingerprint": "same-data", "case_results": [
+                    {"case_id": "Q01", "status": "parsed", "prediction": {"decision": "NO_TRADE"}},
+                    {"case_id": "Q02", "status": "parsed", "prediction": {"decision": "BUY"}}]}
+    fresh = prepare_resume_record(existing, "qwen3.8-27b", 10, "same-data", archived)
+    assert fresh["case_results"] == []
+    assert len(archived) == 1 and len(archived[0]["case_results"]) == 2
+    assert archived[0]["archive_reason"] == "dataset_or_case_count_changed"
+
+
+def test_changed_dataset_archives_prior_results():
+    archived = []
+    existing = {"schema_version": 3, "model_id": "qwen3.8-27b", "case_count": 2,
+                "dataset_fingerprint": "old-data", "case_results": [{"case_id": "Q01", "status": "parsed"}]}
+    fresh = prepare_resume_record(existing, "qwen3.8-27b", 2, "new-data", archived)
+    assert fresh["case_results"] == []
+    assert archived[0]["archive_reason"] == "dataset_or_case_count_changed"
+
+
+def test_legacy_run_without_fingerprint_is_preserved_not_resumed():
+    archived = []
+    existing = {"schema_version": 3, "model_id": "qwen3.8-27b", "case_results": [{"case_id": "Q01", "status": "parsed"}]}
+    fresh = prepare_resume_record(existing, "qwen3.8-27b", 10, "new-data", archived)
+    assert fresh["case_results"] == []
+    assert archived[0]["case_results"][0]["case_id"] == "Q01"
+    assert archived[0]["archive_reason"] == "legacy_run_missing_fingerprint_or_case_count"
