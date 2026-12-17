@@ -12,6 +12,7 @@ from scripts.benchmark_freellmapi_ohlcv import (
     parse_answer,
     prompt_for,
     score,
+    assess_route,
     select_models,
 )
 
@@ -81,9 +82,11 @@ def test_score_rewards_correct_decision_and_valid_risk_levels():
         "rationale": "Higher highs",
     }]}
     result = score(pred, truths)
-    assert result["correct_actions"] == 1
+    assert result["directional_correct"] == 1
+    assert result["directional_trade_count"] == 1
+    assert result["directional_accuracy_pct"] == 100.0
     assert result["details"][0]["risk_levels_valid"] is True
-    assert result["score"] > 80
+    assert "score" not in result
 
 
 def test_model_call_is_one_text_only_request_and_records_route():
@@ -220,3 +223,43 @@ def test_parse_answer_rejects_wrong_single_case_id():
         assert "requested case" in str(exc)
     else:
         raise AssertionError("Expected wrong case ID to be rejected")
+
+
+def test_no_trade_is_excluded_from_directional_accuracy():
+    truths = [
+        {"case_id": "Q01", "decision_close": 2000.0, "outcome": "UP", "change_pct": 0.5},
+        {"case_id": "Q02", "decision_close": 2000.0, "outcome": "DOWN", "change_pct": -0.5},
+        {"case_id": "Q03", "decision_close": 2000.0, "outcome": "FLAT", "change_pct": 0.02},
+    ]
+    predictions = {"cases": [
+        {"case_id": "Q01", "decision": "BUY", "confidence": 70, "stop_loss": 1990, "take_profit": 2020},
+        {"case_id": "Q02", "decision": "NO_TRADE", "confidence": 50, "stop_loss": None, "take_profit": None},
+        {"case_id": "Q03", "decision": "SELL", "confidence": 60, "stop_loss": 2010, "take_profit": 1990},
+    ]}
+    result = score(predictions, truths)
+    assert result["directional_trade_count"] == 2
+    assert result["directional_correct"] == 1
+    assert result["directional_wrong"] == 1
+    assert result["directional_accuracy_pct"] == 50.0
+    assert result["trade_participation_pct"] == 66.67
+    assert result["no_trade_count"] == 1
+
+
+def test_route_assessment_requires_one_known_route():
+    assert assess_route([])["status"] == "route_unknown"
+    assert assess_route([{"routed_via": "google/model"}, {"routed_via": "google/model"}])["status"] == "stable_route"
+    mixed = assess_route([{"routed_via": "google/model"}, {"routed_via": "nvidia/other"}])
+    assert mixed["status"] == "mixed_route"
+    assert mixed["routes_seen"] == ["google/model", "nvidia/other"]
+    assert assess_route([{"routed_via": None}])["status"] == "route_unknown"
+
+
+def test_build_cases_supports_larger_case_counts():
+    cases, outcomes = build_cases([
+        {"time": f"2026-01-01T00:{i:02d}:00+00:00", "o": 2000+i, "h": 2001+i,
+         "l": 1999+i, "c": 2000+i, "v": 1}
+        for i in range(100)
+    ], count=25)
+    assert len(cases) == len(outcomes) == 25
+    assert cases[0]["case_id"] == "Q01"
+    assert cases[-1]["case_id"] == "Q25"
