@@ -167,21 +167,22 @@ async def main() -> int:
     # Explicit review stage: the reviewer receives every opinion, including
     # signals below the aggregator's confidence threshold.
     opinions = [signal_to_dict(signal) for signal in signals]
-    review_prompt = (
-        "You are the independent review chair for an XAUUSD trading committee. "
-        "Review every initial opinion below against the supplied chart facts. "
-        "Challenge unsupported statements, identify disagreements, and do not "
-        "treat confidence as proof. You must consider all four agents, including "
-        "the deterministic baseline. If inputs are insufficient, choose hold.\n"
-        f"CHART FACTS: {json.dumps({"
+    chart_facts = {
         "symbol": context.symbol,
         "timeframe": "15m",
         "last_close": context.current_price,
         "indicators": context.technicals["15m"].to_dict(),
         "support": context.config["support_reference"],
         "resistance": context.config["resistance_reference"],
-    }, default=str)}\n"
-        f"INITIAL OPINIONS: {json.dumps(opinions, default=str)}\n"
+    }
+    review_prompt = (
+        "You are the independent review chair for an XAUUSD trading committee. "
+        "Review every initial opinion below against the supplied chart facts. "
+        "Challenge unsupported statements, identify disagreements, and do not "
+        "treat confidence as proof. You must consider all four agents, including "
+        "the deterministic baseline. If inputs are insufficient, choose hold.\\n"
+        f"CHART FACTS: {json.dumps(chart_facts, default=str)}\\n"
+        f"INITIAL OPINIONS: {json.dumps(opinions, default=str)}\\n"
         'Return only JSON: {"direction":"strong_buy|buy|hold|sell|strong_sell",'
         '"confidence":0.0,"agreement":"...","dissent":"...",'
         '"unsupported_claims":[],"final_reasoning":"..."}'
