@@ -150,6 +150,7 @@ class PersonaAgent(AgentInterface):
             ]
             prompt = self._prompt_loader.render_agent_prompt(
                 self._agent_name, symbol=context.symbol,
+                market=(getattr(context, "config", {}) or {}).get("market", "unknown"),
                 current_price=context.current_price,
                 technicals=selected_indicators, fundamentals=context.fundamentals,
                 news=news_list, ohlcv=ohlcv_dict,
