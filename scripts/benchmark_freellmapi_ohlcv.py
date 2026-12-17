@@ -277,6 +277,20 @@ def assess_route(case_results, expected_route=None):
         return {"status":"route_verified","actual_route":actual,"expected_route":expected_route.strip()}
     return {"status":"stable_route_unverified","actual_route":actual}
 
+def expected_route_for(model, args):
+    """Resolve the expected gateway route for each candidate independently."""
+    if expected_route:
+        return args.expected_route.strip()
+    route_file = args.expected_routes
+    if route_file and route_file.exists():
+        routes = json.loads(route_file.read_text(encoding="utf-8"))
+        if not isinstance(routes, dict):
+            raise ValueError("Expected-routes file must contain a JSON object.")
+        value = routes.get(model)
+        return str(value).strip() if value else None
+    return None
+
+
 def call_model(client, model, prompt, timeout):
     started=time.monotonic()
     rec={"model_id":model,"tested_at":now(),"status":"error","http_status":None,"routed_via":None,"fallback_attempts":None,"response_model":None,"usage":None,"response_text":"","error":None,"latency_seconds":None,"evaluation":None}
@@ -305,9 +319,12 @@ def main():
     ap.add_argument("--rescan",action="store_true",help="Archive and restart selected model runs; prior results remain in archived_runs.")
     ap.add_argument("--continue-after-error",action="store_true")
     ap.add_argument("--case-count",type=int,default=10,help="Number of evenly spaced blind cases. Each dataset/case-count combination has its own resumable run.")
-    ap.add_argument("--expected-route",help="Exact X-Routed-Via value expected for every case; required to mark a run ranking-eligible.")
+    ap.add_argument("--expected-route",help="One exact X-Routed-Via value to apply to every selected model.")
+    ap.add_argument("--expected-routes",type=Path,default=Path("config/freellmapi_candidate_routes.json"),help="JSON map of model ID to expected X-Routed-Via route.")
+    ap.add_argument("--delay-seconds",type=float,default=3.0,help="Pause between individual API requests to reduce gateway bursts.")
     args=ap.parse_args()
     if args.case_count < 1: ap.error("--case-count must be at least 1.")
+    if args.delay_seconds < 0: ap.error("--delay-seconds cannot be negative.")
     try: selected_models=select_models(args.models)
     except ValueError as exc: ap.error(str(exc))
     data=load(args.candles); cases,truths=make_cases(data,args.case_count)
@@ -337,6 +354,7 @@ def main():
     with httpx.Client(base_url=args.base_url.rstrip("/")+"/",headers={"Authorization":"Bearer "+args.api_key},
                       timeout=httpx.Timeout(args.timeout),limits=httpx.Limits(max_connections=1,max_keepalive_connections=1)) as client:
         for model in selected_models:
+            expected_route = expected_route_for(model, args)
             existing=next((x for x in payload["models"] if x.get("model_id")==model),None)
             if args.rescan:
                 if existing:
@@ -365,6 +383,8 @@ def main():
                 if cid in completed: continue
                 print(f"[request] {model} {cid} (one case)",flush=True)
                 item=call_model(client,model,prompt,args.timeout)
+                if args.delay_seconds:
+                    time.sleep(args.delay_seconds)
                 item["case_id"]=cid
                 if item["status"]=="responded":
                     try:
