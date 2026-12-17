@@ -19,24 +19,35 @@ logger = logging.getLogger(__name__)
 
 def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
     """Parse an LLM JSON response into an AgentSignal."""
-    cleaned = re.sub(r"```(?:json)?\s*", "", text).strip().rstrip("`")
-    try:
-        data = json.loads(cleaned)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[^{}]*\}", cleaned, re.DOTALL)
-        if not match:
-            data = None
-        else:
-            try:
-                data = json.loads(match.group())
-            except json.JSONDecodeError:
-                data = None
+    cleaned = re.sub(r"```(?:json)?\\s*", "", text).strip().rstrip("`")
+    data = None
+    decoder = json.JSONDecoder()
+    # Models sometimes prepend prose or wrap JSON in markdown. Scan for the
+    # first complete object; unlike a flat regex this supports nested JSON.
+    for index, character in enumerate(cleaned):
+        if character != "{":
+            continue
+        try:
+            candidate, _ = decoder.raw_decode(cleaned[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict):
+            data = candidate
+            break
     if not isinstance(data, dict):
-        logger.warning("Could not parse JSON from %s response", agent_name)
+        logger.warning(
+            "Could not parse JSON from %s response (length=%d)",
+            agent_name, len(text),
+        )
         return AgentSignal(
             direction=SignalDirection.HOLD, confidence=0.1,
-            reasoning=f"Failed to parse LLM response: {text[:200]}",
+            reasoning=f"Failed to parse LLM response: {text[:1000]}",
             agent_name=agent_name, agent_type="persona",
+            metadata={
+                "parse_error": True,
+                "raw_response_length": len(text),
+                "raw_response_excerpt": text[:1000],
+            },
         )
 
     direction_map = {
