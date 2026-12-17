@@ -15,10 +15,22 @@ deterministic Python control:
 | Technical Analyst | Price action and indicator confluence | LLM |
 | Momentum Baseline | Simple moving-average momentum control | Deterministic Python |
 
-The three personas are separate agents with different prompts, but they are
-**not automatically separate models**. Without an override, each uses the
-shared `llm.fast` model. This is intentional as a baseline, not the final
-multi-model allocation.
+The three personas are separate agents with different prompts and now have
+separate initial model assignments in `config/demo.yaml`:
+
+| Agent | Configured candidate model |
+|---|---|
+| Warren Buffett / macro regime | `openai/llama-3.3-70b` |
+| Charlie Munger / risk inversion | `openai/minimax-m3.1-flash` |
+| Technical Analyst | `openai/qwen3.8-27b` |
+| Momentum Baseline | Deterministic Python; no LLM |
+
+These are three different configured AI models plus one deterministic
+baseline. The assignments passed the earlier basic HELLO_OK screen, but they
+are not yet qualified for numerical chart accuracy. The harness disables
+fallbacks for explicitly overridden agents so one model cannot silently
+masquerade as another. The separate review chair currently uses the shared
+fast-channel model (Qwen 3.8 27B).
 
 ## Per-agent model routing
 
@@ -53,12 +65,12 @@ The override is a LiteLLM parameter override. The configured fast channel's
 gateway URL and API key remain in effect unless explicitly overridden. Do not
 copy API keys into YAML or commit them.
 
-Earlier discovery screening found three candidates that returned the exact
+Earlier discovery screening found these three candidates returned the exact
 simple compliance response: Qwen 3.8 27B, Llama 3.3 70B and MiniMax M3.1 Flash.
 That is only a basic connectivity/instruction-following screen; none should be
-described as numerically qualified until it completes the OHLCV benchmark on
-the expected upstream route. The first Qwen chart benchmark was interrupted
-by an upstream rate-limit/provider error after two cases.
+described as numerically qualified until it completes the OHLCV benchmark and
+the actual upstream route is confirmed. The first Qwen chart benchmark was
+interrupted by an upstream rate-limit/provider error after two cases.
 
 ## Data and review fixes
 
