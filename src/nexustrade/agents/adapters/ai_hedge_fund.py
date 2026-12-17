@@ -193,7 +193,8 @@ class AIHedgeFundAgentGroup:
         "warren_buffett", "charlie_munger", "technical_analyst", "ben_graham",
         "peter_lynch", "cathie_wood", "stanley_druckenmiller", "ray_dalio",
         "george_soros", "carl_icahn", "bill_ackman", "david_tepper",
-        "market_structure_analyst",
+        "market_structure_analyst", "volatility_analyst", "liquidity_analyst",
+        "macro_analyst", "trade_quality_analyst",
         "joel_greenblatt", "seth_klarman", "michael_burry", "howard_marks",
         "jim_simons", "aswath_damodaran",
     ]
