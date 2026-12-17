@@ -123,7 +123,11 @@ monitor_max_candidates = st.slider(
     value=1,
 )
 monitor_cols = st.columns(3)
-if monitor_cols[0].button("Start background monitor", use_container_width=True):
+if monitor_cols[0].button(
+    "Start background monitor",
+    use_container_width=True,
+    disabled=not selected_markets or not timeframes,
+):
     monitor_result = _post(
         "/opportunities/monitor/start",
         {
