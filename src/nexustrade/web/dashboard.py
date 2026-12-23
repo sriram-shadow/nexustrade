@@ -657,9 +657,14 @@ def _render_backtest_result(result: dict[str, Any]) -> None:
     periods = metrics.get("periods_per_year")
     if periods is not None:
         market_label = metrics.get("market") or "unspecified (252d baseline)"
+        rf = metrics.get("risk_free_rate")
+        rf_str = f"{float(rf) * 100.0:.2f}%" if rf is not None else "N/A"
+        exp_pct = _fmt_metric(metrics.get("expectancy_pct"), "%")
+        avg_trade = _fmt_metric(metrics.get("avg_trade_pct"), "%")
         st.caption(
             f"Timeframe: {metrics.get('timeframe', '1d')} · "
-            f"Market: {market_label} · Annualization: {float(periods):g} periods/yr"
+            f"Market: {market_label} · Annualization: {float(periods):g} periods/yr · "
+            f"Rf: {rf_str} · Expectancy (% cap): {exp_pct} · Avg Trade: {avg_trade}"
         )
 
     eq = result.get("equity_curve") or []

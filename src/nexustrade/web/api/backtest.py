@@ -26,6 +26,7 @@ class BacktestPayload(BaseModel):
     name: str | None = None
     market: str | None = None
     periods_per_year: float | None = Field(default=None, gt=0)
+    risk_free_rate: float = Field(default=0.04, ge=0.0, le=1.0, allow_inf_nan=False)
 
 
 @router.get("")
@@ -71,6 +72,7 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
             name=payload.name,
             market=payload.market,
             periods_per_year=payload.periods_per_year,
+            risk_free_rate=payload.risk_free_rate,
         )
         return result
     except FileNotFoundError as exc:

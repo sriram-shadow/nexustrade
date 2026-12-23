@@ -22,7 +22,7 @@ from typing import Any
 
 from nexustrade.agents.aggregator import SignalAggregator
 from nexustrade.backtest.engine import BacktestEngine, BacktestResult
-from nexustrade.backtest.metrics import BacktestMetrics, resolve_annualization_periods
+from nexustrade.backtest.metrics import compute_metrics, resolve_annualization_periods
 from nexustrade.core.interfaces import AgentInterface, DataProviderInterface
 from nexustrade.core.models import (
     OHLCV,
@@ -168,6 +168,7 @@ async def run_backtest(
     state: RuntimeState | None = None,
     market: str | None = None,
     periods_per_year: float | None = None,
+    risk_free_rate: float = 0.04,
 ) -> dict[str, Any]:
     """Fetch historical data and run a backtest.
 
@@ -184,18 +185,24 @@ async def run_backtest(
         Backtest result name. Defaults to ``f"{strategy_name}-{symbol}"``.
     state:
         Runtime state to write results into. Defaults to the singleton.
+    risk_free_rate:
+        Annualized risk-free rate as a decimal fraction (default ``0.04``).
     """
     state = state or get_runtime_state()
-    resolved_ppy, _ = resolve_annualization_periods(
+    resolve_annualization_periods(
         timeframe=timeframe, market=market, periods_per_year=periods_per_year
     )
 
     bars = await data_provider.get_ohlcv(symbol, timeframe, start, end)
     if not bars:
-        empty_metrics = BacktestMetrics(
+        empty_metrics = compute_metrics(
+            [],
+            [],
+            initial_capital=initial_capital,
+            risk_free_rate=risk_free_rate,
             timeframe=timeframe,
             market=market,
-            periods_per_year=resolved_ppy,
+            periods_per_year=periods_per_year,
         )
         result_dict = {
             "strategy_name": name or "backtest",
@@ -229,15 +236,19 @@ async def run_backtest(
     )
     benchmark = engine.run_buy_and_hold(
         bars,
+        timeframe=timeframe,
         market=market,
         periods_per_year=periods_per_year,
+        risk_free_rate=risk_free_rate,
     )
     raw = engine.run(
         bars,
         strategy_fn=strategy_fn,
         strategy_name=strategy_name,
+        timeframe=timeframe,
         market=market,
         periods_per_year=periods_per_year,
+        risk_free_rate=risk_free_rate,
         benchmark_return=benchmark.metrics.total_return,
     )
 

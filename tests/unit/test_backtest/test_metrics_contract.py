@@ -135,11 +135,104 @@ class TestDeterministicCalculations:
         assert m.win_rate == pytest.approx(0.5)
         assert m.win_rate_pct == pytest.approx(50.0)
         assert m.expectancy == pytest.approx(1727.5)
+        assert m.expectancy_pct == pytest.approx(1.7275)
         assert m.avg_trade_return == pytest.approx(0.086375)
         assert m.avg_trade_pct == pytest.approx(8.6375)
         assert m.profit_factor == pytest.approx(6000.0 / 2545.0)
         assert m.trade_frequency_per_year == pytest.approx(126.0)
         assert m.avg_holding_period_days == pytest.approx(1.5)
+
+    def test_expectancy_pct_separate_from_avg_trade_pct(self) -> None:
+        # Trade 1 deploys $10k (+20% on deployed); Trade 2 deploys $25k (-4% on deployed).
+        # Monetary expectancy = ($2000 - $1000) / 2 = $500 => 0.50% of $100k initial_capital.
+        # Average trade return = (+20% - 4%) / 2 = 8.00% on deployed capital.
+        equity = [100_000.0, 102_000.0, 101_000.0]
+        trades = [
+            {"qty": 100.0, "price": 100.0, "commission": 0.0, "pnl": 2000.0},
+            {"qty": 250.0, "price": 100.0, "commission": 0.0, "pnl": -1000.0},
+        ]
+        m = compute_metrics(equity, trades, initial_capital=100_000.0, risk_free_rate=0.0)
+        assert m.expectancy == pytest.approx(500.0)
+        assert m.expectancy_pct == pytest.approx(0.50)
+        assert m.avg_trade_return == pytest.approx(0.08)
+        assert m.avg_trade_pct == pytest.approx(8.0)
+
+    def test_sortino_constant_negative_returns_positive_downside(self) -> None:
+        # Constant -25%/bar (exact binary fraction) => exact zero total volatility
+        # (Sharpe=None), positive downside deviation => defined Sortino.
+        equity = [1024.0, 768.0, 576.0, 432.0]
+        m_zero = compute_metrics(equity, [], initial_capital=1024.0, risk_free_rate=0.0, timeframe="1d")
+        assert m_zero.volatility == 0.0
+        assert m_zero.sharpe_ratio is None
+        assert m_zero.sortino_ratio == pytest.approx(-math.sqrt(252.0))
+
+        m_four = compute_metrics(equity, [], initial_capital=1024.0, risk_free_rate=0.04, timeframe="1d")
+        assert m_four.volatility == 0.0
+        assert m_four.sharpe_ratio is None
+        assert m_four.sortino_ratio == pytest.approx(-math.sqrt(252.0))
+
+    def test_sortino_constant_positive_returns_zero_downside(self) -> None:
+        # Constant +25%/bar above MAR => exact zero total volatility and zero downside dev.
+        equity = [1024.0, 1280.0, 1600.0, 2000.0]
+        m = compute_metrics(equity, [], initial_capital=1024.0, risk_free_rate=0.04, timeframe="1d")
+        assert m.volatility == 0.0
+        assert m.sharpe_ratio is None
+        assert m.sortino_ratio is None
+
+    def test_sortino_zero_volatility_with_positive_return_below_mar(self) -> None:
+        # Constant positive return +1/8192 (~0.0122%/bar < 4%/252 ≈ 0.01587%/bar)
+        # using exact dyadic integers => exact zero total volatility (Sharpe=None),
+        # yet positive downside deviation below MAR => defined negative Sortino.
+        equity = [
+            float(8192 ** 3),
+            float((8192 ** 2) * 8193),
+            float(8192 * (8193 ** 2)),
+            float(8193 ** 3),
+        ]
+        m = compute_metrics(
+            equity, [], initial_capital=equity[0], risk_free_rate=0.04, timeframe="1d"
+        )
+        assert m.volatility == 0.0
+        assert m.sharpe_ratio is None
+        assert m.sortino_ratio == pytest.approx(-math.sqrt(252.0))
+
+    def test_sortino_mixed_returns_hand_calculated(self) -> None:
+        # Period returns: [+0.04, -0.04, +0.04, -0.02]
+        equity = [100_000.0, 104_000.0, 99_840.0, 103_833.6, 101_756.928]
+        rf_annual = 0.04
+        period_rf = rf_annual / 252.0
+        rets = [0.04, -0.04, 0.04, -0.02]
+        mean_r = sum(rets) / 4.0
+        vol = math.sqrt(sum((x - mean_r) ** 2 for x in rets) / 3.0)
+        dd = math.sqrt(sum(min(0.0, x - period_rf) ** 2 for x in rets) / 4.0)
+        expected_sharpe = ((mean_r - period_rf) / vol) * math.sqrt(252.0)
+        expected_sortino = ((mean_r - period_rf) / dd) * math.sqrt(252.0)
+
+        m = compute_metrics(equity, [], initial_capital=100_000.0, risk_free_rate=rf_annual, timeframe="1d")
+        assert m.sharpe_ratio == pytest.approx(expected_sharpe)
+        assert m.sortino_ratio == pytest.approx(expected_sortino)
+
+    def test_missing_or_mixed_trade_capital_does_not_invent_denominator(self) -> None:
+        equity = [100_000.0, 101_200.0, 100_800.0]
+        minimal = [{"pnl": 1200.0}, {"pnl": -400.0}]
+        m_min = compute_metrics(equity, minimal, initial_capital=100_000.0)
+        assert m_min.expectancy == pytest.approx(400.0)
+        assert m_min.expectancy_pct == pytest.approx(0.4)
+        assert m_min.avg_trade_return is None
+        assert m_min.avg_trade_pct is None
+
+        mixed = [
+            {"qty": 100.0, "price": 200.0, "commission": 0.0, "pnl": 1200.0},
+            {"pnl": -400.0},
+        ]
+        m_mix = compute_metrics(equity, mixed, initial_capital=100_000.0)
+        assert m_mix.expectancy == pytest.approx(400.0)
+        assert m_mix.expectancy_pct == pytest.approx(0.4)
+        assert m_mix.avg_trade_return is None
+        assert m_mix.avg_trade_pct is None
+
+        with pytest.raises(ValueError, match="positive qty"):
+            compute_metrics(equity, [{"qty": 0.0, "price": 100.0, "pnl": 0.0}])
 
     def test_risk_free_rate_affects_sharpe_and_sortino(self) -> None:
         equity = [100_000.0, 110_000.0, 99_000.0, 108_900.0, 103_455.0]
@@ -184,9 +277,9 @@ class TestTimeframeAnnualization:
             ("1h", "india_equity", 1575.0),       # 6.25 bars/day * 252
             ("1h", "us_equity", 1638.0),          # 6.5 bars/day * 252
             ("1h", "precious_metals", 6240.0),    # 24 bars/day * 260
-            ("4h", "india_equity", 393.75),
-            ("4h", "us_equity", 409.5),
             ("4h", "forex", 1560.0),              # 6 bars/day * 260
+            ("4h", "precious_metals", 1560.0),    # 6 bars/day * 260
+            ("4h", "commodity", 1560.0),          # 6 bars/day * 260
             ("4h", "crypto", 2190.0),             # 6 bars/day * 365
         ],
     )
@@ -196,7 +289,22 @@ class TestTimeframeAnnualization:
         ppy, _ = resolve_annualization_periods(timeframe=timeframe, market=market)
         assert ppy == pytest.approx(expected_ppy)
 
-    @pytest.mark.parametrize("timeframe", ["15m", "1h", "4h", "1d"])
+    @pytest.mark.parametrize(
+        "market", ["india_equity", "india_fno", "us_equity", "options", None]
+    )
+    def test_four_hour_equity_or_unspecified_requires_explicit_periods(
+        self, market: str | None
+    ) -> None:
+        with pytest.raises(ValueError, match="Automatic '4h' annualization is unsupported"):
+            resolve_annualization_periods(timeframe="4h", market=market)
+
+        ppy, bpd = resolve_annualization_periods(
+            timeframe="4h", market=market, periods_per_year=504.0
+        )
+        assert ppy == 504.0
+        assert bpd == pytest.approx(2.0)
+
+    @pytest.mark.parametrize("timeframe", ["15m", "1h", "1d"])
     def test_intraday_curves_scale_consistently_with_timeframe(self, timeframe: str) -> None:
         equity = [100_000.0, 100_500.0, 100_200.0, 101_000.0, 101_200.0]
         trades = [{"pnl": 1200.0}]
@@ -208,6 +316,33 @@ class TestTimeframeAnnualization:
         assert m.periods_per_year == pytest.approx(expected_ppy)
         assert m.trade_frequency_per_year == pytest.approx(1.0 / (4.0 / expected_ppy))
         assert m.annualized_return == pytest.approx((1.012 ** (expected_ppy / 4.0)) - 1.0)
+
+    def test_four_hour_continuous_scaling_and_mismatched_provider_rejection(self) -> None:
+        # Valid 4h bars on forex => 1560 periods/yr
+        bars_4h = _make_bars(
+            [1.10, 1.11, 1.12, 1.11],
+            symbol="EURUSD",
+            timeframe="4h",
+            step=timedelta(hours=4),
+        )
+        res = BacktestEngine().run_buy_and_hold(bars_4h, market="forex")
+        assert res.metrics.periods_per_year == pytest.approx(1560.0)
+
+        # Unresampled 1h bars stamped timeframe='4h' (e.g. Yahoo fallback) => rejected
+        # unless explicit periods_per_year is provided.
+        bars_mislabeled_1h = _make_bars(
+            [1.10, 1.11, 1.12, 1.11],
+            symbol="EURUSD=X",
+            timeframe="4h",
+            step=timedelta(hours=1),
+        )
+        with pytest.raises(ValueError, match="median spacing"):
+            BacktestEngine().run_buy_and_hold(bars_mislabeled_1h, market="forex")
+
+        explicit = BacktestEngine().run_buy_and_hold(
+            bars_mislabeled_1h, market="forex", periods_per_year=6240.0
+        )
+        assert explicit.metrics.periods_per_year == pytest.approx(6240.0)
 
     def test_unknown_timeframe_rejected_without_explicit_periods(self) -> None:
         with pytest.raises(ValueError, match="Unsupported timeframe"):
@@ -266,12 +401,42 @@ class TestMetricEdgeCases:
 
     def test_zero_volatility_curve(self) -> None:
         equity = [100_000.0, 100_000.0, 100_000.0, 100_000.0]
-        m = compute_metrics(equity, [])
-        assert m.volatility == 0.0
-        assert m.sharpe_ratio is None
-        assert m.sortino_ratio is None
-        assert m.max_drawdown == 0.0
-        assert m.max_drawdown_duration_bars == 0
+        m_zero = compute_metrics(equity, [], risk_free_rate=0.0)
+        assert m_zero.volatility == 0.0
+        assert m_zero.sharpe_ratio is None
+        assert m_zero.sortino_ratio is None
+        assert m_zero.max_drawdown == 0.0
+        assert m_zero.max_drawdown_duration_bars == 0
+
+        # With positive risk_free_rate=0.04, 0% return falls below period MAR => negative Sortino.
+        m_four = compute_metrics(equity, [], risk_free_rate=0.04)
+        assert m_four.volatility == 0.0
+        assert m_four.sharpe_ratio is None
+        assert m_four.sortino_ratio == pytest.approx(-math.sqrt(252.0))
+
+    def test_engine_empty_data_preserves_timeframe_market_and_periods(self) -> None:
+        engine = BacktestEngine(initial_capital=50_000.0)
+        res = engine.run(
+            [],
+            timeframe="15m",
+            market="india_equity",
+            risk_free_rate=0.06,
+            benchmark_return=0.02,
+        )
+        assert res.metrics.timeframe == "15m"
+        assert res.metrics.market == "india_equity"
+        assert res.metrics.periods_per_year == pytest.approx(6300.0)
+        assert res.metrics.risk_free_rate == pytest.approx(0.06)
+        assert res.metrics.initial_capital == pytest.approx(50_000.0)
+        assert res.metrics.benchmark_return == pytest.approx(0.02)
+        assert res.metrics.excess_return == pytest.approx(-0.02)
+        assert res.metrics.expectancy_pct == pytest.approx(0.0)
+
+        with pytest.raises(ValueError, match="Automatic '4h' annualization is unsupported"):
+            engine.run([], timeframe="4h", market="india_equity")
+
+        explicit = engine.run([], timeframe="4h", market="india_equity", periods_per_year=504.0)
+        assert explicit.metrics.periods_per_year == pytest.approx(504.0)
 
     def test_overflow_annualization_returns_none_not_inf(self) -> None:
         # Doubling in 2 15-minute bars on a 24/5 market would overflow 2^(24960/2).
@@ -475,3 +640,118 @@ class TestConsumerParity:
             trades=[{"pnl": 8000.0}],
         )
         assert _result_to_dict(bt)["metrics"] == m.to_dict()
+
+    async def test_risk_free_rate_propagates_through_runner_and_api(
+        self, monkeypatch
+    ) -> None:
+        reset_runtime_state()
+        closes = (
+            [100.0] * 30
+            + [90.0 + i * 1.5 for i in range(15)]
+            + [112.0 - i * 2.0 for i in range(10)]
+        )
+        bars = _make_bars(closes, symbol="AAPL", timeframe="1d", step=timedelta(days=1))
+        provider = _StubDataProvider(bars)
+
+        res_zero = await run_backtest(
+            symbol="AAPL",
+            timeframe="1d",
+            start=bars[0].timestamp,
+            end=bars[-1].timestamp,
+            data_provider=provider,
+            state=RuntimeState(),
+            risk_free_rate=0.0,
+            market="us_equity",
+        )
+        res_high = await run_backtest(
+            symbol="AAPL",
+            timeframe="1d",
+            start=bars[0].timestamp,
+            end=bars[-1].timestamp,
+            data_provider=provider,
+            state=RuntimeState(),
+            risk_free_rate=0.10,
+            market="us_equity",
+        )
+        m_zero = res_zero["metrics"]
+        m_high = res_high["metrics"]
+        assert m_zero["risk_free_rate"] == pytest.approx(0.0)
+        assert m_high["risk_free_rate"] == pytest.approx(0.10)
+        assert m_zero["sharpe_ratio"] is not None and m_high["sharpe_ratio"] is not None
+        assert m_zero["sortino_ratio"] is not None and m_high["sortino_ratio"] is not None
+        assert m_high["sharpe_ratio"] < m_zero["sharpe_ratio"]
+        assert m_high["sortino_ratio"] < m_zero["sortino_ratio"]
+
+        # Verify via API /backtest/run as well
+        class _MockYahoo:
+            name = "yahoo"
+
+            def __init__(self, cfg):
+                pass
+
+            async def get_ohlcv(self, symbol, timeframe, start, end):
+                return bars
+
+        import nexustrade.data.adapters.yahoo as yahoo_mod
+        monkeypatch.setattr(yahoo_mod, "YahooFinanceAdapter", _MockYahoo)
+
+        client = TestClient(app)
+        api_zero = client.post(
+            "/backtest/run",
+            json={"symbol": "AAPL", "timeframe": "1d", "days": 60, "risk_free_rate": 0.0},
+        ).json()["metrics"]
+        api_ten = client.post(
+            "/backtest/run",
+            json={"symbol": "AAPL", "timeframe": "1d", "days": 60, "risk_free_rate": 0.10},
+        ).json()["metrics"]
+        assert api_zero["risk_free_rate"] == pytest.approx(0.0)
+        assert api_ten["risk_free_rate"] == pytest.approx(0.10)
+        assert api_ten["sharpe_ratio"] == pytest.approx(m_high["sharpe_ratio"])
+        assert api_ten["sortino_ratio"] == pytest.approx(m_high["sortino_ratio"])
+        assert api_ten["sharpe_ratio"] < api_zero["sharpe_ratio"]
+        assert api_ten["sortino_ratio"] < api_zero["sortino_ratio"]
+        reset_runtime_state()
+
+    def test_cli_backtest_forwards_risk_free_rate_and_separates_expectancy(
+        self, monkeypatch
+    ) -> None:
+        from typer.testing import CliRunner
+        from nexustrade.cli.main import app as cli_app
+
+        captured: dict[str, object] = {}
+
+        async def _fake_run_backtest(**kwargs):
+            captured.update(kwargs)
+            m = compute_metrics(
+                [100_000.0, 102_000.0, 101_000.0, 104_000.0],
+                [{"pnl": 4000.0}],  # minimal trade => avg_trade_pct is None
+                initial_capital=100_000.0,
+                risk_free_rate=kwargs["risk_free_rate"],
+            )
+            return {
+                "strategy_name": "demo",
+                "final_value": 104_000.0,
+                "metrics": m.to_dict(),
+            }
+
+        monkeypatch.setattr(
+            "nexustrade.runtime.backtest_runner.run_backtest", _fake_run_backtest
+        )
+
+        runner = CliRunner()
+        res = runner.invoke(
+            cli_app,
+            [
+                "backtest",
+                "--symbol", "AAPL",
+                "--from", "2025-01-01",
+                "--to", "2025-06-01",
+                "--risk-free-rate", "0.08",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert captured["risk_free_rate"] == pytest.approx(0.08)
+        assert "4.00% of cap" in res.output
+        assert "Avg trade return" in res.output
+        assert "N/A" in res.output
+        assert "8.00 %" in res.output

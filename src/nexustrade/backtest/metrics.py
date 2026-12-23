@@ -31,16 +31,29 @@ _TIMEFRAME_MINUTES: dict[str, int] = {
 }
 
 # Market session conventions: (trading_days_per_year, trading_minutes_per_day).
+# Note: Only continuous 24h markets (1440 min/day) divide cleanly into 4h bars
+# (6 bars/day = 1560/yr for 24/5, 2190/yr for 24/7). Exchange-session equity
+# markets (375m NSE, 390m US) do not divide evenly by 240m and providers
+# disagree (for example, TradingView emits 2 session-aligned bars/day with a
+# partial closing bar, Yahoo returns unresampled 1h bars, and OpenBB returns
+# daily bars), so session/unspecified 4h requires an explicit periods_per_year.
 _MARKET_CONVENTIONS: dict[str, tuple[float, float]] = {
     "us_equity": (252.0, 390.0),      # 09:30-16:00 ET (6.5h)
     "options": (252.0, 390.0),
     "india_equity": (252.0, 375.0),   # 09:15-15:30 IST (6.25h)
     "india_fno": (252.0, 375.0),
-    "forex": (260.0, 1440.0),         # ~24/5 continuous market
+    "forex": (260.0, 1440.0),         # ~24/5 continuous market (6 * 4h/day = 1560/yr)
     "precious_metals": (260.0, 1440.0),
     "commodity": (260.0, 1440.0),
-    "crypto": (365.0, 1440.0),        # 24/7 continuous market
+    "crypto": (365.0, 1440.0),        # 24/7 continuous market (6 * 4h/day = 2190/yr)
 }
+
+_CONTINUOUS_24H_MARKETS = frozenset({
+    "forex",
+    "precious_metals",
+    "commodity",
+    "crypto",
+})
 
 # Conservative fallback when market is unspecified: 252 trading days, 6.5h/day.
 _DEFAULT_MARKET_CONVENTION: tuple[float, float] = (252.0, 390.0)
@@ -83,7 +96,16 @@ def resolve_annualization_periods(
     if tf == "1M":
         return 12.0, 12.0 / days_per_year
     if tf in _TIMEFRAME_MINUTES:
-        bars_per_day = minutes_per_day / _TIMEFRAME_MINUTES[tf]
+        tf_minutes = _TIMEFRAME_MINUTES[tf]
+        if tf == "4h" and (norm_market is None or norm_market not in _CONTINUOUS_24H_MARKETS):
+            raise ValueError(
+                f"Automatic '4h' annualization is unsupported for market={market!r}: "
+                "exchange equity sessions (375m NSE / 390m US) do not divide evenly "
+                "into 240m bars and providers emit incompatible cadences (e.g. 2 "
+                "session-aligned bars/day = 504/yr with a partial close vs unresampled "
+                "1h or daily bars). Pass an explicit periods_per_year."
+            )
+        bars_per_day = minutes_per_day / tf_minutes
         return bars_per_day * days_per_year, bars_per_day
 
     raise ValueError(
@@ -109,7 +131,7 @@ class BacktestMetrics:
     max_drawdown_duration_days: float = 0.0
     volatility: float = 0.0
     expectancy: float = 0.0
-    avg_trade_return: float = 0.0
+    avg_trade_return: float | None = 0.0
     profit_factor: float | None = 0.0
     win_rate: float = 0.0
     total_trades: int = 0
@@ -126,6 +148,8 @@ class BacktestMetrics:
     timeframe: str = "1d"
     market: str | None = None
     periods_per_year: float = 252.0
+    risk_free_rate: float = 0.04
+    initial_capital: float | None = None
     observation_periods: int = 0
     years_covered: float = 0.0
 
@@ -156,12 +180,21 @@ class BacktestMetrics:
         return self.win_rate * 100.0
 
     @property
-    def avg_trade_pct(self) -> float:
-        return self.avg_trade_return * 100.0
+    def avg_trade_pct(self) -> float | None:
+        return (
+            self.avg_trade_return * 100.0
+            if self.avg_trade_return is not None
+            else None
+        )
 
     @property
-    def expectancy_pct(self) -> float:
-        return self.avg_trade_return * 100.0
+    def expectancy_pct(self) -> float | None:
+        """Monetary expectancy per trade expressed as a percentage of initial_capital."""
+        if self.total_trades == 0:
+            return 0.0
+        if self.initial_capital is None or self.initial_capital <= 0:
+            return None
+        return (self.expectancy / self.initial_capital) * 100.0
 
     @property
     def benchmark_return_pct(self) -> float | None:
@@ -273,6 +306,8 @@ def compute_metrics(
         timeframe=timeframe,
         market=market,
         periods_per_year=resolved_ppy,
+        risk_free_rate=rf_annual,
+        initial_capital=cap,
     )
 
     if benchmark_return is not None:
@@ -281,7 +316,7 @@ def compute_metrics(
 
     # Trade metrics are computed even if equity curve is short, provided trades
     # are valid, or empty when no trades occurred.
-    _populate_trade_metrics(metrics, trades, cap)
+    _populate_trade_metrics(metrics, trades)
 
     if len(validated_curve) < 2:
         if metrics.benchmark_return is not None:
@@ -364,16 +399,15 @@ def compute_metrics(
             if math.isfinite(sharpe):
                 metrics.sharpe_ratio = sharpe
 
-        # Sortino ratio using full-period target downside deviation (MAR = period_rf).
-        # Undefined when return dispersion is zero (constant equity stream) or
-        # when no returns fall below the minimum acceptable return.
-        if period_vol > 0:
-            downside_sq = [min(0.0, r - period_rf) ** 2 for r in period_returns]
-            downside_dev = math.sqrt(sum(downside_sq) / n_ret)
-            if downside_dev > 0:
-                sortino = ((mean_return - period_rf) / downside_dev) * math.sqrt(resolved_ppy)
-                if math.isfinite(sortino):
-                    metrics.sortino_ratio = sortino
+        # Sortino ratio uses full-period target downside deviation (MAR = period_rf)
+        # independently of total return volatility: constant below-MAR return streams
+        # have zero total volatility (Sharpe=None) yet positive downside deviation.
+        downside_sq = [min(0.0, r - period_rf) ** 2 for r in period_returns]
+        downside_dev = math.sqrt(sum(downside_sq) / n_ret)
+        if downside_dev > 0:
+            sortino = ((mean_return - period_rf) / downside_dev) * math.sqrt(resolved_ppy)
+            if math.isfinite(sortino):
+                metrics.sortino_ratio = sortino
 
     # Calmar ratio: annualized_return / max_drawdown (when drawdown > 0).
     if metrics.annualized_return is not None and max_dd > 0:
@@ -387,14 +421,15 @@ def compute_metrics(
 def _populate_trade_metrics(
     metrics: BacktestMetrics,
     trades: list[dict[str, Any]],
-    initial_capital: float,
 ) -> None:
     if not trades:
         metrics.profit_factor = 0.0
+        metrics.avg_trade_return = 0.0
         return
 
     pnls: list[float] = []
     trade_returns: list[float] = []
+    all_have_basis = True
     holding_days: list[float] = []
 
     for idx, t in enumerate(trades):
@@ -403,8 +438,8 @@ def _populate_trade_metrics(
         pnl = _validate_finite_number(t["pnl"], f"trades[{idx}].pnl")
         pnls.append(pnl)
 
-        # Trade return relative to deployed capital when entry details exist,
-        # otherwise relative to initial_capital for minimal fixtures.
+        # Require deployed-capital entry details on every trade before computing
+        # avg_trade_return; never mix denominators or invent initial_capital.
         qty = t.get("qty")
         price = t.get("price")
         entry_comm = t.get("commission") or 0.0
@@ -417,10 +452,14 @@ def _populate_trade_metrics(
             qty_f = _validate_finite_number(qty, f"trades[{idx}].qty")
             price_f = _validate_finite_number(price, f"trades[{idx}].price")
             comm_f = _validate_finite_number(entry_comm, f"trades[{idx}].commission")
+            if qty_f <= 0 or price_f <= 0 or comm_f < 0:
+                raise ValueError(
+                    f"trades[{idx}] must have positive qty and price and non-negative commission"
+                )
             basis = qty_f * price_f + comm_f
-            trade_returns.append(pnl / basis if basis > 0 else 0.0)
+            trade_returns.append(pnl / basis)
         else:
-            trade_returns.append(pnl / initial_capital)
+            all_have_basis = False
 
         if "entry_date" in t and "exit_date" in t and t["entry_date"] and t["exit_date"]:
             try:
@@ -439,7 +478,9 @@ def _populate_trade_metrics(
     metrics.losing_trades = len(losses)
     metrics.win_rate = len(wins) / total
     metrics.expectancy = sum(pnls) / total
-    metrics.avg_trade_return = sum(trade_returns) / total
+    metrics.avg_trade_return = (
+        sum(trade_returns) / total if all_have_basis and len(trade_returns) == total else None
+    )
 
     if wins:
         metrics.avg_win = sum(wins) / len(wins)

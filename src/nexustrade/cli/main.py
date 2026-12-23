@@ -125,6 +125,7 @@ def backtest(
     provider: str = typer.Option("yahoo", help="Data provider (yahoo, ccxt)"),
     market: str | None = typer.Option(None, help="Optional market for annualization (e.g. india_equity, us_equity, forex)"),
     periods_per_year: float | None = typer.Option(None, help="Explicit annualization periods per year"),
+    risk_free_rate: float = typer.Option(0.04, help="Annual risk-free rate as decimal (e.g. 0.04 for 4%)"),
     out: str | None = typer.Option(None, help="Optional JSON output path"),
 ) -> None:
     """Run a backtest on historical data."""
@@ -160,6 +161,7 @@ def backtest(
             strategy_yaml=strategy,
             market=market,
             periods_per_year=periods_per_year,
+            risk_free_rate=risk_free_rate,
         )
     )
 
@@ -193,14 +195,18 @@ def _format_backtest_table(result: dict[str, Any], metrics: dict[str, Any]) -> T
     table.add_row(
         "Expectancy / trade",
         f"${float(metrics.get('expectancy', 0.0)):,.2f} "
-        f"({_fmt_metric_value(metrics.get('avg_trade_pct'), '%')})",
+        f"({_fmt_metric_value(metrics.get('expectancy_pct'), '%')} of cap)",
     )
+    table.add_row("Avg trade return", _fmt_metric_value(metrics.get("avg_trade_pct"), "%"))
     table.add_row("Profit factor", _fmt_metric_value(metrics.get("profit_factor")))
     table.add_row("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0))))
     table.add_row("Trade freq / yr", _fmt_metric_value(metrics.get("trade_frequency_per_year"), "", 1))
     if metrics.get("benchmark_return_pct") is not None:
         table.add_row("Benchmark return", _fmt_metric_value(metrics.get("benchmark_return_pct"), " %"))
         table.add_row("Excess return", _fmt_metric_value(metrics.get("excess_return_pct"), " %"))
+    rf = metrics.get("risk_free_rate")
+    rf_pct = float(rf) * 100.0 if rf is not None else None
+    table.add_row("Risk-free rate", _fmt_metric_value(rf_pct, " %"))
     table.add_row("Periods / yr", _fmt_metric_value(metrics.get("periods_per_year"), "", 1))
     table.add_row("Final value", f"${result.get('final_value', 0.0):,.2f}")
     return table

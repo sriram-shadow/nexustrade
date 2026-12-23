@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -82,6 +83,7 @@ class BacktestEngine:
         strategy_fn: Any = None,
         strategy_name: str = "backtest",
         *,
+        timeframe: str | None = None,
         market: str | None = None,
         periods_per_year: float | None = None,
         risk_free_rate: float = 0.04,
@@ -89,12 +91,40 @@ class BacktestEngine:
     ) -> BacktestResult:
         """Run a backtest on historical OHLCV bars for a single symbol."""
         if not data:
-            return self._empty_result(strategy_name, market=market)
+            return self._empty_result(
+                strategy_name,
+                timeframe=timeframe or "1d",
+                market=market,
+                periods_per_year=periods_per_year,
+                risk_free_rate=risk_free_rate,
+                benchmark_return=benchmark_return,
+            )
 
         data = sorted(data, key=lambda bar: bar.timestamp)
         self._validate_data(data)
         symbol = data[0].symbol
-        timeframe = data[0].timeframe
+        bar_timeframe = data[0].timeframe
+        if timeframe is not None and timeframe != bar_timeframe:
+            raise ValueError(
+                f"Requested timeframe {timeframe!r} does not match bar timeframe {bar_timeframe!r}"
+            )
+        effective_timeframe = bar_timeframe
+
+        if effective_timeframe == "4h" and periods_per_year is None and len(data) >= 3:
+            deltas = [
+                (data[i].timestamp - data[i - 1].timestamp).total_seconds()
+                for i in range(1, len(data))
+                if data[i].timestamp > data[i - 1].timestamp
+            ]
+            if deltas:
+                median_delta = statistics.median(deltas)
+                if median_delta < 10800 or median_delta > 28800:
+                    raise ValueError(
+                        f"Bars tagged timeframe='4h' (source={data[0].source!r}) have "
+                        f"median spacing {median_delta / 3600.0:.2f}h rather than 4h; "
+                        "pass an explicit periods_per_year."
+                    )
+
         cash = self._initial_capital
         position: Position | None = None
         equity_curve = [self._initial_capital]
@@ -160,7 +190,7 @@ class BacktestEngine:
             completed_trades,
             self._initial_capital,
             risk_free_rate=risk_free_rate,
-            timeframe=timeframe,
+            timeframe=effective_timeframe,
             market=market,
             periods_per_year=periods_per_year,
             benchmark_return=benchmark_return,
@@ -202,6 +232,7 @@ class BacktestEngine:
         data: list[OHLCV],
         strategy_name: str = "buy_and_hold",
         *,
+        timeframe: str | None = None,
         market: str | None = None,
         periods_per_year: float | None = None,
         risk_free_rate: float = 0.04,
@@ -213,16 +244,34 @@ class BacktestEngine:
             data,
             strategy_fn=strategy,
             strategy_name=strategy_name,
+            timeframe=timeframe,
             market=market,
             periods_per_year=periods_per_year,
             risk_free_rate=risk_free_rate,
         )
 
     def _empty_result(
-        self, name: str, *, market: str | None = None
+        self,
+        name: str,
+        *,
+        timeframe: str = "1d",
+        market: str | None = None,
+        periods_per_year: float | None = None,
+        risk_free_rate: float = 0.04,
+        benchmark_return: float | None = None,
     ) -> BacktestResult:
+        metrics = compute_metrics(
+            [],
+            [],
+            self._initial_capital,
+            risk_free_rate=risk_free_rate,
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=periods_per_year,
+            benchmark_return=benchmark_return,
+        )
         return BacktestResult(
             strategy_name=name, symbol="", start_date="", end_date="",
             initial_capital=self._initial_capital, final_value=self._initial_capital,
-            metrics=BacktestMetrics(market=market), equity_curve=[], trades=[],
+            metrics=metrics, equity_curve=[], trades=[],
         )
