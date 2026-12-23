@@ -22,6 +22,7 @@ from typing import Any
 
 from nexustrade.agents.aggregator import SignalAggregator
 from nexustrade.backtest.engine import BacktestEngine, BacktestResult
+from nexustrade.backtest.metrics import BacktestMetrics, resolve_annualization_periods
 from nexustrade.core.interfaces import AgentInterface, DataProviderInterface
 from nexustrade.core.models import (
     OHLCV,
@@ -43,7 +44,6 @@ def _now_iso() -> str:
 
 
 def _result_to_dict(r: BacktestResult) -> dict[str, Any]:
-    metrics = r.metrics
     return {
         "strategy_name": r.strategy_name,
         "symbol": r.symbol,
@@ -51,17 +51,7 @@ def _result_to_dict(r: BacktestResult) -> dict[str, Any]:
         "end_date": r.end_date,
         "initial_capital": r.initial_capital,
         "final_value": r.final_value,
-        "metrics": {
-            "total_return_pct": getattr(metrics, "total_return_pct", 0.0),
-            "annualized_return_pct": getattr(metrics, "annualized_return_pct", 0.0),
-            "sharpe_ratio": getattr(metrics, "sharpe_ratio", 0.0),
-            "sortino_ratio": getattr(metrics, "sortino_ratio", 0.0),
-            "max_drawdown_pct": getattr(metrics, "max_drawdown_pct", 0.0),
-            "win_rate_pct": getattr(metrics, "win_rate_pct", 0.0),
-            "profit_factor": getattr(metrics, "profit_factor", 0.0),
-            "num_trades": getattr(metrics, "num_trades", 0),
-            "avg_trade_pct": getattr(metrics, "avg_trade_pct", 0.0),
-        },
+        "metrics": r.metrics.to_dict(),
         "equity_curve": list(r.equity_curve),
         "trades": list(r.trades),
         "signals": list(r.signals),
@@ -176,6 +166,8 @@ async def run_backtest(
     strategy_yaml: str | Path | None = None,
     name: str | None = None,
     state: RuntimeState | None = None,
+    market: str | None = None,
+    periods_per_year: float | None = None,
 ) -> dict[str, Any]:
     """Fetch historical data and run a backtest.
 
@@ -194,9 +186,17 @@ async def run_backtest(
         Runtime state to write results into. Defaults to the singleton.
     """
     state = state or get_runtime_state()
+    resolved_ppy, _ = resolve_annualization_periods(
+        timeframe=timeframe, market=market, periods_per_year=periods_per_year
+    )
 
     bars = await data_provider.get_ohlcv(symbol, timeframe, start, end)
     if not bars:
+        empty_metrics = BacktestMetrics(
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=resolved_ppy,
+        )
         result_dict = {
             "strategy_name": name or "backtest",
             "symbol": symbol,
@@ -204,7 +204,7 @@ async def run_backtest(
             "end_date": end.isoformat(),
             "initial_capital": initial_capital,
             "final_value": initial_capital,
-            "metrics": {"num_trades": 0},
+            "metrics": empty_metrics.to_dict(),
             "equity_curve": [initial_capital],
             "trades": [],
             "signals": [],
@@ -227,7 +227,19 @@ async def run_backtest(
         commission_pct=commission_pct,
         slippage_pct=slippage_pct,
     )
-    raw = engine.run(bars, strategy_fn=strategy_fn, strategy_name=strategy_name)
+    benchmark = engine.run_buy_and_hold(
+        bars,
+        market=market,
+        periods_per_year=periods_per_year,
+    )
+    raw = engine.run(
+        bars,
+        strategy_fn=strategy_fn,
+        strategy_name=strategy_name,
+        market=market,
+        periods_per_year=periods_per_year,
+        benchmark_return=benchmark.metrics.total_return,
+    )
 
     result_dict = _result_to_dict(raw)
     result_dict["timeframe"] = timeframe
@@ -238,8 +250,8 @@ async def run_backtest(
         "system",
         "info",
         f"Backtest completed: {strategy_name} on {symbol} → "
-        f"{result_dict['metrics'].get('total_return_pct', 0.0):.2f}% return, "
-        f"{result_dict['metrics'].get('num_trades', 0)} trades",
+        f"{result_dict['metrics']['total_return_pct']:.2f}% return, "
+        f"{result_dict['metrics']['total_trades']} trades",
     )
     return result_dict
 

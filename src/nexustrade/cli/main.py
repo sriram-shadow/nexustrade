@@ -123,6 +123,8 @@ def backtest(
     timeframe: str = typer.Option("1d", help="Bar timeframe"),
     capital: float = typer.Option(100_000.0, help="Initial capital"),
     provider: str = typer.Option("yahoo", help="Data provider (yahoo, ccxt)"),
+    market: str | None = typer.Option(None, help="Optional market for annualization (e.g. india_equity, us_equity, forex)"),
+    periods_per_year: float | None = typer.Option(None, help="Explicit annualization periods per year"),
     out: str | None = typer.Option(None, help="Optional JSON output path"),
 ) -> None:
     """Run a backtest on historical data."""
@@ -156,27 +158,52 @@ def backtest(
             data_provider=data_provider,
             initial_capital=capital,
             strategy_yaml=strategy,
+            market=market,
+            periods_per_year=periods_per_year,
         )
     )
 
     metrics = result.get("metrics", {})
-    table = Table(title=f"Backtest Result: {result.get('strategy_name')}")
-    table.add_column("Metric", style="cyan")
-    table.add_column("Value", style="green")
-    table.add_row("Total return", f"{metrics.get('total_return_pct', 0.0):.2f} %")
-    table.add_row("Annualized return", f"{metrics.get('annualized_return_pct', 0.0):.2f} %")
-    table.add_row("Sharpe", f"{metrics.get('sharpe_ratio', 0.0):.2f}")
-    table.add_row("Sortino", f"{metrics.get('sortino_ratio', 0.0):.2f}")
-    table.add_row("Max drawdown", f"{metrics.get('max_drawdown_pct', 0.0):.2f} %")
-    table.add_row("Win rate", f"{metrics.get('win_rate_pct', 0.0):.2f} %")
-    table.add_row("Profit factor", f"{metrics.get('profit_factor', 0.0):.2f}")
-    table.add_row("Trades", str(metrics.get("num_trades", 0)))
-    table.add_row("Final value", f"${result.get('final_value', 0.0):,.2f}")
+    table = _format_backtest_table(result, metrics)
     console.print(table)
 
     if out:
         Path(out).write_text(json.dumps(result, indent=2))
         console.print(f"[green]Wrote full result to {out}[/]")
+
+
+def _fmt_metric_value(value: Any, suffix: str = "", decimals: int = 2) -> str:
+    if value is None:
+        return "N/A"
+    return f"{float(value):.{decimals}f}{suffix}"
+
+
+def _format_backtest_table(result: dict[str, Any], metrics: dict[str, Any]) -> Table:
+    """Format canonical backtest metrics into a Rich table."""
+    table = Table(title=f"Backtest Result: {result.get('strategy_name')}")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("Total return", _fmt_metric_value(metrics.get("total_return_pct"), " %"))
+    table.add_row("Annualized return", _fmt_metric_value(metrics.get("annualized_return_pct"), " %"))
+    table.add_row("Sharpe", _fmt_metric_value(metrics.get("sharpe_ratio")))
+    table.add_row("Sortino", _fmt_metric_value(metrics.get("sortino_ratio")))
+    table.add_row("Calmar", _fmt_metric_value(metrics.get("calmar_ratio")))
+    table.add_row("Max drawdown", _fmt_metric_value(metrics.get("max_drawdown_pct"), " %"))
+    table.add_row("Win rate", _fmt_metric_value(metrics.get("win_rate_pct"), " %"))
+    table.add_row(
+        "Expectancy / trade",
+        f"${float(metrics.get('expectancy', 0.0)):,.2f} "
+        f"({_fmt_metric_value(metrics.get('avg_trade_pct'), '%')})",
+    )
+    table.add_row("Profit factor", _fmt_metric_value(metrics.get("profit_factor")))
+    table.add_row("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0))))
+    table.add_row("Trade freq / yr", _fmt_metric_value(metrics.get("trade_frequency_per_year"), "", 1))
+    if metrics.get("benchmark_return_pct") is not None:
+        table.add_row("Benchmark return", _fmt_metric_value(metrics.get("benchmark_return_pct"), " %"))
+        table.add_row("Excess return", _fmt_metric_value(metrics.get("excess_return_pct"), " %"))
+    table.add_row("Periods / yr", _fmt_metric_value(metrics.get("periods_per_year"), "", 1))
+    table.add_row("Final value", f"${result.get('final_value', 0.0):,.2f}")
+    return table
 
 
 @app.command()

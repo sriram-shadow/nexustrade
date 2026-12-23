@@ -81,14 +81,20 @@ class BacktestEngine:
         data: list[OHLCV],
         strategy_fn: Any = None,
         strategy_name: str = "backtest",
+        *,
+        market: str | None = None,
+        periods_per_year: float | None = None,
+        risk_free_rate: float = 0.04,
+        benchmark_return: float | None = None,
     ) -> BacktestResult:
         """Run a backtest on historical OHLCV bars for a single symbol."""
         if not data:
-            return self._empty_result(strategy_name)
+            return self._empty_result(strategy_name, market=market)
 
         data = sorted(data, key=lambda bar: bar.timestamp)
         self._validate_data(data)
         symbol = data[0].symbol
+        timeframe = data[0].timeframe
         cash = self._initial_capital
         position: Position | None = None
         equity_curve = [self._initial_capital]
@@ -149,7 +155,16 @@ class BacktestEngine:
             equity_curve[-1] = cash
 
         completed_trades = [trade for trade in trades if "pnl" in trade]
-        metrics = compute_metrics(equity_curve, completed_trades, self._initial_capital)
+        metrics = compute_metrics(
+            equity_curve,
+            completed_trades,
+            self._initial_capital,
+            risk_free_rate=risk_free_rate,
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=periods_per_year,
+            benchmark_return=benchmark_return,
+        )
         return BacktestResult(
             strategy_name=strategy_name, symbol=symbol,
             start_date=data[0].timestamp.isoformat(),
@@ -183,16 +198,31 @@ class BacktestEngine:
         return cash, None
 
     def run_buy_and_hold(
-        self, data: list[OHLCV], strategy_name: str = "buy_and_hold"
+        self,
+        data: list[OHLCV],
+        strategy_name: str = "buy_and_hold",
+        *,
+        market: str | None = None,
+        periods_per_year: float | None = None,
+        risk_free_rate: float = 0.04,
     ) -> BacktestResult:
         """Run a buy-and-hold backtest (buy on first bar, sell on last)."""
         def strategy(bar, position, portfolio):
             return "buy" if position is None else None
-        return self.run(data, strategy_fn=strategy, strategy_name=strategy_name)
+        return self.run(
+            data,
+            strategy_fn=strategy,
+            strategy_name=strategy_name,
+            market=market,
+            periods_per_year=periods_per_year,
+            risk_free_rate=risk_free_rate,
+        )
 
-    def _empty_result(self, name: str) -> BacktestResult:
+    def _empty_result(
+        self, name: str, *, market: str | None = None
+    ) -> BacktestResult:
         return BacktestResult(
             strategy_name=name, symbol="", start_date="", end_date="",
             initial_capital=self._initial_capital, final_value=self._initial_capital,
-            metrics=BacktestMetrics(), equity_curve=[], trades=[],
+            metrics=BacktestMetrics(market=market), equity_curve=[], trades=[],
         )

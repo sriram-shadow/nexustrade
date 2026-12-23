@@ -620,14 +620,47 @@ def page_backtest() -> None:
         st.info("No backtests stored yet.")
 
 
+def _fmt_metric(value: Any, suffix: str = "", decimals: int = 2) -> str:
+    if value is None:
+        return "N/A"
+    return f"{float(value):.{decimals}f}{suffix}"
+
+
+def _format_backtest_summary_cards(metrics: dict[str, Any]) -> list[tuple[str, str]]:
+    """Build canonical metric summary cards from serialized BacktestMetrics."""
+    return [
+        ("Return", _fmt_metric(metrics.get("total_return_pct"), "%")),
+        ("Annualized", _fmt_metric(metrics.get("annualized_return_pct"), "%")),
+        ("Sharpe", _fmt_metric(metrics.get("sharpe_ratio"))),
+        ("Sortino", _fmt_metric(metrics.get("sortino_ratio"))),
+        ("Calmar", _fmt_metric(metrics.get("calmar_ratio"))),
+        ("Max DD", _fmt_metric(metrics.get("max_drawdown_pct"), "%")),
+        ("Expectancy", _fmt_money(metrics.get("expectancy")) if metrics.get("expectancy") is not None else "N/A"),
+        ("Profit Factor", _fmt_metric(metrics.get("profit_factor"))),
+        ("Win rate", _fmt_metric(metrics.get("win_rate_pct"), "%", 1)),
+        ("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0)))),
+        ("Freq / yr", _fmt_metric(metrics.get("trade_frequency_per_year"), "", 1)),
+        ("Excess vs B&H", _fmt_metric(metrics.get("excess_return_pct"), "%")),
+    ]
+
+
 def _render_backtest_result(result: dict[str, Any]) -> None:
     metrics = result.get("metrics", {})
-    cols = st.columns(5)
-    cols[0].metric("Return", f"{metrics.get('total_return_pct', 0):.2f}%")
-    cols[1].metric("Sharpe", f"{metrics.get('sharpe_ratio', 0):.2f}")
-    cols[2].metric("Max DD", f"{metrics.get('max_drawdown_pct', 0):.2f}%")
-    cols[3].metric("Win rate", f"{metrics.get('win_rate_pct', 0):.1f}%")
-    cols[4].metric("Trades", metrics.get("num_trades", 0))
+    cards = _format_backtest_summary_cards(metrics)
+    row1 = st.columns(6)
+    for col, (label, val) in zip(row1, cards[:6]):
+        col.metric(label, val)
+    row2 = st.columns(6)
+    for col, (label, val) in zip(row2, cards[6:12]):
+        col.metric(label, val)
+
+    periods = metrics.get("periods_per_year")
+    if periods is not None:
+        market_label = metrics.get("market") or "unspecified (252d baseline)"
+        st.caption(
+            f"Timeframe: {metrics.get('timeframe', '1d')} · "
+            f"Market: {market_label} · Annualization: {float(periods):g} periods/yr"
+        )
 
     eq = result.get("equity_curve") or []
     if eq:

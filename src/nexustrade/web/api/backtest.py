@@ -24,6 +24,8 @@ class BacktestPayload(BaseModel):
     strategy_yaml: str | None = None
     data_provider: str = "yahoo"
     name: str | None = None
+    market: str | None = None
+    periods_per_year: float | None = Field(default=None, gt=0)
 
 
 @router.get("")
@@ -67,6 +69,8 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
             slippage_pct=payload.slippage_pct,
             strategy_yaml=payload.strategy_yaml,
             name=payload.name,
+            market=payload.market,
+            periods_per_year=payload.periods_per_year,
         )
         return result
     except FileNotFoundError as exc:
