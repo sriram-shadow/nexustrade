@@ -14,6 +14,7 @@ from typing import Any
 from nexustrade.core.exceptions import DataProviderError
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote, TechnicalIndicators
+from nexustrade.data.cache import DataCache
 from nexustrade.data.provider_health import ProviderHealthTracker
 from nexustrade.data.validation import validate_ohlcv_bars, validate_quote
 
@@ -30,6 +31,10 @@ class DataRouter(DataProviderInterface):
             quote_max_age_seconds=reliability.quote_max_age_seconds,
             provider_failure_threshold=reliability.failure_threshold,
             provider_cooldown_seconds=reliability.cooldown_seconds,
+            cache=DataCache(
+                enabled=data_config.cache.enabled,
+                ttl_seconds=data_config.cache.ttl_seconds,
+            ),
         )
         router.configure_routing(data_config.routing)
         return router
@@ -57,6 +62,7 @@ class DataRouter(DataProviderInterface):
         quote_max_age_seconds: float = 60.0,
         provider_failure_threshold: int = 2,
         provider_cooldown_seconds: float = 30.0,
+        cache: DataCache | None = None,
     ) -> None:
         if (
             not isinstance(quote_max_age_seconds, (int, float))
@@ -70,6 +76,7 @@ class DataRouter(DataProviderInterface):
             failure_threshold=provider_failure_threshold,
             cooldown_seconds=provider_cooldown_seconds,
         )
+        self._cache = cache
         self._providers: dict[str, DataProviderInterface] = {}
         self._routing: dict[str, list[str]] = {}
         self._symbol_market: dict[str, str] = {}
@@ -179,6 +186,31 @@ class DataRouter(DataProviderInterface):
     async def get_ohlcv(
         self, symbol: str, timeframe: str, start: datetime, end: datetime,
     ) -> list[OHLCV]:
+        cache_type = f"ohlcv_{timeframe}"
+        cache_args = {
+            "timeframe": timeframe,
+            "start": start.astimezone(UTC).isoformat(),
+            "end": end.astimezone(UTC).isoformat(),
+        }
+        if self._cache is not None:
+            try:
+                cached = await self._cache.get(cache_type, symbol, **cache_args)
+                if cached is not None:
+                    bars = [
+                        item if isinstance(item, OHLCV) else OHLCV.from_dict(item)
+                        for item in cached
+                    ]
+                    validate_ohlcv_bars(
+                        bars, symbol=symbol, timeframe=timeframe, start=start, end=end
+                    )
+                    return bars
+            except Exception as exc:
+                logger.warning("Ignoring invalid OHLCV cache entry for %s: %s", symbol, exc)
+                try:
+                    await self._cache.invalidate(cache_type, symbol, **cache_args)
+                except Exception:
+                    logger.debug("Could not invalidate bad OHLCV cache entry")
+
         failures: list[str] = []
         providers = self._get_providers_for_symbol(symbol)
         for provider in providers:
@@ -191,6 +223,22 @@ class DataRouter(DataProviderInterface):
                     result, symbol=symbol, timeframe=timeframe, start=start, end=end
                 )
                 self._provider_health.record_success(provider.name)
+                # Deriv's raw feed is not durably archived or cached. Other
+                # provider bars can use the configured timeframe-specific TTL.
+                if (
+                    self._cache is not None
+                    and not any(
+                        bar.source.strip().lower().split(":", 1)[0] == "deriv"
+                        for bar in result
+                    )
+                ):
+                    try:
+                        await self._cache.set(
+                            cache_type, symbol, [bar.to_dict() for bar in result],
+                            **cache_args,
+                        )
+                    except Exception as exc:
+                        logger.warning("OHLCV cache write failed for %s: %s", symbol, exc)
                 logger.debug(
                     "Got %d validated bars for %s from %s",
                     len(result), symbol, provider.name,
