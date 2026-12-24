@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,11 @@ from nexustrade.core.models import (
     PortfolioState,
     Position,
     SignalDirection,
+)
+from nexustrade.indicators import (
+    DEFAULT_INDICATOR_SPECS,
+    IndicatorEngine,
+    IndicatorSpec,
 )
 from nexustrade.runtime.state import RuntimeState, get_runtime_state
 from nexustrade.strategy.engine import YAMLStrategy
@@ -83,30 +89,106 @@ def make_sma_crossover_strategy(short: int = 20, long: int = 50) -> Any:
     return _strategy
 
 
+def _collect_condition_names(conditions: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    for cond in conditions:
+        ctype = cond.get("type")
+        if ctype == "indicator" and isinstance(cond.get("name"), str):
+            names.add(cond["name"])
+        elif ctype == "price" and isinstance(cond.get("field"), str):
+            names.add(cond["field"])
+        elif ctype == "composite" and isinstance(cond.get("conditions"), list):
+            names.update(_collect_condition_names(cond["conditions"]))
+    return names
+
+
+def _infer_indicator_specs(strategy: YAMLStrategy) -> list[IndicatorSpec]:
+    """Start from DEFAULT_INDICATOR_SPECS and add specs referenced by YAML rules."""
+    specs = list(DEFAULT_INDICATOR_SPECS)
+    seen = {spec.cache_key() for spec in specs}
+    referenced: set[str] = set()
+    for rule in getattr(strategy, "_rules", []):
+        referenced.update(_collect_condition_names(getattr(rule, "entry_conditions", [])))
+        referenced.update(_collect_condition_names(getattr(rule, "exit_conditions", [])))
+
+    extra_map: dict[str, IndicatorSpec] = {
+        "supertrend": IndicatorSpec("supertrend"),
+        "supertrend_direction": IndicatorSpec("supertrend"),
+        "plus_di": IndicatorSpec("adx"),
+        "minus_di": IndicatorSpec("adx"),
+        "cci": IndicatorSpec("cci"),
+        "mfi": IndicatorSpec("mfi"),
+        "roc": IndicatorSpec("roc"),
+        "momentum": IndicatorSpec("momentum"),
+        "cmf": IndicatorSpec("cmf"),
+        "psar": IndicatorSpec("parabolic_sar"),
+        "psar_direction": IndicatorSpec("parabolic_sar"),
+        "stoch_rsi_k": IndicatorSpec("stoch_rsi"),
+        "stoch_rsi_d": IndicatorSpec("stoch_rsi"),
+        "donchian_upper": IndicatorSpec("donchian_channels"),
+        "donchian_middle": IndicatorSpec("donchian_channels"),
+        "donchian_lower": IndicatorSpec("donchian_channels"),
+        "keltner_upper": IndicatorSpec("keltner_channels"),
+        "keltner_middle": IndicatorSpec("keltner_channels"),
+        "keltner_lower": IndicatorSpec("keltner_channels"),
+        "nearest_support": IndicatorSpec("support_resistance"),
+        "nearest_resistance": IndicatorSpec("support_resistance"),
+        "pivot_pp": IndicatorSpec("pivot_points"),
+        "pivot_r1": IndicatorSpec("pivot_points"),
+        "pivot_r2": IndicatorSpec("pivot_points"),
+        "pivot_r3": IndicatorSpec("pivot_points"),
+        "pivot_s1": IndicatorSpec("pivot_points"),
+        "pivot_s2": IndicatorSpec("pivot_points"),
+        "pivot_s3": IndicatorSpec("pivot_points"),
+    }
+
+    for field_name in sorted(referenced):
+        spec = extra_map.get(field_name)
+        if spec is None:
+            for prefix in ("sma_", "ema_", "wma_", "vwma_", "volume_sma_", "volume_ratio_"):
+                if field_name.startswith(prefix):
+                    suffix = field_name[len(prefix) :]
+                    if suffix.isdigit() and int(suffix) >= 1:
+                        spec = IndicatorSpec(prefix[:-1], {"period": int(suffix)})
+                    break
+        if spec is not None and spec.cache_key() not in seen:
+            specs.append(spec)
+            seen.add(spec.cache_key())
+    return specs
+
+
 def make_yaml_strategy_fn(
     strategy: YAMLStrategy,
     agents: list[AgentInterface] | None = None,
     aggregator: SignalAggregator | None = None,
+    indicator_engine: IndicatorEngine | None = None,
+    indicator_specs: Sequence[IndicatorSpec] | None = None,
 ) -> Any:
     """Build a backtest-compatible callable from a YAMLStrategy.
 
-    On each bar, we run the configured agents (if any), evaluate the
-    YAML rules against the resulting signals + the bar's price, and
-    return ``"buy" | "sell" | None``.
+    On each bar, causal technical indicators are computed strictly from bars
+    observed up to that point (``bars_seen``), optional agents run, and YAML
+    entry/exit rules evaluate against the resulting context and signals.
     """
 
     bars_seen: list[OHLCV] = []
+    engine = indicator_engine or IndicatorEngine()
+    specs = (
+        list(indicator_specs)
+        if indicator_specs is not None
+        else _infer_indicator_specs(strategy)
+    )
 
     def _strategy(bar, position, portfolio):  # type: ignore[no-untyped-def]
         bars_seen.append(bar)
-        # Build a minimal MarketContext (synchronous; agent calls would be async
-        # — rule evaluation only needs the bar, so we skip agents in backtest
-        # by default for performance unless explicitly enabled below).
+        tech = engine.compute_technical_indicators(bars_seen, specs=specs)
+        technicals = {bar.timeframe: tech} if tech is not None else {}
+
         context = MarketContext(
             symbol=bar.symbol,
             current_price=bar.close,
             ohlcv={bar.timeframe: list(bars_seen)},
-            technicals={},
+            technicals=technicals,
             news=[],
             fundamentals={},
             sentiment_scores=[],
