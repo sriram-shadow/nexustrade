@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -104,8 +105,9 @@ def resample_ohlcv(
     if len(symbols) != 1 or len(timeframes) != 1 or len(sources) != 1:
         raise ValueError("Resampling requires one symbol, source, and source timeframe")
     source_tf = next(iter(timeframes))
-    if source_tf not in _FIXED_SECONDS:
-        raise ValueError("Resampling source must be an intraday fixed timeframe")
+    calendar_aggregation = source_tf == "1d" and target_timeframe in {"1w", "1M"}
+    if source_tf not in _FIXED_SECONDS and not calendar_aggregation:
+        raise ValueError("Resampling source must be intraday, except daily bars may be aggregated weekly or monthly")
     if target_timeframe in _FIXED_SECONDS:
         if _FIXED_SECONDS[target_timeframe] <= _FIXED_SECONDS[source_tf]:
             raise ValueError("Target timeframe must be larger than source timeframe")
@@ -158,7 +160,7 @@ class HistoricalBarStore:
     def __init__(self, database_path: str | Path) -> None:
         self.database_path = str(database_path)
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS historical_bars (
                     symbol TEXT NOT NULL,
@@ -189,7 +191,7 @@ class HistoricalBarStore:
         _validate_groups(normalized)
         forbidden = sorted({
             bar.source.strip().lower() for bar in normalized
-            if bar.source.strip().lower() in _NON_ARCHIVABLE_SOURCES
+            if bar.source.strip().lower().split(":", 1)[0] in _NON_ARCHIVABLE_SOURCES
         })
         if forbidden:
             raise ValueError(
