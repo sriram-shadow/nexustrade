@@ -154,12 +154,12 @@ class TestBacktestEngine:
         with pytest.raises(ValueError, match="exactly one timeframe"):
             BacktestEngine().run(data)
 
-    def test_rejects_mixed_naive_and_aware_timestamps(self):
+    def test_ohlcv_rejects_naive_timestamps(self):
         from dataclasses import replace
         data = load_aapl_data()[:2]
-        data[1] = replace(data[1], timestamp=data[1].timestamp.replace(tzinfo=None))
-        with pytest.raises(ValueError, match="cannot mix timezone-aware and naive"):
-            BacktestEngine().run(data)
+        naive_timestamp = data[1].timestamp.replace(tzinfo=None)
+        with pytest.raises(ValueError, match="Timestamp must be UTC timezone-aware"):
+            replace(data[1], timestamp=naive_timestamp)
 
     def test_duplicate_timestamps_are_rejected(self):
         from dataclasses import replace
