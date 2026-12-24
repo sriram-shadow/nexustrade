@@ -161,6 +161,8 @@ class DataRouter(DataProviderInterface):
             return "crypto"
         if normalized.endswith(("-USD", "-USDT")):
             return "crypto"
+        if "india_equity" in self._routing and "us_equity" not in self._routing:
+            return "india_equity"
         return "us_equity"
 
     def _get_providers_for_symbol(self, symbol: str) -> list[DataProviderInterface]:
