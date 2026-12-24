@@ -328,21 +328,96 @@ class TestTimeframeAnnualization:
         res = BacktestEngine().run_buy_and_hold(bars_4h, market="forex")
         assert res.metrics.periods_per_year == pytest.approx(1560.0)
 
-        # Unresampled 1h bars stamped timeframe='4h' (e.g. Yahoo fallback) => rejected
-        # unless explicit periods_per_year is provided.
+        # Unresampled 1h bars stamped timeframe='4h' (e.g. Yahoo fallback) must be
+        # rejected even when an explicit periods_per_year override is supplied.
         bars_mislabeled_1h = _make_bars(
             [1.10, 1.11, 1.12, 1.11],
             symbol="EURUSD=X",
             timeframe="4h",
             step=timedelta(hours=1),
         )
-        with pytest.raises(ValueError, match="median spacing"):
+        with pytest.raises(ValueError, match="within-session spacing"):
             BacktestEngine().run_buy_and_hold(bars_mislabeled_1h, market="forex")
+        with pytest.raises(ValueError, match="within-session spacing"):
+            BacktestEngine().run_buy_and_hold(
+                bars_mislabeled_1h, market="forex", periods_per_year=6240.0
+            )
 
-        explicit = BacktestEngine().run_buy_and_hold(
-            bars_mislabeled_1h, market="forex", periods_per_year=6240.0
+    def test_four_hour_cadence_rejects_1h_and_daily_with_gaps_and_accepts_valid_sessions(
+        self,
+    ) -> None:
+        def _bars_at(hours_and_prices: list[tuple[datetime, float]], symbol: str) -> list[OHLCV]:
+            return [
+                OHLCV(
+                    timestamp=ts,
+                    open=p,
+                    high=p * 1.01,
+                    low=p * 0.99,
+                    close=p,
+                    volume=1000.0,
+                    symbol=symbol,
+                    timeframe="4h",
+                    source="synthetic",
+                )
+                for ts, p in hours_and_prices
+            ]
+
+        # 1. Daily bars labelled 4h (including weekend gap) rejected even with override.
+        daily_labelled_4h = _bars_at(
+            [
+                (datetime(2025, 1, 2, 0, 0, tzinfo=UTC), 100.0),   # Thu
+                (datetime(2025, 1, 3, 0, 0, tzinfo=UTC), 101.0),   # Fri
+                (datetime(2025, 1, 6, 0, 0, tzinfo=UTC), 102.0),   # Mon (weekend gap)
+                (datetime(2025, 1, 7, 0, 0, tzinfo=UTC), 103.0),   # Tue
+            ],
+            "AAPL",
         )
-        assert explicit.metrics.periods_per_year == pytest.approx(6240.0)
+        with pytest.raises(ValueError, match="daily or multi-day spacing"):
+            BacktestEngine().run_buy_and_hold(
+                daily_labelled_4h, market="us_equity", periods_per_year=504.0
+            )
+
+        # 2. 1h equity bars with overnight gap labelled 4h rejected even with override.
+        hourly_with_overnight = _bars_at(
+            [
+                (datetime(2025, 1, 2, 8, 45, tzinfo=UTC), 100.0),
+                (datetime(2025, 1, 2, 9, 45, tzinfo=UTC), 101.0),  # +1h
+                (datetime(2025, 1, 3, 3, 45, tzinfo=UTC), 102.0),  # overnight gap
+                (datetime(2025, 1, 3, 4, 45, tzinfo=UTC), 103.0),  # +1h
+            ],
+            "RELIANCE.NS",
+        )
+        with pytest.raises(ValueError, match="within-session spacing"):
+            BacktestEngine().run_buy_and_hold(
+                hourly_with_overnight, market="india_equity", periods_per_year=1575.0
+            )
+
+        # 3. Valid session-aligned equity 4h bars with overnight + weekend gaps accepted.
+        equity_session_4h = _bars_at(
+            [
+                (datetime(2025, 1, 3, 3, 45, tzinfo=UTC), 100.0),   # Fri 09:15 IST
+                (datetime(2025, 1, 3, 7, 45, tzinfo=UTC), 102.0),   # Fri 13:15 IST (+4h)
+                (datetime(2025, 1, 6, 3, 45, tzinfo=UTC), 101.0),   # Mon 09:15 IST (+68h)
+                (datetime(2025, 1, 6, 7, 45, tzinfo=UTC), 104.0),   # Mon 13:15 IST (+4h)
+            ],
+            "RELIANCE.NS",
+        )
+        eq_res = BacktestEngine().run_buy_and_hold(
+            equity_session_4h, market="india_equity", periods_per_year=504.0
+        )
+        assert eq_res.metrics.periods_per_year == pytest.approx(504.0)
+
+        # 4. Valid forex 4h bars spanning weekend boundary accepted without override.
+        fx_weekend_4h = _bars_at(
+            [
+                (datetime(2025, 1, 3, 20, 0, tzinfo=UTC), 1.10),    # Fri 20:00 UTC
+                (datetime(2025, 1, 6, 0, 0, tzinfo=UTC), 1.11),     # Mon 00:00 UTC (+52h)
+                (datetime(2025, 1, 6, 4, 0, tzinfo=UTC), 1.12),     # Mon 04:00 UTC (+4h)
+            ],
+            "EURUSD",
+        )
+        fx_res = BacktestEngine().run_buy_and_hold(fx_weekend_4h, market="forex")
+        assert fx_res.metrics.periods_per_year == pytest.approx(1560.0)
 
     def test_unknown_timeframe_rejected_without_explicit_periods(self) -> None:
         with pytest.raises(ValueError, match="Unsupported timeframe"):
