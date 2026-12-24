@@ -89,6 +89,17 @@ def test_store_round_trip_range_filter_and_source_provenance(tmp_path):
     assert loaded[0].metadata == {}
 
 
+def test_store_rejects_invalid_ohlcv_before_persisting(tmp_path):
+    store = HistoricalBarStore(tmp_path / "bars.sqlite3")
+    invalid = _bar(0)
+    invalid.high = invalid.low - 1
+    with pytest.raises(ValueError, match="high is inconsistent"):
+        store.save([invalid])
+    assert store.load(
+        "AAPL", "5m", invalid.timestamp, invalid.timestamp
+    ) == []
+
+
 def test_store_refuses_to_archive_deriv_raw_feed(tmp_path):
     store = HistoricalBarStore(tmp_path / "bars.sqlite3")
     with pytest.raises(ValueError, match="prohibit durable raw-bar storage"):
