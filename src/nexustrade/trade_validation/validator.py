@@ -221,6 +221,12 @@ class TradeSetupValidator:
         sig_ts = raw.get("signal_timestamp")
         if isinstance(sig_ts, str):
             sig_ts = datetime.fromisoformat(sig_ts.replace("Z", "+00:00"))
+        if sig_ts is not None and (
+            not isinstance(sig_ts, datetime)
+            or sig_ts.tzinfo is None
+            or sig_ts.utcoffset() is None
+        ):
+            raise ValueError("signal_timestamp must be timezone-aware")
 
         return {
             "symbol": str(raw["symbol"]).strip(),
@@ -909,6 +915,10 @@ class TradeSetupValidator:
         }
 
         sig_ts = parsed["signal_timestamp"]
+        if sig_ts is not None and (
+            sig_ts.tzinfo is None or sig_ts.utcoffset() is None
+        ):
+            raise ValueError("signal_timestamp must be timezone-aware")
         if sig_ts is not None and sig_ts.astimezone(UTC) > as_of_utc:
             msg = f"Candidate signal_timestamp ({sig_ts.isoformat()}) is after validation as_of ({as_of_utc.isoformat()})"
             checks.append(
@@ -946,8 +956,26 @@ class TradeSetupValidator:
         # 2. Phase 6 Context & Structure (reuse or analyze on exact closed bars)
         tf_ctx = None
         if market_context is not None:
-            tf_ctx = market_context.timeframe_contexts.get(timeframe)
-            provenance.append("phase6_context")
+            supplied_context = market_context.timeframe_contexts.get(timeframe)
+            # Reuse only context computed for this exact instrument and last closed bar.
+            # A stale or cross-symbol context must never influence stops/targets.
+            if (
+                market_context.symbol.strip().upper() == symbol.strip().upper()
+                and market_context.market == market
+                and market_context.as_of.tzinfo is not None
+                and market_context.as_of.astimezone(UTC) <= as_of_utc
+                and supplied_context is not None
+                and supplied_context.symbol.strip().upper() == symbol.strip().upper()
+                and supplied_context.market == market
+                and supplied_context.timeframe == timeframe
+                and supplied_context.last_bar_timestamp.astimezone(UTC)
+                    == last_bar.timestamp.astimezone(UTC)
+                and math.isclose(
+                    supplied_context.close, float(last_bar.close), rel_tol=1e-9, abs_tol=1e-9
+                )
+            ):
+                tf_ctx = supplied_context
+                provenance.append("phase6_context")
         if tf_ctx is None:
             tf_ctx, _ = self._context_analyzer.analyze_timeframe(
                 closed,
@@ -1003,8 +1031,15 @@ class TradeSetupValidator:
         if entry_zone is None:
             band = min(0.25 * atr, 0.01 * entry_price) if (atr and atr > 0.0) else 0.0
             entry_zone = (round(max(1e-6, entry_price - band), 6), round(entry_price + band, 6))
-        elif entry_zone[0] > entry_zone[1] or entry_zone[0] <= 0.0:
-            msg = f"Invalid entry_zone bounds: {entry_zone!r}"
+        elif (
+            not all(math.isfinite(float(bound)) and float(bound) > 0.0 for bound in entry_zone)
+            or entry_zone[0] > entry_zone[1]
+            or not entry_zone[0] <= entry_price <= entry_zone[1]
+        ):
+            msg = (
+                f"Invalid entry_zone {entry_zone!r}: bounds must be finite, positive, ordered, "
+                f"and contain entry_price {entry_price:.4f}"
+            )
             checks.append(
                 ValidationCheckRecord(check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg)
             )
