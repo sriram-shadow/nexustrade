@@ -204,15 +204,28 @@ class HistoricalBarStore:
             bar.open, bar.high, bar.low, bar.close, bar.volume,
             json.dumps(bar.metadata, sort_keys=True, default=str),
         ) for bar in normalized]
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
+            # Existing source/timestamp records are immutable: repeated saves
+            # of identical data are idempotent, while changed provider payloads
+            # must be handled explicitly rather than silently rewriting history.
+            for row in rows:
+                existing = connection.execute(
+                    """
+                    SELECT open, high, low, close, volume, metadata
+                    FROM historical_bars
+                    WHERE symbol=? AND timeframe=? AND timestamp=? AND source=?
+                    """,
+                    row[:4],
+                ).fetchone()
+                if existing is not None and tuple(existing) != tuple(row[4:]):
+                    raise ValueError(
+                        "Conflicting historical OHLCV bar already exists "
+                        f"for {row[0]} {row[1]} {row[2]} ({row[3]})"
+                    )
             connection.executemany("""
-                INSERT INTO historical_bars
+                INSERT OR IGNORE INTO historical_bars
                 (symbol,timeframe,timestamp,source,open,high,low,close,volume,metadata)
                 VALUES (?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(symbol,timeframe,timestamp,source) DO UPDATE SET
-                    open=excluded.open, high=excluded.high, low=excluded.low,
-                    close=excluded.close, volume=excluded.volume,
-                    metadata=excluded.metadata
             """, rows)
         return len(rows)
 
@@ -236,7 +249,7 @@ class HistoricalBarStore:
             query += " AND source=?"
             params.append(source)
         query += " ORDER BY timestamp ASC, source ASC"
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             rows = connection.execute(query, params).fetchall()
         return [OHLCV(
             timestamp=datetime.fromisoformat(row["timestamp"]).astimezone(UTC),
