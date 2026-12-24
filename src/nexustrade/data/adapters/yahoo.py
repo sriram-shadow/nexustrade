@@ -14,6 +14,8 @@ from typing import Any
 
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote
+from nexustrade.data.historical import resample_ohlcv
+from nexustrade.data.sessions import NSE_REGULAR, US_EQUITY_REGULAR
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,7 @@ class YahooFinanceAdapter(DataProviderInterface):
             return []
 
         interval = _TIMEFRAME_MAP.get(timeframe, "1d")
+        source_timeframe = "1h" if timeframe == "4h" else timeframe
         start_utc = start.astimezone(UTC)
         end_utc = end.astimezone(UTC)
 
@@ -124,7 +127,7 @@ class YahooFinanceAdapter(DataProviderInterface):
                             close=c,
                             volume=v,
                             symbol=symbol,
-                            timeframe=timeframe,
+                            timeframe=source_timeframe,
                             source=self.name,
                         )
                     )
@@ -133,7 +136,15 @@ class YahooFinanceAdapter(DataProviderInterface):
                 logger.exception("Yahoo OHLCV download failed for %s", symbol)
                 return []
 
-        return await asyncio.to_thread(_download)
+        bars = await asyncio.to_thread(_download)
+        if timeframe == "4h" and bars:
+            session = None
+            if symbol.upper().endswith((".NS", ".BO")):
+                session = NSE_REGULAR
+            elif "=" not in symbol and "/" not in symbol and not symbol.upper().endswith("-USD"):
+                session = US_EQUITY_REGULAR
+            return resample_ohlcv(bars, "4h", session=session)
+        return bars
 
     async def get_quote(self, symbol: str) -> Quote:
         """Return the latest quote for *symbol* with Yahoo's market timestamp."""
