@@ -1,0 +1,214 @@
+"""Historical OHLCV utilities and a provider-aware SQLite bar store.
+
+Bars remain UTC and retain their original source. The store intentionally
+refuses providers whose terms prohibit archival of their raw market feed.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Iterable
+
+from nexustrade.core.models import OHLCV
+
+_FIXED_SECONDS = {
+    "1m": 60, "2m": 120, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "2h": 7200, "4h": 14400,
+}
+_SUPPORTED_TARGETS = {*_FIXED_SECONDS, "1d", "1w", "1M"}
+# Deriv's public feed terms limit caching to 24 hours and prohibit archiving
+# its raw feed. Keep that source out of durable historical storage.
+_NON_ARCHIVABLE_SOURCES = {"deriv"}
+
+
+def normalize_ohlcv_bars(
+    bars: Iterable[OHLCV], *, deduplicate: bool = True
+) -> list[OHLCV]:
+    """Return chronological bars, optionally removing exact duplicate rows.
+
+    Conflicting bars at the same symbol/timeframe/source/timestamp are rejected
+    rather than silently choosing one provider payload.
+    """
+    indexed: dict[tuple[str, str, str, datetime], OHLCV] = {}
+    for bar in bars:
+        key = (bar.symbol, bar.timeframe, bar.source, bar.timestamp)
+        previous = indexed.get(key)
+        if previous is not None:
+            same = (
+                previous.open, previous.high, previous.low, previous.close,
+                previous.volume, previous.metadata,
+            ) == (
+                bar.open, bar.high, bar.low, bar.close, bar.volume, bar.metadata,
+            )
+            if not deduplicate or not same:
+                raise ValueError(f"Conflicting or duplicate OHLCV bar at {bar.timestamp}")
+            continue
+        indexed[key] = bar
+    return sorted(indexed.values(), key=lambda bar: (bar.timestamp, bar.source))
+
+
+def _bucket_start(timestamp: datetime, timeframe: str) -> datetime:
+    if timeframe in _FIXED_SECONDS:
+        seconds = int(timestamp.timestamp())
+        return datetime.fromtimestamp(
+            seconds - seconds % _FIXED_SECONDS[timeframe], tz=UTC
+        )
+    if timeframe == "1d":
+        return timestamp.replace(hour=0, minute=0, second=0, microsecond=0)
+    if timeframe == "1w":
+        day = timestamp.replace(hour=0, minute=0, second=0, microsecond=0)
+        return day - timedelta(days=day.weekday())
+    if timeframe == "1M":
+        return timestamp.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    raise ValueError(f"Unsupported target timeframe: {timeframe}")
+
+
+def resample_ohlcv(
+    bars: Iterable[OHLCV], target_timeframe: str
+) -> list[OHLCV]:
+    """Aggregate lower-timeframe bars into UTC-aligned OHLCV buckets.
+
+    This function does not fabricate missing candles or apply exchange
+    calendars. Use provider-native/session-aware daily bars where exchange
+    session boundaries differ from UTC midnight.
+    """
+    if target_timeframe not in _SUPPORTED_TARGETS:
+        raise ValueError(f"Unsupported target timeframe: {target_timeframe}")
+    source_bars = normalize_ohlcv_bars(bars)
+    if not source_bars:
+        return []
+    symbols = {bar.symbol for bar in source_bars}
+    timeframes = {bar.timeframe for bar in source_bars}
+    sources = {bar.source for bar in source_bars}
+    if len(symbols) != 1 or len(timeframes) != 1 or len(sources) != 1:
+        raise ValueError("Resampling requires one symbol, source, and source timeframe")
+    source_tf = next(iter(timeframes))
+    if source_tf not in _FIXED_SECONDS:
+        raise ValueError("Resampling source must be an intraday fixed timeframe")
+    if target_timeframe in _FIXED_SECONDS:
+        if _FIXED_SECONDS[target_timeframe] <= _FIXED_SECONDS[source_tf]:
+            raise ValueError("Target timeframe must be larger than source timeframe")
+        if _FIXED_SECONDS[target_timeframe] % _FIXED_SECONDS[source_tf]:
+            raise ValueError("Target timeframe must be a multiple of source timeframe")
+
+    grouped: dict[datetime, list[OHLCV]] = defaultdict(list)
+    for bar in source_bars:
+        grouped[_bucket_start(bar.timestamp, target_timeframe)].append(bar)
+
+    result: list[OHLCV] = []
+    for bucket, members in sorted(grouped.items()):
+        members.sort(key=lambda item: item.timestamp)
+        result.append(OHLCV(
+            timestamp=bucket,
+            open=members[0].open,
+            high=max(item.high for item in members),
+            low=min(item.low for item in members),
+            close=members[-1].close,
+            volume=sum(item.volume for item in members),
+            symbol=members[0].symbol,
+            timeframe=target_timeframe,
+            source=members[0].source,
+            metadata={
+                "resampled": True,
+                "source_timeframe": source_tf,
+                "source_bar_count": len(members),
+                "source_timestamps": [item.timestamp.isoformat() for item in members],
+            },
+        ))
+    return result
+
+
+class HistoricalBarStore:
+    """SQLite OHLCV store with source-aware keys and deterministic retrieval."""
+
+    def __init__(self, database_path: str | Path) -> None:
+        self.database_path = str(database_path)
+        Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS historical_bars (
+                    symbol TEXT NOT NULL,
+                    timeframe TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    open REAL NOT NULL,
+                    high REAL NOT NULL,
+                    low REAL NOT NULL,
+                    close REAL NOT NULL,
+                    volume REAL NOT NULL,
+                    metadata TEXT NOT NULL,
+                    PRIMARY KEY (symbol, timeframe, timestamp, source)
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_historical_bars_range
+                ON historical_bars(symbol, timeframe, timestamp)
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database_path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def save(self, bars: Iterable[OHLCV]) -> int:
+        normalized = normalize_ohlcv_bars(bars)
+        forbidden = sorted({
+            bar.source.strip().lower() for bar in normalized
+            if bar.source.strip().lower() in _NON_ARCHIVABLE_SOURCES
+        })
+        if forbidden:
+            raise ValueError(
+                f"Provider terms prohibit durable raw-bar storage for: {', '.join(forbidden)}"
+            )
+        if not normalized:
+            return 0
+        rows = [(
+            bar.symbol, bar.timeframe, bar.timestamp.isoformat(), bar.source,
+            bar.open, bar.high, bar.low, bar.close, bar.volume,
+            json.dumps(bar.metadata, sort_keys=True, default=str),
+        ) for bar in normalized]
+        with self._connect() as connection:
+            connection.executemany("""
+                INSERT INTO historical_bars
+                (symbol,timeframe,timestamp,source,open,high,low,close,volume,metadata)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(symbol,timeframe,timestamp,source) DO UPDATE SET
+                    open=excluded.open, high=excluded.high, low=excluded.low,
+                    close=excluded.close, volume=excluded.volume,
+                    metadata=excluded.metadata
+            """, rows)
+        return len(rows)
+
+    def load(
+        self, symbol: str, timeframe: str, start: datetime, end: datetime,
+        *, source: str | None = None,
+    ) -> list[OHLCV]:
+        if start.tzinfo is None or end.tzinfo is None:
+            raise ValueError("Historical range must use timezone-aware timestamps")
+        if start > end:
+            raise ValueError("Historical range start must not be after end")
+        query = """
+            SELECT * FROM historical_bars
+            WHERE symbol=? AND timeframe=? AND timestamp>=? AND timestamp<=?
+        """
+        params: list[object] = [
+            symbol, timeframe, start.astimezone(UTC).isoformat(),
+            end.astimezone(UTC).isoformat(),
+        ]
+        if source is not None:
+            query += " AND source=?"
+            params.append(source)
+        query += " ORDER BY timestamp ASC, source ASC"
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [OHLCV(
+            timestamp=datetime.fromisoformat(row["timestamp"]).astimezone(UTC),
+            open=row["open"], high=row["high"], low=row["low"],
+            close=row["close"], volume=row["volume"], symbol=row["symbol"],
+            timeframe=row["timeframe"], source=row["source"],
+            metadata=json.loads(row["metadata"]),
+        ) for row in rows]
