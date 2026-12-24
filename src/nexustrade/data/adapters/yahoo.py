@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from nexustrade.core.interfaces import DataProviderInterface
@@ -82,8 +82,10 @@ class YahooFinanceAdapter(DataProviderInterface):
             try:
                 df = yf.download(
                     symbol,
-                    start=start.strftime("%Y-%m-%d"),
-                    end=end.strftime("%Y-%m-%d"),
+                    # Yahoo treats the end date as exclusive. Include the
+                    # final calendar day, then enforce the exact UTC range below.
+                    start=start_utc.date().isoformat(),
+                    end=(end_utc.date() + timedelta(days=1)).isoformat(),
                     interval=interval,
                     progress=False,
                     auto_adjust=True,
