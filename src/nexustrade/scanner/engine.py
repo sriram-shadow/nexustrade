@@ -8,6 +8,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from nexustrade.context.analyzer import MarketContextAnalyzer
+from nexustrade.context.models import SymbolMarketContext
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV
 from nexustrade.indicators import IndicatorEngine
@@ -25,6 +27,7 @@ from nexustrade.scanner.models import (
     watchlist_from_config,
 )
 from nexustrade.scanner.trend import classify_market_trend
+from nexustrade.scanner.validation import validate_and_filter_closed_bars
 from nexustrade.strategy.base import (
     TIMEFRAME_SECONDS,
     BaseStrategy,
@@ -61,134 +64,15 @@ def _validate_and_filter_closed_bars(
     as_of_utc: datetime,
     config: ScannerConfig,
 ) -> tuple[list[OHLCV] | None, RejectedCandidate | None]:
-    """Validate OHLCV integrity, enforce closed candles strictly, and check staleness."""
-    if not bars:
-        return None, RejectedCandidate(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            reason_code=RejectionReason.EMPTY_DATA,
-            reason_detail="Provider or dataset returned zero bars",
-        )
-
-    duration = timeframe_duration(timeframe)
-    expected_sym = symbol.strip().upper()
-    prev_ts: datetime | None = None
-    closed: list[OHLCV] = []
-
-    for idx, bar in enumerate(bars):
-        if bar.symbol.strip().upper() != expected_sym:
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} symbol mismatch: expected {symbol}, got {bar.symbol}",
-            )
-        if bar.timeframe != timeframe:
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} timeframe mismatch: expected {timeframe}, got {bar.timeframe}",
-            )
-        ts = bar.timestamp
-        if ts.tzinfo is None or ts.utcoffset() is None:
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} timestamp is missing timezone info",
-            )
-        ts_utc = ts.astimezone(UTC)
-        if prev_ts is not None and ts_utc <= prev_ts:
-            kind = "duplicate" if ts_utc == prev_ts else "out-of-order"
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} timestamp is {kind}",
-            )
-        prev_ts = ts_utc
-
-        for fld in ("open", "high", "low", "close"):
-            val = getattr(bar, fld)
-            if not _is_finite_pos(val):
-                return None, RejectedCandidate(
-                    symbol=symbol,
-                    market=market,
-                    timeframe=timeframe,
-                    reason_code=RejectionReason.INVALID_OHLCV,
-                    reason_detail=f"Bar {idx} {fld} must be finite and positive",
-                )
-        if (
-            isinstance(bar.volume, bool)
-            or not math.isfinite(float(bar.volume))
-            or float(bar.volume) < 0.0
-        ):
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} volume must be finite and non-negative",
-            )
-        if bar.high < max(bar.open, bar.low, bar.close) or bar.low > min(
-            bar.open, bar.high, bar.close
-        ):
-            return None, RejectedCandidate(
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                reason_code=RejectionReason.INVALID_OHLCV,
-                reason_detail=f"Bar {idx} high/low inconsistent with open/close",
-            )
-
-        # Strict closed-candle boundary: bar.timestamp is open time.
-        if ts_utc + duration <= as_of_utc:
-            closed.append(bar)
-
-    if not closed:
-        return None, RejectedCandidate(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            reason_code=RejectionReason.NO_CLOSED_CANDLES,
-            reason_detail=f"No candles closed on or before {as_of_utc.isoformat()}",
-        )
-
-    if len(closed) < config.min_candles:
-        return None, RejectedCandidate(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            reason_code=RejectionReason.INSUFFICIENT_CANDLES,
-            reason_detail=(
-                f"Only {len(closed)} closed candles available; require at least "
-                f"{config.min_candles}"
-            ),
-        )
-
-    last_close_ts = closed[-1].timestamp.astimezone(UTC) + duration
-    age_seconds = max(0.0, (as_of_utc - last_close_ts).total_seconds())
-    max_age = config.max_stale_age_seconds.get(timeframe)
-    if max_age is not None and age_seconds > max_age:
-        return None, RejectedCandidate(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            reason_code=RejectionReason.STALE_DATA,
-            reason_detail=(
-                f"Latest closed candle age {age_seconds:.0f}s exceeds limit {max_age}s "
-                f"(last closed at {last_close_ts.isoformat()})"
-            ),
-            evidence={"age_seconds": round(age_seconds, 1), "max_age_seconds": float(max_age)},
-        )
-
-    return closed, None
+    return validate_and_filter_closed_bars(
+        bars,
+        symbol=symbol,
+        market=market,
+        timeframe=timeframe,
+        as_of_utc=as_of_utc,
+        min_candles=config.min_candles,
+        max_stale_age_seconds=config.max_stale_age_seconds,
+    )
 
 
 class OpportunityScanner:
@@ -201,11 +85,15 @@ class OpportunityScanner:
         registry: StrategyRegistry | None = None,
         indicator_engine: IndicatorEngine | None = None,
         custom_strategies: Sequence[BaseStrategy] | None = None,
+        context_analyzer: MarketContextAnalyzer | None = None,
     ) -> None:
         self._config = config or ScannerConfig()
         self._registry = registry or StrategyRegistry.default()
         self._indicator_engine = indicator_engine or IndicatorEngine()
         self._custom_strategies = list(custom_strategies or [])
+        self._context_analyzer = context_analyzer or MarketContextAnalyzer(
+            indicator_engine=self._indicator_engine
+        )
 
         # Strictly validate configured strategy names early so invalid config fails fast.
         if self._config.strategies:
@@ -441,6 +329,7 @@ class OpportunityScanner:
             )
 
         trends: dict[str, list[TrendClassification]] = {}
+        contexts: dict[str, SymbolMarketContext] = {}
         rejected: list[RejectedCandidate] = []
         raw_candidates: list[OpportunityCandidate] = []
         warnings: list[str] = []
@@ -516,6 +405,18 @@ class OpportunityScanner:
             else:
                 warnings.append(f"All requested timeframes unavailable or invalid for {item.symbol}")
                 continue
+
+            sym_ctx: SymbolMarketContext | None = None
+            if cfg.include_market_context:
+                sym_ctx, _ = self._context_analyzer.analyze_symbol(
+                    closed_by_tf,
+                    symbol=item.symbol,
+                    market=item.market,
+                    as_of=as_of_utc,
+                    already_validated_closed=True,
+                )
+                if sym_ctx is not None:
+                    contexts[item.symbol] = sym_ctx
 
             for tf in sorted_tfs:
                 closed = closed_by_tf.get(tf)
@@ -723,6 +624,42 @@ class OpportunityScanner:
                         )
                         continue
 
+                    tf_ctx = sym_ctx.timeframe_contexts.get(tf) if sym_ctx is not None else None
+                    suit = (
+                        tf_ctx.suitability.get(strat.strategy_type)
+                        if tf_ctx is not None
+                        else None
+                    )
+                    if suit is None and sym_ctx is not None:
+                        suit = sym_ctx.suitable_strategies.get(strat.strategy_type)
+
+                    if cfg.filter_by_regime_suitability and suit is not None and (
+                        not suit.suitable
+                        or suit.suitability_score < cfg.min_regime_suitability_score
+                    ):
+                        rejected.append(
+                            RejectedCandidate(
+                                symbol=item.symbol,
+                                market=item.market,
+                                timeframe=tf,
+                                strategy_name=strat.name,
+                                direction=direction,
+                                market_trend=trend_info.trend,
+                                signal_timestamp=signal.timestamp,
+                                reason_code=RejectionReason.REGIME_UNSUITABLE,
+                                reason_detail=(
+                                    f"{strat.strategy_type} unsuitable for {tf_ctx.regime.value if tf_ctx else 'current'} "
+                                    f"regime ({', '.join(suit.reasons)})"
+                                ),
+                                score=breakdown.total_score,
+                                evidence={
+                                    **signal.evidence,
+                                    "suitability_score": suit.suitability_score,
+                                },
+                            )
+                        )
+                        continue
+
                     if breakdown.total_score < cfg.min_quality_score:
                         rejected.append(
                             RejectedCandidate(
@@ -769,6 +706,11 @@ class OpportunityScanner:
                         score_breakdown=breakdown,
                         reasons=signal.reasons,
                         evidence={**signal.evidence, "market_trend": trend_info.trend.value},
+                        market_regime=tf_ctx.regime.value if tf_ctx is not None else None,
+                        volatility_regime=tf_ctx.volatility.value if tf_ctx is not None else None,
+                        mtf_alignment=sym_ctx.mtf_alignment.value if sym_ctx is not None else None,
+                        regime_suitable=suit.suitable if suit is not None else None,
+                        regime_suitability_score=suit.suitability_score if suit is not None else None,
                         paper_only=True,
                         manual_approval_required=True,
                     )
@@ -825,6 +767,7 @@ class OpportunityScanner:
             instruments_scanned=instruments_scanned,
             evaluations_run=evaluations_run,
             trends=trends,
+            contexts=contexts,
             candidates=accepted,
             rejected=rejected,
             warnings=warnings,

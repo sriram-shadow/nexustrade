@@ -11,48 +11,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from nexustrade.context.models import (
+    DEFAULT_STALE_AGE_SECONDS,
+    MarketTrend,
+    RejectedCandidate,
+    RejectionReason,
+    SymbolMarketContext,
+)
 from nexustrade.strategy.base import TIMEFRAME_SECONDS
-
-
-class MarketTrend(StrEnum):
-    """Deterministic market trend classification for a symbol/timeframe."""
-
-    BULLISH = "bullish"
-    BEARISH = "bearish"
-    SIDEWAYS = "sideways"
-
-
-class RejectionReason(StrEnum):
-    """Explicit audit codes explaining why a symbol, timeframe, or setup was rejected."""
-
-    EMPTY_DATA = "empty_data"
-    DATA_UNAVAILABLE = "data_unavailable"
-    INVALID_OHLCV = "invalid_ohlcv"
-    NO_CLOSED_CANDLES = "no_closed_candles"
-    INSUFFICIENT_CANDLES = "insufficient_candles"
-    STALE_DATA = "stale_data"
-    MARKET_NOT_SUPPORTED = "market_not_supported"
-    NO_STRATEGY_SIGNAL = "no_strategy_signal"
-    NON_ENTRY_SIGNAL = "non_entry_signal"
-    LOW_QUALITY_SCORE = "low_quality_score"
-    LOW_REWARD_RISK = "low_reward_risk"
-    DUPLICATE_SETUP = "duplicate_setup"
-    FILTER_EXCLUDED = "filter_excluded"
-
-
-DEFAULT_STALE_AGE_SECONDS: dict[str, int] = {
-    "1m": 3_600,
-    "2m": 3_600,
-    "5m": 14_400,
-    "15m": 86_400,
-    "30m": 86_400,
-    "1h": 172_800,
-    "2h": 259_200,
-    "4h": 345_600,
-    "1d": 604_800,
-    "1w": 1_209_600,
-    "1wk": 1_209_600,
-}
 
 
 class WatchlistItem(BaseModel):
@@ -131,6 +97,16 @@ class ScannerConfig(BaseModel):
         ]
     )
     history_bars_buffer: int = 120
+    include_market_context: bool = True
+    filter_by_regime_suitability: bool = False
+    min_regime_suitability_score: float = 40.0
+
+    @field_validator("min_regime_suitability_score")
+    @classmethod
+    def _val_min_suitability(cls, value: float) -> float:
+        if not math.isfinite(value) or not (0.0 <= value <= 100.0):
+            raise ValueError("min_regime_suitability_score must be in [0, 100]")
+        return float(value)
 
     @field_validator("timeframes")
     @classmethod
@@ -251,6 +227,11 @@ class OpportunityCandidate(BaseModel):
     score_breakdown: ScoreBreakdown
     reasons: tuple[str, ...] = ()
     evidence: dict[str, float | str | None] = Field(default_factory=dict)
+    market_regime: str | None = None
+    volatility_regime: str | None = None
+    mtf_alignment: str | None = None
+    regime_suitable: bool | None = None
+    regime_suitability_score: float | None = None
     paper_only: bool = True
     manual_approval_required: bool = True
 
@@ -275,22 +256,6 @@ def build_candidate_id(
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-class RejectedCandidate(BaseModel):
-    """Audit record preserving rejected instruments, data failures, or setups."""
-
-    symbol: str
-    market: str
-    timeframe: str
-    strategy_name: str | None = None
-    direction: str | None = None
-    market_trend: MarketTrend | None = None
-    signal_timestamp: datetime | None = None
-    reason_code: RejectionReason
-    reason_detail: str
-    score: float | None = None
-    evidence: dict[str, float | str | None] = Field(default_factory=dict)
-
-
 class ScanResult(BaseModel):
     """Complete output of a multi-instrument Phase 5 opportunity scan."""
 
@@ -300,6 +265,7 @@ class ScanResult(BaseModel):
     instruments_scanned: int
     evaluations_run: int
     trends: dict[str, list[TrendClassification]] = Field(default_factory=dict)
+    contexts: dict[str, SymbolMarketContext] = Field(default_factory=dict)
     candidates: list[OpportunityCandidate] = Field(default_factory=list)
     rejected: list[RejectedCandidate] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
