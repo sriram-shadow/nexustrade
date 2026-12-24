@@ -227,3 +227,17 @@ async def test_yahoo_4h_start_inside_bucket_does_not_return_partial_candle(monke
     assert len(bars) == 1
     assert bars[0].timestamp == datetime(2026, 1, 5, 18, 30, tzinfo=UTC)
     assert bars[0].open == 104
+
+
+@pytest.mark.asyncio
+async def test_yahoo_accepts_one_week_alias(monkeypatch):
+    captured = {}
+    def fake_download(symbol, **kwargs):
+        captured.update(kwargs)
+        return pd.DataFrame()
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=fake_download))
+    await yahoo.YahooFinanceAdapter().get_ohlcv(
+        "AAPL", "1wk", datetime(2026, 1, 5, tzinfo=UTC),
+        datetime(2026, 1, 12, tzinfo=UTC))
+    assert captured["interval"] == "1wk"
