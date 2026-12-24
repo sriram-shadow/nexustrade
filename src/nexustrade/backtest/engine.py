@@ -307,6 +307,10 @@ class BacktestEngine:
                     "exit_price": execution_price,
                     "exit_reference": (
                         "next_bar_open" if exit_reason == "strategy_signal"
+                        else "bar_open_gap" if exit_reason.endswith("_gap")
+                        else "intrabar" if exit_reason in {
+                            "stop_loss", "take_profit", "stop_loss_ambiguous_bar"
+                        }
                         else "final_bar_close"
                     ),
                     "exit_reason": exit_reason,

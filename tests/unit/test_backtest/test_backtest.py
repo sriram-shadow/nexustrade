@@ -155,6 +155,26 @@ class TestBacktestEngine:
         assert result.trades[0]["exit_price"] == pytest.approx(110)
         assert result.trades[0]["exit_reason"] == "take_profit_gap"
 
+    def test_stop_loss_gap_fills_at_bar_open(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(90,94,88,92),(92,95,91,94)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", stop_loss_price=95) if pos is None and bar.timestamp == start else None)
+        trade = result.trades[0]
+        assert trade["exit_price"] == pytest.approx(90)
+        assert trade["exit_reason"] == "stop_loss_gap"
+        assert trade["exit_reference"] == "bar_open_gap"
+
+    def test_intrabar_take_profit_fills_at_target_level(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(102,112,101,109),(109,111,108,110)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", take_profit_price=110) if pos is None and bar.timestamp == start else None)
+        trade = result.trades[0]
+        assert trade["exit_price"] == pytest.approx(110)
+        assert trade["exit_reason"] == "take_profit"
+        assert trade["exit_reference"] == "intrabar"
+
     def test_stop_wins_when_stop_and_target_both_hit_same_bar(self):
         from nexustrade.backtest.engine import BacktestSignal
         start = datetime(2025, 1, 1, tzinfo=timezone.utc)
