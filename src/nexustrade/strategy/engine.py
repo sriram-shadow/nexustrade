@@ -95,22 +95,35 @@ class YAMLStrategy(StrategyInterface):
 
 
 class StrategyEngine:
-    """Manages strategy loading, hot-reload, evaluation, and per-strategy state."""
+    """Manages strategy loading, hot-reload, evaluation, and per-strategy/symbol state."""
 
     def __init__(self, registry: StrategyRegistry | None = None) -> None:
         self._registry = registry or StrategyRegistry.default()
         self._strategies: dict[str, YAMLStrategy | BaseStrategy] = {}
         self._file_mtimes: dict[str, float] = {}
-        # Keep signal state between evaluations; otherwise each call starts flat
-        # and can emit the same entry repeatedly for an unchanged setup.
-        self._states: dict[str, StrategyState] = {}
+        # Keep signal state keyed by (strategy_name, normalized_symbol) so
+        # multi-instrument evaluation never leaks active position state across symbols.
+        self._states: dict[tuple[str, str], StrategyState] = {}
 
-    def reset_state(self, name: str | None = None) -> None:
-        """Reset one strategy's signal state, or all states when name is omitted."""
-        if name is None:
+    def reset_state(
+        self, name: str | None = None, symbol: str | None = None
+    ) -> None:
+        """Reset cached signal state across strategies and/or symbols."""
+        norm_symbol = symbol.strip().upper() if symbol is not None else None
+        if name is None and norm_symbol is None:
             self._states.clear()
-        else:
-            self._states.pop(name, None)
+            return
+        if name is not None and norm_symbol is not None:
+            self._states.pop((name, norm_symbol), None)
+            return
+        keys_to_remove = [
+            key
+            for key in self._states
+            if (name is None or key[0] == name)
+            and (norm_symbol is None or key[1] == norm_symbol)
+        ]
+        for key in keys_to_remove:
+            self._states.pop(key, None)
 
     def _build_strategy(self, definition: StrategyDefinition) -> YAMLStrategy | BaseStrategy:
         if definition.strategy_type:
@@ -123,7 +136,7 @@ class StrategyEngine:
         definition = parse_strategy(path)
         strategy = self._build_strategy(definition)
         self._strategies[definition.name] = strategy
-        self._states.pop(definition.name, None)
+        self.reset_state(definition.name)
         self._file_mtimes[definition.name] = os.path.getmtime(path)
         logger.info("Loaded strategy: %s", definition.name)
         return strategy
@@ -134,13 +147,13 @@ class StrategyEngine:
         """Load a strategy from a pre-parsed definition."""
         strategy = self._build_strategy(definition)
         self._strategies[definition.name] = strategy
-        self._states.pop(definition.name, None)
+        self.reset_state(definition.name)
         return strategy
 
     def register_strategy(self, strategy: YAMLStrategy | BaseStrategy) -> None:
         """Register an already-constructed strategy instance."""
         self._strategies[strategy.name] = strategy
-        self._states.pop(strategy.name, None)
+        self.reset_state(strategy.name)
 
     def get_strategy(self, name: str) -> YAMLStrategy | BaseStrategy | None:
         return self._strategies.get(name)
@@ -168,11 +181,18 @@ class StrategyEngine:
                     if strategy.config.higher_timeframe
                     else None
                 )
-                state = self._states.setdefault(name, StrategyState())
+                raw_symbol = (context.symbol or (bars[-1].symbol if bars else "")).strip().upper()
+                state = self._states.setdefault((name, raw_symbol), StrategyState())
+                market_hint = None
+                if isinstance(context.config, dict):
+                    raw_market = context.config.get("market")
+                    if isinstance(raw_market, str) and raw_market.strip():
+                        market_hint = raw_market.strip()
                 sig = strategy.evaluate_bar(
                     bars,
                     higher_timeframe_bars=htf_bars,
                     state=state,
+                    market=market_hint,
                 )
                 out[name] = sig.action in {
                     StrategyAction.ENTRY_LONG,
