@@ -625,13 +625,16 @@ class OpportunityScanner:
                         continue
 
                     tf_ctx = sym_ctx.timeframe_contexts.get(tf) if sym_ctx is not None else None
+                    # Prefer symbol-level suitability: it incorporates higher-timeframe
+                    # anchoring and MTF conflict penalties. Fall back to local timeframe
+                    # suitability only when a symbol-level assessment is unavailable.
                     suit = (
-                        tf_ctx.suitability.get(strat.strategy_type)
-                        if tf_ctx is not None
+                        sym_ctx.suitable_strategies.get(strat.strategy_type)
+                        if sym_ctx is not None
                         else None
                     )
-                    if suit is None and sym_ctx is not None:
-                        suit = sym_ctx.suitable_strategies.get(strat.strategy_type)
+                    if suit is None and tf_ctx is not None:
+                        suit = tf_ctx.suitability.get(strat.strategy_type)
 
                     if cfg.filter_by_regime_suitability and suit is not None and (
                         not suit.suitable
