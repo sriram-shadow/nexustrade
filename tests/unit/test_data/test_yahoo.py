@@ -44,6 +44,25 @@ async def test_get_ohlcv_filters_bars_outside_exact_requested_window(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_yahoo_historical_request_includes_end_calendar_day(monkeypatch):
+    start = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
+    end = datetime(2026, 11, 30, 17, 0, tzinfo=UTC)
+    captured = {}
+
+    def fake_download(symbol, **kwargs):
+        captured.update(kwargs)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=fake_download))
+
+    await yahoo.YahooFinanceAdapter().get_ohlcv("AAPL", "1h", start, end)
+
+    assert captured["start"] == "2026-11-30"
+    assert captured["end"] == "2026-12-01"
+
+
+@pytest.mark.asyncio
 async def test_get_quote_returns_invalid_sentinel_for_crossed_market(monkeypatch):
     monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
     monkeypatch.setattr(
