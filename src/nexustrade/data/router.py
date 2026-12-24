@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from nexustrade.core.exceptions import DataProviderError
@@ -186,11 +186,19 @@ class DataRouter(DataProviderInterface):
     async def get_ohlcv(
         self, symbol: str, timeframe: str, start: datetime, end: datetime,
     ) -> list[OHLCV]:
+        if start.tzinfo is None or start.utcoffset() is None:
+            raise ValueError("OHLCV request start must be timezone-aware")
+        if end.tzinfo is None or end.utcoffset() is None:
+            raise ValueError("OHLCV request end must be timezone-aware")
+        if start > end:
+            raise ValueError("OHLCV request start must not be after end")
+        providers = self._get_providers_for_symbol(symbol)
         cache_type = f"ohlcv_{timeframe}"
         cache_args = {
             "timeframe": timeframe,
             "start": start.astimezone(UTC).isoformat(),
             "end": end.astimezone(UTC).isoformat(),
+            "provider_route": ",".join(provider.name for provider in providers),
         }
         if self._cache is not None:
             try:
@@ -212,7 +220,6 @@ class DataRouter(DataProviderInterface):
                     logger.debug("Could not invalidate bad OHLCV cache entry")
 
         failures: list[str] = []
-        providers = self._get_providers_for_symbol(symbol)
         for provider in providers:
             try:
                 if not await self._provider_is_healthy(provider):
