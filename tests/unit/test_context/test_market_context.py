@@ -412,3 +412,65 @@ def test_scanner_integrates_context_and_filters_unsuitable_regime():
         r.reason_code == RejectionReason.REGIME_UNSUITABLE
         for r in res_gated.rejected
     )
+
+
+def test_scanner_regime_filter_uses_symbol_level_mtf_conflicts():
+    """A locally suitable strategy must still be gated by conflicting MTF context."""
+    as_of = datetime(2025, 4, 1, 12, 0, tzinfo=UTC)
+    start_1h = as_of - timedelta(hours=45)
+    start_1d = as_of - timedelta(days=45)
+    bear_1h = _make_bars(
+        [160.0 - i * 0.6 for i in range(40)],
+        symbol="AAPL",
+        timeframe="1h",
+        start=start_1h,
+    )
+    bull_1d = _make_bars(
+        [100.0 + i * 1.2 for i in range(40)],
+        symbol="AAPL",
+        timeframe="1d",
+        start=start_1d,
+    )
+
+    class _ForcedEMAEntry(EMACrossoverStrategy):
+        def _evaluate_latest(self, b, p, h, s):
+            return self._make_signal(
+                b[-1],
+                StrategyAction.ENTRY_SHORT,
+                direction="short",
+                stop_loss_price=b[-1].close + 1.0,
+                take_profit_price=b[-1].close - 2.0,
+                reasons=("Test forced short entry",),
+                evidence={"ema_3": b[-1].close},
+                setup_key=f"forced:{b[-1].timestamp.isoformat()}",
+            )
+
+    cfg = ScannerConfig(
+        timeframes=["1h", "1d"],
+        min_candles=30,
+        min_quality_score=0.0,
+        max_stale_age_seconds={"1h": 2_000_000, "1d": 2_000_000},
+        include_market_context=True,
+        filter_by_regime_suitability=True,
+        min_regime_suitability_score=0.0,
+    )
+    strategy = _ForcedEMAEntry(
+        StrategyConfig(name="forced_ema_mtf", primary_timeframe="1h")
+    )
+    result = OpportunityScanner(
+        config=cfg, custom_strategies=[strategy]
+    ).scan_bars(
+        {("AAPL", "1h"): bear_1h, ("AAPL", "1d"): bull_1d},
+        watchlist=[("AAPL", "us_equity")],
+        as_of=as_of,
+    )
+
+    context = result.contexts["AAPL"]
+    assert context.mtf_alignment == MTFAlignmentStatus.CONFLICTING
+    assert context.suitable_strategies["ema_crossover"].suitable is False
+    assert result.candidates == []
+    assert any(
+        rejection.reason_code == RejectionReason.REGIME_UNSUITABLE
+        and rejection.timeframe == "1h"
+        for rejection in result.rejected
+    )
