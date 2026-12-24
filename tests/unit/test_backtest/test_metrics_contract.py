@@ -372,9 +372,44 @@ class TestTimeframeAnnualization:
             ],
             "AAPL",
         )
-        with pytest.raises(ValueError, match="daily or multi-day spacing"):
+        with pytest.raises(ValueError, match="insufficient timestamp evidence"):
             BacktestEngine().run_buy_and_hold(
                 daily_labelled_4h, market="us_equity", periods_per_year=504.0
+            )
+
+        # 2. 1h, 3h, and 8h bars labelled 4h are rejected even with override.
+        for bad_step_hours in (1, 3, 8):
+            bad_bars = _make_bars(
+                [1.10, 1.11, 1.12, 1.11],
+                symbol="EURUSD",
+                timeframe="4h",
+                step=timedelta(hours=bad_step_hours),
+            )
+            with pytest.raises(ValueError, match="within-session spacing"):
+                BacktestEngine().run_buy_and_hold(
+                    bad_bars, market="forex", periods_per_year=1560.0
+                )
+
+        # 3. Single candle or two candles separated only by an overnight/daily gap fail.
+        single_4h = _bars_at(
+            [(datetime(2025, 1, 2, 9, 15, tzinfo=UTC), 100.0)],
+            "RELIANCE.NS",
+        )
+        with pytest.raises(ValueError, match="insufficient timestamp evidence"):
+            BacktestEngine().run_buy_and_hold(
+                single_4h, market="india_equity", periods_per_year=504.0
+            )
+
+        two_daily_gap = _bars_at(
+            [
+                (datetime(2025, 1, 2, 13, 15, tzinfo=UTC), 100.0),
+                (datetime(2025, 1, 3, 9, 15, tzinfo=UTC), 101.0),  # +20h overnight gap only
+            ],
+            "RELIANCE.NS",
+        )
+        with pytest.raises(ValueError, match="insufficient timestamp evidence"):
+            BacktestEngine().run_buy_and_hold(
+                two_daily_gap, market="india_equity", periods_per_year=504.0
             )
 
         # 2. 1h equity bars with overnight gap labelled 4h rejected even with override.

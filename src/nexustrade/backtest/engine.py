@@ -242,8 +242,8 @@ class BacktestEngine:
         """Verify bars labelled '4h' have actual ~4h within-session cadence.
 
         Runs independently of periods_per_year so an annualization override can
-        never mask 1h or daily bars mislabeled as 4h, while ignoring normal
-        overnight, session, and weekend gaps (> 12h).
+        never mask incorrect bar intervals or insufficient timestamp evidence,
+        while ignoring normal overnight, session, and weekend gaps (> 12h).
         """
         deltas = [
             (data[i].timestamp - data[i - 1].timestamp).total_seconds()
@@ -251,22 +251,26 @@ class BacktestEngine:
             if data[i].timestamp > data[i - 1].timestamp
         ]
         if not deltas:
-            return
+            raise ValueError(
+                f"Bars tagged timeframe='4h' (source={data[0].source!r}) have "
+                "insufficient timestamp evidence to verify 4h cadence (need at least "
+                "one within-session ~4h interval)."
+            )
 
         # Exclude overnight (~18-20h) and weekend (~48-68h) closures.
         intraday_deltas = [d for d in deltas if d <= 43200]
-        if intraday_deltas:
-            median_intraday = statistics.median(intraday_deltas)
-            if median_intraday < 10800 or median_intraday > 28800:
-                raise ValueError(
-                    f"Bars tagged timeframe='4h' (source={data[0].source!r}) have "
-                    f"within-session spacing {median_intraday / 3600.0:.2f}h rather than 4h."
-                )
-        elif len(data) >= 3:
+        if not intraday_deltas:
             raise ValueError(
-                f"Bars tagged timeframe='4h' (source={data[0].source!r}) have daily or "
-                f"multi-day spacing (min {min(deltas) / 3600.0:.2f}h, no within-session "
-                "4h intervals) rather than 4h."
+                f"Bars tagged timeframe='4h' (source={data[0].source!r}) have "
+                f"insufficient timestamp evidence to verify 4h cadence (min spacing "
+                f"{min(deltas) / 3600.0:.2f}h, no within-session ~4h intervals)."
+            )
+
+        median_intraday = statistics.median(intraday_deltas)
+        if median_intraday < 13500 or median_intraday > 15300:
+            raise ValueError(
+                f"Bars tagged timeframe='4h' (source={data[0].source!r}) have "
+                f"within-session spacing {median_intraday / 3600.0:.2f}h rather than 4h."
             )
 
     def _empty_result(
