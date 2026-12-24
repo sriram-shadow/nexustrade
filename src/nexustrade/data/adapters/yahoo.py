@@ -40,6 +40,7 @@ _TIMEFRAME_MAP: dict[str, str] = {
     "4h": "1h",  # yfinance has no 4h; we'll resample if needed
     "1d": "1d",
     "1w": "1wk",
+    "1wk": "1wk",
     "1M": "1mo",
 }
 
