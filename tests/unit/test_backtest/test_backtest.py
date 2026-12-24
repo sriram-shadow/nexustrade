@@ -105,6 +105,40 @@ class TestBacktestEngine:
         # With slippage, should buy at higher price → lower final value
         assert r1.final_value >= r2.final_value
 
+    def test_signal_fills_at_next_bar_open_not_signal_bar_close(self):
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [
+            OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test")
+            for i, (o, h, l, c) in enumerate([
+                (100, 102, 99, 101),
+                (110, 112, 109, 111),
+                (120, 122, 119, 121),
+            ])
+        ]
+        result = BacktestEngine(
+            initial_capital=10_000, commission_pct=0, slippage_pct=0
+        ).run(data, strategy_fn=lambda bar, pos, portfolio: "buy" if bar.timestamp == start else None)
+
+        trade = result.trades[0]
+        assert trade["signal_date"] == start.isoformat()
+        assert trade["entry_date"] == data[1].timestamp.isoformat()
+        assert trade["price"] == pytest.approx(110)
+        assert trade["entry_reference"] == "next_bar_open"
+
+    def test_last_bar_signal_is_not_filled_without_a_future_bar(self):
+        data = load_aapl_data()[:1]
+        result = BacktestEngine().run(data, strategy_fn=lambda *_: "buy")
+        assert result.trades == []
+        assert result.final_value == pytest.approx(100_000)
+
+    def test_duplicate_timestamps_are_rejected(self):
+        from dataclasses import replace
+
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], timestamp=data[0].timestamp)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            BacktestEngine().run(data)
+
     def test_empty_data(self):
         engine = BacktestEngine()
         result = engine.run([])

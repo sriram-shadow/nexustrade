@@ -28,11 +28,12 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """Replay one symbol with long-only entries, exits, fees, and slippage.
+    """Replay one symbol with next-bar-open fills, fees, and slippage.
 
-    Strategy callbacks are evaluated once per bar and may return buy, sell,
-    or None. Open positions are marked to close and liquidated at the final
-    bar, with exit costs reflected in final equity.
+    Strategy callbacks observe each completed bar and may return buy, sell,
+    or None. Signals fill at the following bar's open, never at the close
+    that generated the signal. Remaining exposure is liquidated at the final
+    close, with exit costs reflected in final equity.
     """
 
     def __init__(
@@ -64,6 +65,11 @@ class BacktestEngine:
         """Reject malformed bars before they can corrupt accounting."""
         if len({bar.symbol for bar in data}) != 1:
             raise ValueError("A backtest run must contain exactly one symbol")
+        for index in range(1, len(data)):
+            if data[index].timestamp <= data[index - 1].timestamp:
+                raise ValueError(
+                    "Bar timestamps must be strictly increasing and unique"
+                )
         for index, bar in enumerate(data):
             for field_name in ("open", "high", "low", "close", "volume"):
                 if not math.isfinite(getattr(bar, field_name)):
@@ -116,9 +122,52 @@ class BacktestEngine:
         position: Position | None = None
         equity_curve = [self._initial_capital]
         trades: list[dict[str, Any]] = []
+        # A signal formed from bar i is not executable until bar i+1. This
+        # avoids filling against a close that was only known after the bar ended.
+        pending_action: tuple[str, Any, int] | None = None
 
         for i, bar in enumerate(data):
-            action = None
+            if pending_action is not None:
+                action, signal_timestamp, signal_index = pending_action
+                if action == "buy" and position is None:
+                    execution_price = bar.open * (1 + self._slippage_pct)
+                    max_qty = (cash * 0.95) / (
+                        execution_price * (1 + self._commission_pct)
+                    )
+                    quantity = int(max_qty)
+                    if quantity > 0:
+                        notional = quantity * execution_price
+                        entry_commission = notional * self._commission_pct
+                        cash -= notional + entry_commission
+                        position = Position(
+                            symbol=symbol, quantity=quantity,
+                            avg_entry_price=execution_price, current_price=bar.open,
+                            unrealized_pnl=0.0, broker="backtest", market="",
+                        )
+                        trades.append({
+                            "type": "buy", "price": execution_price, "qty": quantity,
+                            "commission": entry_commission,
+                            "signal_date": signal_timestamp.isoformat(),
+                            "entry_date": bar.timestamp.isoformat(),
+                            "signal_bar_index": signal_index, "bar_index": i,
+                            "entry_reference": "next_bar_open",
+                        })
+                elif action == "sell" and position is not None:
+                    cash, position = self._close_position(
+                        cash, position, bar, trades,
+                        reference_price=bar.open,
+                        signal_timestamp=signal_timestamp,
+                    )
+                pending_action = None
+
+            # Mark the portfolio at the current close before asking the strategy
+            # for its next decision. That decision can only fill on a later bar.
+            if position is not None:
+                position.current_price = bar.close
+                position.unrealized_pnl = (
+                    bar.close - position.avg_entry_price
+                ) * position.quantity
+
             if strategy_fn is not None:
                 portfolio = PortfolioState(
                     cash=cash,
@@ -132,43 +181,22 @@ class BacktestEngine:
                         "strategy_fn must return buy, sell, or None; "
                         f"got {action!r}"
                     )
-
-            if action == "buy" and position is None:
-                execution_price = bar.close * (1 + self._slippage_pct)
-                max_qty = (cash * 0.95) / (
-                    execution_price * (1 + self._commission_pct)
-                )
-                quantity = int(max_qty)
-                if quantity > 0:
-                    notional = quantity * execution_price
-                    entry_commission = notional * self._commission_pct
-                    cash -= notional + entry_commission
-                    position = Position(
-                        symbol=symbol, quantity=quantity,
-                        avg_entry_price=execution_price, current_price=bar.close,
-                        unrealized_pnl=0.0, broker="backtest", market="",
-                    )
-                    trades.append({
-                        "type": "buy", "price": execution_price, "qty": quantity,
-                        "commission": entry_commission,
-                        "entry_date": bar.timestamp.isoformat(), "bar_index": i,
-                    })
-
-            elif action == "sell" and position is not None:
-                cash, position = self._close_position(cash, position, bar, trades)
+                if action is not None:
+                    pending_action = (action, bar.timestamp, i)
 
             portfolio_value = cash
             if position is not None:
-                position.current_price = bar.close
-                position.unrealized_pnl = (
-                    bar.close - position.avg_entry_price
-                ) * position.quantity
                 portfolio_value += position.quantity * bar.close
             equity_curve.append(portfolio_value)
 
-        # Replace the last close mark with actual liquidation value, including costs.
+        # Liquidate remaining exposure at the final close with exit costs.
         if position is not None:
-            cash, position = self._close_position(cash, position, data[-1], trades)
+            cash, position = self._close_position(
+                cash, position, data[-1], trades,
+                reference_price=data[-1].close,
+                signal_timestamp=None,
+                exit_reason="end_of_data",
+            )
             equity_curve[-1] = cash
 
         completed_trades = [trade for trade in trades if "pnl" in trade]
@@ -191,11 +219,18 @@ class BacktestEngine:
         )
 
     def _close_position(
-        self, cash: float, position: Position, bar: OHLCV,
+        self,
+        cash: float,
+        position: Position,
+        bar: OHLCV,
         trades: list[dict[str, Any]],
+        *,
+        reference_price: float,
+        signal_timestamp: Any = None,
+        exit_reason: str = "strategy_signal",
     ) -> tuple[float, None]:
-        """Close a long position and record P&L net of both entry and exit fees."""
-        execution_price = bar.close * (1 - self._slippage_pct)
+        """Close a long position with sell-side slippage and both commissions."""
+        execution_price = reference_price * (1 - self._slippage_pct)
         revenue = position.quantity * execution_price
         exit_commission = revenue * self._commission_pct
         entry_notional = position.quantity * position.avg_entry_price
@@ -203,8 +238,16 @@ class BacktestEngine:
         for trade in reversed(trades):
             if trade["type"] == "buy" and "pnl" not in trade:
                 trade.update({
+                    "exit_signal_date": (
+                        signal_timestamp.isoformat() if signal_timestamp else None
+                    ),
                     "exit_date": bar.timestamp.isoformat(),
                     "exit_price": execution_price,
+                    "exit_reference": (
+                        "next_bar_open" if exit_reason == "strategy_signal"
+                        else "final_bar_close"
+                    ),
+                    "exit_reason": exit_reason,
                     "exit_commission": exit_commission,
                     "pnl": (
                         revenue - exit_commission - entry_notional
@@ -224,7 +267,7 @@ class BacktestEngine:
         periods_per_year: float | None = None,
         risk_free_rate: float = 0.04,
     ) -> BacktestResult:
-        """Run a buy-and-hold backtest (buy on first bar, sell on last)."""
+        """Buy after the first completed bar and liquidate at the final close."""
         def strategy(bar, position, portfolio):
             return "buy" if position is None else None
         return self.run(
