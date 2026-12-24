@@ -211,8 +211,15 @@ async def scan_strategy_opportunities(
             min_reward_risk=payload.min_reward_risk,
             max_candidates=payload.max_candidates,
         )
-        scanner = OpportunityScanner(config=cfg)
-        result = await scanner.scan_provider(loop.data_provider, watchlist=selected)
+        # Keep scanner state on the runtime loop so setup deduplication and
+        # per-symbol strategy state survive separate API requests.
+        scanner = getattr(loop, "_phase5_opportunity_scanner", None)
+        if scanner is None:
+            scanner = OpportunityScanner(config=cfg)
+            setattr(loop, "_phase5_opportunity_scanner", scanner)
+        result = await scanner.scan_provider(
+            loop.data_provider, watchlist=selected, config=cfg
+        )
         return result.model_dump(mode="json")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
