@@ -108,3 +108,38 @@ async def test_get_quote_rejects_missing_market_timestamp(monkeypatch):
     assert quote.bid == 0.0
     assert quote.ask == 0.0
     assert quote.last == 0.0
+
+
+
+@pytest.mark.asyncio
+async def test_yahoo_4h_bars_are_resampled_from_hourly_with_us_session_alignment(monkeypatch):
+    start = datetime(2026, 1, 5, 14, 0, tzinfo=UTC)
+    timestamps = pd.date_range(
+        "2026-01-05 14:30:00+00:00", periods=5, freq="1h"
+    )
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0, 101.0, 102.0, 103.0, 104.0],
+            "High": [101.0, 102.0, 103.0, 104.0, 105.0],
+            "Low": [99.0, 100.0, 101.0, 102.0, 103.0],
+            "Close": [100.5, 101.5, 102.5, 103.5, 104.5],
+            "Volume": [10.0, 20.0, 30.0, 40.0, 50.0],
+        },
+        index=timestamps,
+    )
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+
+    bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+        "AAPL", "4h", start, datetime(2026, 1, 5, 20, 0, tzinfo=UTC)
+    )
+
+    assert len(bars) == 2
+    assert [bar.timeframe for bar in bars] == ["4h", "4h"]
+    assert bars[0].timestamp == datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    assert bars[0].open == 100.0
+    assert bars[0].high == 104.0
+    assert bars[0].low == 99.0
+    assert bars[0].close == 103.5
+    assert bars[0].volume == 100.0
+    assert bars[1].timestamp == datetime(2026, 1, 5, 18, 30, tzinfo=UTC)
