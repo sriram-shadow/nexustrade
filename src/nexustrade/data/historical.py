@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Iterable
 
 from nexustrade.core.models import OHLCV
+from nexustrade.data.validation import validate_ohlcv_bars
 
 _FIXED_SECONDS = {
     "1m": 60, "2m": 120, "5m": 300, "15m": 900, "30m": 1800,
@@ -51,6 +52,18 @@ def normalize_ohlcv_bars(
     return sorted(indexed.values(), key=lambda bar: (bar.timestamp, bar.source))
 
 
+def _validate_groups(bars: list[OHLCV]) -> None:
+    """Validate each provider/symbol/timeframe series before use or storage."""
+    groups: dict[tuple[str, str, str], list[OHLCV]] = defaultdict(list)
+    for bar in bars:
+        groups[(bar.symbol, bar.timeframe, bar.source)].append(bar)
+    for (symbol, timeframe, _source), group in groups.items():
+        validate_ohlcv_bars(
+            group, symbol=symbol, timeframe=timeframe,
+            start=group[0].timestamp, end=group[-1].timestamp,
+        )
+
+
 def _bucket_start(timestamp: datetime, timeframe: str) -> datetime:
     if timeframe in _FIXED_SECONDS:
         seconds = int(timestamp.timestamp())
@@ -81,6 +94,7 @@ def resample_ohlcv(
     source_bars = normalize_ohlcv_bars(bars)
     if not source_bars:
         return []
+    _validate_groups(source_bars)
     symbols = {bar.symbol for bar in source_bars}
     timeframes = {bar.timeframe for bar in source_bars}
     sources = {bar.source for bar in source_bars}
@@ -156,6 +170,7 @@ class HistoricalBarStore:
 
     def save(self, bars: Iterable[OHLCV]) -> int:
         normalized = normalize_ohlcv_bars(bars)
+        _validate_groups(normalized)
         forbidden = sorted({
             bar.source.strip().lower() for bar in normalized
             if bar.source.strip().lower() in _NON_ARCHIVABLE_SOURCES
