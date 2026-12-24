@@ -112,6 +112,13 @@ def _infer_indicator_specs(strategy: YAMLStrategy) -> list[IndicatorSpec]:
         referenced.update(_collect_condition_names(getattr(rule, "exit_conditions", [])))
 
     extra_map: dict[str, IndicatorSpec] = {
+        "fib_0": IndicatorSpec("fibonacci"),
+        "fib_236": IndicatorSpec("fibonacci"),
+        "fib_382": IndicatorSpec("fibonacci"),
+        "fib_500": IndicatorSpec("fibonacci"),
+        "fib_618": IndicatorSpec("fibonacci"),
+        "fib_786": IndicatorSpec("fibonacci"),
+        "fib_1000": IndicatorSpec("fibonacci"),
         "supertrend": IndicatorSpec("supertrend"),
         "supertrend_direction": IndicatorSpec("supertrend"),
         "plus_di": IndicatorSpec("adx"),
@@ -173,11 +180,13 @@ def make_yaml_strategy_fn(
 
     bars_seen: list[OHLCV] = []
     engine = indicator_engine or IndicatorEngine()
-    specs = (
-        list(indicator_specs)
-        if indicator_specs is not None
-        else _infer_indicator_specs(strategy)
-    )
+    specs = _infer_indicator_specs(strategy)
+    if indicator_specs is not None:
+        seen_spec_keys = {spec.cache_key() for spec in specs}
+        for spec in indicator_specs:
+            if spec.cache_key() not in seen_spec_keys:
+                specs.append(spec)
+                seen_spec_keys.add(spec.cache_key())
 
     def _strategy(bar, position, portfolio):  # type: ignore[no-untyped-def]
         bars_seen.append(bar)
@@ -247,6 +256,7 @@ async def run_backtest(
     slippage_pct: float = 0.001,
     spread_pct: float = 0.0,
     strategy_yaml: str | Path | None = None,
+    indicator_specs: Sequence[IndicatorSpec] | None = None,
     name: str | None = None,
     state: RuntimeState | None = None,
     market: str | None = None,
@@ -264,6 +274,8 @@ async def run_backtest(
     strategy_yaml:
         Optional path to a YAML strategy. When ``None``, a default
         SMA(20/50) crossover strategy is used so the demo always runs.
+    indicator_specs:
+        Additional indicator specifications for YAML rules, combined with inferred defaults.
     name:
         Backtest result name. Defaults to ``f"{strategy_name}-{symbol}"``.
     state:
@@ -311,7 +323,7 @@ async def run_backtest(
     if strategy_yaml is not None:
         definition = parse_strategy(strategy_yaml)
         yaml_strategy = YAMLStrategy(definition)
-        strategy_fn = make_yaml_strategy_fn(yaml_strategy)
+        strategy_fn = make_yaml_strategy_fn(yaml_strategy, indicator_specs=indicator_specs)
         strategy_name = definition.name
     else:
         strategy_fn = make_sma_crossover_strategy()

@@ -501,6 +501,49 @@ class TestIndicatorIntegration:
         assert evaluate_condition({"type": "indicator", "name": "supertrend_direction", "timeframe": "1d", "op": "==", "value": 1.0}, ctx, [])
         assert evaluate_condition({"type": "price", "field": "vwap", "timeframe": "1d", "op": ">"}, ctx, [])
 
+    async def test_yaml_backtest_infers_fibonacci_and_accepts_custom_indicator_specs(self, tmp_path) -> None:
+        bars = _make_wave_bars(70, symbol="AAPL", timeframe="1d", step=timedelta(days=1))
+        yaml_file = tmp_path / "fib_custom_indicator_strat.yaml"
+        yaml_file.write_text(
+            """
+name: fib_custom_indicator
+rules:
+  - name: indicator_entry
+    entry_conditions:
+      - type: indicator
+        name: fib_618
+        timeframe: "1d"
+        op: ">"
+        value: 0.0
+      - type: indicator
+        name: rsi_fast
+        timeframe: "1d"
+        op: ">"
+        value: 0.0
+    exit_conditions:
+      - type: indicator
+        name: fib_618
+        timeframe: "1d"
+        op: "<"
+        value: 0.0
+""".strip(),
+            encoding="utf-8",
+        )
+
+        res = await run_backtest(
+            symbol="AAPL",
+            timeframe="1d",
+            start=bars[0].timestamp,
+            end=bars[-1].timestamp,
+            data_provider=_StubProvider(bars),
+            strategy_yaml=yaml_file,
+            indicator_specs=[IndicatorSpec("rsi", {"period": 2}, output_prefix="rsi_fast")],
+            state=RuntimeState(),
+            market="us_equity",
+        )
+        assert res["strategy_name"] == "fib_custom_indicator"
+        assert res["metrics"]["total_trades"] >= 1
+
     async def test_yaml_strategy_backtest_uses_computed_indicators(self, tmp_path) -> None:
         bars = _make_wave_bars(70, symbol="AAPL", timeframe="1d", step=timedelta(days=1))
         yaml_file = tmp_path / "indicator_strat.yaml"
