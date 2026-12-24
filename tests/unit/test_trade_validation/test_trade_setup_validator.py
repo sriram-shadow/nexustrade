@@ -280,6 +280,52 @@ def test_rejects_invalid_stop_target_missing_structure_and_poor_net_rr():
 # ---------------------------------------------------------------------------
 
 
+def test_entry_zone_must_be_finite_ordered_and_contain_entry_price():
+    bars, as_of = _bullish_structure_bars("AAPL")
+    validator = TradeSetupValidator()
+    base = {
+        "symbol": "AAPL",
+        "direction": "LONG",
+        "timeframe": "1d",
+        "entry_price": bars[-1].close,
+        "stop_loss_price": bars[-1].close * 0.97,
+        "targets": [bars[-1].close * 1.05],
+    }
+
+    outside = validator.validate(
+        {**base, "entry_zone": [bars[-1].close * 1.1, bars[-1].close * 1.2]},
+        bars, cost_profile=_cost_profile(), as_of=as_of,
+    )
+    assert outside.status == SetupValidationStatus.INVALID
+    assert any("entry_zone" in reason for reason in outside.rejection_reasons)
+
+    reversed_zone = validator.validate(
+        {**base, "entry_zone": [bars[-1].close * 1.1, bars[-1].close * 0.9]},
+        bars, cost_profile=_cost_profile(), as_of=as_of,
+    )
+    assert reversed_zone.status == SetupValidationStatus.INVALID
+
+    non_finite_zone = validator.validate(
+        {**base, "entry_zone": [float("nan"), bars[-1].close * 1.1]},
+        bars, cost_profile=_cost_profile(), as_of=as_of,
+    )
+    assert non_finite_zone.status == SetupValidationStatus.INVALID
+
+
+def test_naive_signal_timestamp_is_rejected():
+    bars, as_of = _bullish_structure_bars("AAPL")
+    with pytest.raises(ValueError, match="signal_timestamp must be timezone-aware"):
+        TradeSetupValidator().validate(
+            {
+                "symbol": "AAPL",
+                "direction": "LONG",
+                "timeframe": "1d",
+                "signal_timestamp": datetime(2025, 4, 1),
+            },
+            bars, cost_profile=_cost_profile(), as_of=as_of,
+        )
+
+
 def test_missing_cost_profile_stale_data_no_lookahead_and_sizing():
     bars, as_of = _bullish_structure_bars("AAPL")
     validator = TradeSetupValidator()
