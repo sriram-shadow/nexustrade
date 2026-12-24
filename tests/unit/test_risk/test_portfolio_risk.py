@@ -130,7 +130,8 @@ def _pos(symbol: str, qty: float, price: float) -> Position:
 def test_config_compatibility_and_validation():
     compat = PortfolioRiskConfig.from_nexus_risk_config(RiskConfig())
     assert compat.max_position_pct == 0.05
-    assert compat.max_total_exposure_pct == 0.20
+    assert compat.max_portfolio_risk_pct == 0.20
+    assert compat.max_total_exposure_pct == 0.50
     assert compat.max_daily_loss_pct == 0.03
     assert compat.max_consecutive_losses == 5
     assert compat.max_open_positions == 10
@@ -141,6 +142,51 @@ def test_config_compatibility_and_validation():
         MarketConstraints(lot_size=0.0)
     with pytest.raises(ValueError):
         MarketConstraints(tick_size=-0.01)
+
+
+def test_yaml_config_max_portfolio_risk_and_separate_total_exposure():
+    from nexustrade.core.config import load_config
+
+    default_yaml = Path(__file__).resolve().parents[3] / "config" / "default.yaml"
+    nexus_cfg = load_config(
+        default_yaml,
+        overrides={
+            "risk": {
+                "max_position_pct": 0.15,
+                "max_portfolio_risk": 0.04,
+                "circuit_breaker": {
+                    "max_daily_loss_pct": 0.025,
+                    "max_consecutive_losses": 4,
+                    "max_open_positions": 6,
+                    "cooldown_minutes": 45,
+                },
+            }
+        },
+    )
+    compat = PortfolioRiskConfig.from_nexus_risk_config(nexus_cfg.risk)
+    assert compat.max_position_pct == 0.15
+    assert compat.max_portfolio_risk_pct == 0.04
+    assert compat.max_total_exposure_pct == 0.50
+    assert compat.max_daily_loss_pct == 0.025
+    assert compat.max_consecutive_losses == 4
+    assert compat.max_open_positions == 6
+    assert compat.cooldown_minutes == 45.0
+
+    # Portfolio already has $25,000 gross notional (25% > 4%!) and $3,500 stop-risk (3.5% of $100k).
+    # Because max_portfolio_risk governs stop-risk (4%, leaving $500) and NOT total exposure (50%),
+    # a 10-point stop trade sizes cleanly down to 50 shares ($5,000 notional -> 30% gross exposure).
+    mgr = PortfolioRiskManager(config=compat)
+    port = _portfolio(total_value=100_000.0, cash=75_000.0, positions=[_pos("MSFT", 250.0, 100.0)])
+    dec = mgr.evaluate(
+        _valid_plan(symbol="AAPL", entry=100.0, stop=90.0, target=125.0),
+        port,
+        open_position_risks={"MSFT": 3_500.0},
+        correlation_matrix={("AAPL", "MSFT"): 0.1},
+    )
+    assert dec.verdict == RiskVerdict.REDUCED
+    assert dec.approved_quantity == 50.0
+    assert dec.projected_portfolio_risk_pct == pytest.approx(0.04, abs=1e-6)
+    assert dec.projected_total_exposure_pct == pytest.approx(0.30, abs=1e-6)
 
 
 def test_risk_based_sizing_and_approval_exact_calculation(tmp_path: Path):
@@ -446,3 +492,200 @@ def test_manual_approval_queue_payload_and_api_end_to_end(monkeypatch: pytest.Mo
     one_resp = client.get(f"/risk/decisions/{dec_body['decision_id']}")
     assert one_resp.status_code == 200
     assert one_resp.json()["decision_id"] == dec_body["decision_id"]
+
+
+def test_queue_plan_revalidates_fresh_portfolio_exposure_cash_and_circuit_breaker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    import asyncio
+    from nexustrade.runtime import paper_loop as paper_loop_mod
+    from nexustrade.runtime.state import RuntimeState
+    from nexustrade.web.api import risk as risk_api
+    from nexustrade.web.app import app
+
+    val_store = SetupValidationStore(tmp_path / "vals.sqlite3")
+    dec_store = RiskDecisionStore(tmp_path / "decs.sqlite3")
+    monkeypatch.setattr(risk_api, "_validation_store", lambda: val_store)
+    monkeypatch.setattr(risk_api, "_decision_store", lambda: dec_store)
+
+    plan = _valid_plan(symbol="AAPL", entry=100.0, stop=95.0, target=115.0)
+    val_store.save(plan)
+
+    current_portfolio = [_portfolio(total_value=100_000.0, cash=100_000.0)]
+    pending_store: dict[str, dict] = {}
+
+    class FakeLoop:
+        config = SimpleNamespace(risk=RiskConfig(), markets={})
+        broker = SimpleNamespace(_shortable_markets=set())
+        state = RuntimeState()
+        risk_engine = SimpleNamespace(circuit_breaker=CircuitBreaker({}))
+        _approval_lock = asyncio.Lock()
+        _pending_approvals = pending_store
+
+        async def _portfolio_snapshot(self):
+            return current_portfolio[0]
+
+        async def _validate_order_before_execution(self, order, market_data, correlation_id):
+            return True, []
+
+        def _expire_pending_approvals(self):
+            pass
+
+        def _find_pending_order(self, symbol, side):
+            return None
+
+        def _persist_pending_approval(self, approval_id, item):
+            pass
+
+    monkeypatch.setattr(paper_loop_mod, "get_running_loop", lambda: FakeLoop())
+    client = TestClient(app)
+
+    # Initial evaluation on full cash portfolio approves 50 shares (capped by 5% max_position_pct)
+    eval_resp = client.post("/risk/evaluate-plan", json={"plan_id": plan.plan_id})
+    assert eval_resp.status_code == 200
+    orig_id = eval_resp.json()["decision_id"]
+    assert eval_resp.json()["approved_quantity"] == 50.0
+
+    # 1. Between evaluation and queueing, available cash drops to $2,000 -> safe qty drops to 20!
+    current_portfolio[0] = _portfolio(total_value=100_000.0, cash=2_000.0)
+    q_resp = client.post("/risk/queue-plan", json={"decision_id": orig_id})
+    assert q_resp.status_code == 200
+    q_body = q_resp.json()
+    assert q_body["quantity"] == 20.0
+    assert q_body["manual_approval_required"] is True
+    assert q_body["paper_only"] is True
+    assert q_body["orders_executed"] == 0
+    assert q_body["decision_id"] == orig_id
+
+    persisted_updated = dec_store.load(orig_id)
+    assert persisted_updated is not None
+    assert persisted_updated.approved_quantity == 20.0
+    queued_ticket = next(iter(pending_store.values()))
+    assert queued_ticket["order"].quantity == 20.0
+    pending_store.clear()
+
+    # 2. Existing exposure reaches per-symbol cap before queueing -> REJECTED (409), nothing queued!
+    current_portfolio[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+    eval_exp_id = client.post("/risk/evaluate-plan", json={"plan_id": plan.plan_id}).json()["decision_id"]
+    current_portfolio[0] = _portfolio(
+        total_value=100_000.0, cash=90_000.0, positions=[_pos("AAPL", 100.0, 100.0)]
+    )
+    rej_exp = client.post("/risk/queue-plan", json={"decision_id": eval_exp_id})
+    assert rej_exp.status_code == 409
+    assert len(pending_store) == 0
+    assert dec_store.load(eval_exp_id).verdict == RiskVerdict.REJECTED  # type: ignore[union-attr]
+
+    # 3. Circuit breaker trips before queueing -> REJECTED (409), nothing queued!
+    current_portfolio[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+    eval_cb_id = client.post("/risk/evaluate-plan", json={"plan_id": plan.plan_id}).json()["decision_id"]
+    current_portfolio[0] = _portfolio(
+        total_value=100_000.0, cash=96_000.0, daily_pnl=-4_000.0, circuit_breaker_active=True
+    )
+    rej_cb = client.post("/risk/queue-plan", json={"decision_id": eval_cb_id})
+    assert rej_cb.status_code == 409
+    assert len(pending_store) == 0
+    assert dec_store.load(eval_cb_id).verdict == RiskVerdict.REJECTED  # type: ignore[union-attr]
+
+    # 4. Plan status flips to NEEDS_REVIEW before queueing -> BLOCKED (409), nothing queued!
+    FakeLoop.risk_engine.circuit_breaker.reset()
+    current_portfolio[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+    eval_rev_id = client.post("/risk/evaluate-plan", json={"plan_id": plan.plan_id}).json()["decision_id"]
+    val_store.save(plan.model_copy(update={"status": SetupValidationStatus.NEEDS_REVIEW, "warnings": ["Stale"]}))
+    rej_rev = client.post("/risk/queue-plan", json={"decision_id": eval_rev_id})
+    assert rej_rev.status_code == 409
+    assert len(pending_store) == 0
+    assert dec_store.load(eval_rev_id).verdict == RiskVerdict.NEEDS_REVIEW  # type: ignore[union-attr]
+
+
+def test_indian_fno_configured_lot_sizes_and_below_minimum_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    import asyncio
+    from nexustrade.core.config import MarketConfig
+    from nexustrade.risk.india_rules import IndiaRiskRules
+    from nexustrade.runtime import paper_loop as paper_loop_mod
+    from nexustrade.runtime.state import RuntimeState
+    from nexustrade.web.api import risk as risk_api
+    from nexustrade.web.app import app
+
+    val_store = SetupValidationStore(tmp_path / "vals.sqlite3")
+    dec_store = RiskDecisionStore(tmp_path / "decs.sqlite3")
+    monkeypatch.setattr(risk_api, "_validation_store", lambda: val_store)
+    monkeypatch.setattr(risk_api, "_decision_store", lambda: dec_store)
+
+    nifty_plan = _valid_plan(symbol="NIFTY", market="india_fno", entry=100.0, stop=90.0, target=125.0)
+    reliance_plan = _valid_plan(symbol="RELIANCE", market="india_equity", entry=100.0, stop=90.0, target=125.0)
+    unknown_fno_plan = _valid_plan(symbol="UNKNOWNFNO", market="india_fno", entry=100.0, stop=90.0, target=125.0)
+    val_store.save(nifty_plan)
+    val_store.save(reliance_plan)
+    val_store.save(unknown_fno_plan)
+
+    current_portfolio = [_portfolio(total_value=1_000_000.0, cash=1_000_000.0)]
+    pending_store: dict[str, dict] = {}
+
+    class FakeLoop:
+        config = SimpleNamespace(
+            risk=RiskConfig(max_position_pct=0.05),
+            markets={"india_fno": MarketConfig(symbols=["NIFTY", "UNKNOWNFNO"])},
+        )
+        broker = SimpleNamespace(_shortable_markets=set())
+        state = RuntimeState()
+        risk_engine = SimpleNamespace(
+            circuit_breaker=CircuitBreaker({}),
+            pre_trade=SimpleNamespace(
+                india_rules=IndiaRiskRules({"lot_sizes": {"NIFTY": 75, "RELIANCE": 250}})
+            ),
+        )
+        _approval_lock = asyncio.Lock()
+        _pending_approvals = pending_store
+
+        async def _portfolio_snapshot(self):
+            return current_portfolio[0]
+
+        async def _validate_order_before_execution(self, order, market_data, correlation_id):
+            return True, []
+
+        def _expire_pending_approvals(self):
+            pass
+
+        def _find_pending_order(self, symbol, side):
+            return None
+
+        def _persist_pending_approval(self, approval_id, item):
+            pass
+
+    monkeypatch.setattr(paper_loop_mod, "get_running_loop", lambda: FakeLoop())
+    client = TestClient(app)
+
+    # 1. Configured NIFTY F&O lot_size=75 applies automatically via india_fno + IndiaRiskRules:
+    # 5% of $1M = $50k (500 shares) -> floors cleanly to 450 shares (6 lots of 75)
+    nifty_resp = client.post("/risk/evaluate-plan", json={"plan_id": nifty_plan.plan_id})
+    assert nifty_resp.status_code == 200
+    assert nifty_resp.json()["verdict"] == "reduced"
+    assert nifty_resp.json()["approved_quantity"] == 450.0
+    assert nifty_resp.json()["constraints"]["is_fno"] is True
+    assert nifty_resp.json()["constraints"]["lot_size"] == 75.0
+
+    # When cash drops to $16,000 before queueing -> /risk/queue-plan preserves F&O lot_size=75 (queues 150, NOT 160!)
+    current_portfolio[0] = _portfolio(total_value=1_000_000.0, cash=16_000.0)
+    nifty_q = client.post("/risk/queue-plan", json={"decision_id": nifty_resp.json()["decision_id"]})
+    assert nifty_q.status_code == 200
+    assert nifty_q.json()["quantity"] == 150.0
+    pending_store.clear()
+
+    # 2. RELIANCE on india_equity: equity mode allows 50 shares on $100k, but with is_fno=True it requires lot_size=250 -> REJECTED!
+    current_portfolio[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+    rel_eq = client.post("/risk/evaluate-plan", json={"plan_id": reliance_plan.plan_id, "is_fno": False})
+    assert rel_eq.status_code == 200
+    assert rel_eq.json()["approved_quantity"] == 50.0
+
+    rel_fno = client.post("/risk/evaluate-plan", json={"plan_id": reliance_plan.plan_id, "is_fno": True})
+    assert rel_fno.status_code == 200
+    assert rel_fno.json()["verdict"] == "rejected"
+    assert any("minimum_quantity" in r or "250" in r for r in rel_fno.json()["rejection_reasons"])
+
+    # 3. Unconfigured F&O symbol NEVER guesses or falls back to lot_size=1!
+    unk_resp = client.post("/risk/evaluate-plan", json={"plan_id": unknown_fno_plan.plan_id})
+    assert unk_resp.status_code == 200
+    assert unk_resp.json()["verdict"] == "rejected"
+    assert any("not configured" in r.lower() for r in unk_resp.json()["rejection_reasons"])

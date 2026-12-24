@@ -26,7 +26,7 @@ from nexustrade.core.models import (
     SignalDirection,
 )
 from nexustrade.risk.circuit_breaker import CircuitBreaker
-from nexustrade.risk.india_rules import DEFAULT_LOT_SIZES, IndiaRiskRules
+from nexustrade.risk.india_rules import IndiaRiskRules
 from nexustrade.trade_validation.models import SetupValidationStatus, ValidatedTradePlan
 
 logger = logging.getLogger(__name__)
@@ -140,14 +140,26 @@ class PortfolioRiskConfig(BaseModel):
 
     @classmethod
     def from_nexus_risk_config(cls, risk_cfg: Any) -> PortfolioRiskConfig:
-        """Preserve compatibility with core.config.RiskConfig fields and defaults."""
+        """Preserve compatibility with core.config.RiskConfig fields and defaults.
+
+        ``RiskConfig.max_portfolio_risk`` maps to ``max_portfolio_risk_pct``
+        (portfolio open stop-risk limit), keeping gross ``max_total_exposure_pct``
+        as an independent limit.
+        """
         cb = getattr(risk_cfg, "circuit_breaker", None)
         max_pos = float(getattr(risk_cfg, "max_position_pct", 0.05))
-        max_port_exp = float(getattr(risk_cfg, "max_portfolio_risk", 0.20))
+        max_port_risk = float(getattr(risk_cfg, "max_portfolio_risk", 0.06))
+        max_tot_exp = float(getattr(risk_cfg, "max_total_exposure_pct", 0.50))
+        max_sym_exp = float(getattr(risk_cfg, "max_symbol_exposure_pct", max(max_pos, 0.10)))
+        max_corr_exp = float(getattr(risk_cfg, "max_correlated_exposure_pct", 0.25))
+        risk_per_trade = float(getattr(risk_cfg, "risk_per_trade_pct", 0.01))
         return cls(
+            risk_per_trade_pct=risk_per_trade,
             max_position_pct=max_pos,
-            max_symbol_exposure_pct=max(max_pos, 0.10),
-            max_total_exposure_pct=max_port_exp,
+            max_symbol_exposure_pct=max_sym_exp,
+            max_portfolio_risk_pct=max_port_risk,
+            max_total_exposure_pct=max_tot_exp,
+            max_correlated_exposure_pct=max_corr_exp,
             max_daily_loss_pct=float(getattr(cb, "max_daily_loss_pct", 0.03)),
             max_consecutive_losses=int(getattr(cb, "max_consecutive_losses", 5)),
             max_open_positions=int(getattr(cb, "max_open_positions", 10)),
@@ -185,6 +197,8 @@ class PortfolioRiskDecision(BaseModel):
     rejection_reasons: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     checks: list[RiskCheckRecord] = Field(default_factory=list)
+    constraints: MarketConstraints | None = None
+    requested_risk_per_trade_pct: float | None = None
     summary: str = ""
     paper_only: bool = True
     manual_approval_required: bool = True
@@ -402,6 +416,8 @@ class PortfolioRiskManager:
                     rejection_reasons=list(dict.fromkeys(rejections)),
                     warnings=list(dict.fromkeys(warnings)),
                     checks=checks,
+                    constraints=constraints,
+                    requested_risk_per_trade_pct=risk_per_trade_pct,
                     summary=f"REJECTED {plan.direction} {plan.symbol}: {reason}",
                     paper_only=True,
                     manual_approval_required=True,
@@ -494,25 +510,53 @@ class PortfolioRiskManager:
         )
 
         # 3. Market Constraints (Shortability, Lot Size, Min Qty, Tick Size, India Rules)
-        eff_constraints = constraints or MarketConstraints(
-            market=plan.market,
-            lot_size=cost_profile.quantity_step if cost_profile is not None else 1.0,
-            minimum_quantity=cost_profile.minimum_quantity if cost_profile is not None else 1.0,
-        )
-        if cost_profile is not None and constraints is None:
-            eff_constraints = eff_constraints.model_copy(
-                update={
-                    "lot_size": cost_profile.quantity_step,
-                    "minimum_quantity": cost_profile.minimum_quantity,
-                }
+        explicit_lot = constraints is not None and "lot_size" in constraints.model_fields_set
+        explicit_min = constraints is not None and "minimum_quantity" in constraints.model_fields_set
+        explicit_is_fno = constraints is not None and "is_fno" in constraints.model_fields_set
+        is_fno_market = plan.market.strip().lower() == "india_fno"
+
+        eff_constraints = (
+            constraints.model_copy()
+            if constraints is not None
+            else MarketConstraints(
+                market=plan.market,
+                is_fno=is_fno_market,
+                lot_size=cost_profile.quantity_step if cost_profile is not None else 1.0,
+                minimum_quantity=cost_profile.minimum_quantity if cost_profile is not None else 1.0,
             )
+        )
+        if not explicit_is_fno:
+            if is_fno_market:
+                eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
+            elif market_data and bool(market_data.get("is_fno", False)):
+                eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
 
         if eff_constraints.is_fno:
-            base_sym = plan.symbol.split(".")[0].upper()
-            default_lot = DEFAULT_LOT_SIZES.get(base_sym)
-            if default_lot is not None and eff_constraints.lot_size == 1.0:
+            if not explicit_lot:
+                sym_upper_raw = plan.symbol.strip().upper()
+                base_sym = sym_upper_raw.split(".")[0]
+                lot_map = {str(k).strip().upper(): v for k, v in self._india_rules.lot_sizes.items()}
+                configured_lot = lot_map.get(sym_upper_raw)
+                if configured_lot is None:
+                    configured_lot = lot_map.get(base_sym)
+                if configured_lot is None or float(configured_lot) <= 0.0:
+                    return _reject(
+                        f"F&O lot size is not configured for {plan.symbol}; refusing to guess or assume equity lot_size=1",
+                        "market_constraints",
+                    )
                 eff_constraints = eff_constraints.model_copy(
-                    update={"lot_size": float(default_lot), "minimum_quantity": float(default_lot)}
+                    update={
+                        "lot_size": float(configured_lot),
+                        "minimum_quantity": (
+                            float(eff_constraints.minimum_quantity)
+                            if explicit_min
+                            else float(configured_lot)
+                        ),
+                    }
+                )
+            elif not explicit_min:
+                eff_constraints = eff_constraints.model_copy(
+                    update={"minimum_quantity": float(eff_constraints.lot_size)}
                 )
 
         if plan.direction == "SHORT" and not eff_constraints.shortable:
@@ -533,7 +577,7 @@ class PortfolioRiskManager:
                     "tick_size",
                 )
 
-        if plan.market == "india_equity" and market_data:
+        if plan.market.strip().lower() in {"india_equity", "india_fno"} and market_data:
             cb_ind_ok, cb_ind_msg = self._india_rules.check_circuit_limits(
                 plan.symbol, entry_px, dict(market_data)
             )
@@ -828,6 +872,8 @@ class PortfolioRiskManager:
                 rejection_reasons=[],
                 warnings=list(dict.fromkeys(warnings)),
                 checks=checks,
+                constraints=eff_constraints,
+                requested_risk_per_trade_pct=risk_per_trade_pct,
                 summary=summary,
                 paper_only=True,
                 manual_approval_required=True,

@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from nexustrade.risk.india_rules import IndiaRiskRules
 from nexustrade.risk.portfolio_risk import (
     MarketConstraints,
     PortfolioRiskConfig,
@@ -36,10 +37,44 @@ def _validation_store() -> Any:
     return SetupValidationStore(Path(".nexustrade") / "trade_validations.sqlite3")
 
 
+def _extract_india_rules(loop: Any) -> IndiaRiskRules:
+    pre_trade = getattr(getattr(loop, "risk_engine", None), "pre_trade", None)
+    configured_rules = getattr(pre_trade, "india_rules", None)
+    if isinstance(configured_rules, IndiaRiskRules):
+        return configured_rules
+    engine_cfg = getattr(getattr(loop, "risk_engine", None), "config", None)
+    if isinstance(engine_cfg, dict):
+        lot_sizes = engine_cfg.get("lot_sizes") or engine_cfg.get("india_lot_sizes")
+        if isinstance(lot_sizes, dict):
+            return IndiaRiskRules({"lot_sizes": lot_sizes})
+    return IndiaRiskRules()
+
+
+def _resolve_is_fno(loop: Any, plan: Any, explicit_is_fno: bool | None) -> bool:
+    if explicit_is_fno is not None:
+        return bool(explicit_is_fno)
+    if str(getattr(plan, "market", "")).strip().lower() == "india_fno":
+        return True
+    sym_u = str(getattr(plan, "symbol", "")).strip().upper()
+    base_sym = sym_u.split(".")[0]
+    markets_cfg = getattr(getattr(loop, "config", None), "markets", None)
+    if isinstance(markets_cfg, dict) and "india_fno" in markets_cfg:
+        fno_syms = {str(s).strip().upper() for s in getattr(markets_cfg["india_fno"], "symbols", [])}
+        if sym_u in fno_syms or base_sym in fno_syms:
+            return True
+    engine_cfg = getattr(getattr(loop, "risk_engine", None), "config", None)
+    if isinstance(engine_cfg, dict):
+        fno_syms = {str(s).strip().upper() for s in engine_cfg.get("fno_symbols", [])}
+        if sym_u in fno_syms or base_sym in fno_syms:
+            return True
+    return False
+
+
 class RiskEvaluatePlanRequest(BaseModel):
     plan_id: str
-    lot_size: float = Field(default=1.0, gt=0)
-    minimum_quantity: float = Field(default=1.0, gt=0)
+    is_fno: bool | None = None
+    lot_size: float | None = Field(default=None, gt=0)
+    minimum_quantity: float | None = Field(default=None, gt=0)
     tick_size: float | None = Field(default=None, gt=0)
     shortable: bool | None = None
     risk_per_trade_pct: float | None = Field(default=None, gt=0, le=0.05)
@@ -94,18 +129,27 @@ async def evaluate_validated_plan(
         shortable_set = getattr(loop.broker, "_shortable_markets", set())
         shortable = plan.market.lower() in shortable_set if shortable_set else False
 
-    constraints = MarketConstraints(
-        market=plan.market,
-        lot_size=payload.lot_size,
-        minimum_quantity=payload.minimum_quantity,
-        tick_size=payload.tick_size,
-        shortable=shortable,
-    )
+    is_fno = _resolve_is_fno(loop, plan, payload.is_fno)
+    constraint_kwargs: dict[str, Any] = {
+        "market": plan.market,
+        "shortable": shortable,
+        "is_fno": is_fno,
+    }
+    if payload.lot_size is not None:
+        constraint_kwargs["lot_size"] = payload.lot_size
+    if payload.minimum_quantity is not None:
+        constraint_kwargs["minimum_quantity"] = payload.minimum_quantity
+    if payload.tick_size is not None:
+        constraint_kwargs["tick_size"] = payload.tick_size
+    constraints = MarketConstraints(**constraint_kwargs)
+
     portfolio = await loop._portfolio_snapshot()
     cb = getattr(loop.risk_engine, "circuit_breaker", None)
+    india_rules = _extract_india_rules(loop)
     manager = PortfolioRiskManager(
         config=risk_cfg,
         circuit_breaker=cb,
+        india_rules=india_rules,
         store=_decision_store(),
     )
     decision = manager.evaluate(
@@ -127,28 +171,103 @@ async def evaluate_validated_plan(
 async def queue_risk_approved_plan(
     payload: RiskQueuePlanRequest,
 ) -> dict[str, Any]:
-    """Queue an APPROVED or REDUCED risk decision for mandatory human paper approval."""
+    """Revalidate risk on a fresh portfolio snapshot, then queue for manual paper approval."""
     from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
     if loop is None:
         raise HTTPException(503, "Paper trading loop is not initialized")
 
-    decision = _decision_store().load(payload.decision_id)
-    if decision is None:
+    dec_store = _decision_store()
+    prior_decision = dec_store.load(payload.decision_id)
+    if prior_decision is None:
         raise HTTPException(404, f"Risk decision {payload.decision_id!r} not found")
+    if prior_decision.verdict not in {RiskVerdict.APPROVED, RiskVerdict.REDUCED}:
+        raise HTTPException(
+            400,
+            f"Only APPROVED or REDUCED risk decisions may be queued for approval (got {prior_decision.verdict.value})",
+        )
 
-    plan = _validation_store().load(decision.plan_id)
+    plan = _validation_store().load(prior_decision.plan_id)
     if plan is None:
-        raise HTTPException(404, f"Validated trade plan {decision.plan_id!r} not found")
+        raise HTTPException(404, f"Validated trade plan {prior_decision.plan_id!r} not found")
+
+    # Obtain fresh portfolio snapshot and re-run deterministic Phase 9 risk evaluation before queueing
+    fresh_portfolio = await loop._portfolio_snapshot()
+    risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(loop.config.risk)
+    cb = getattr(loop.risk_engine, "circuit_breaker", None)
+    india_rules = _extract_india_rules(loop)
+
+    constraints = prior_decision.constraints
+    if constraints is None:
+        shortable_set = getattr(loop.broker, "_shortable_markets", set())
+        shortable = plan.market.lower() in shortable_set if shortable_set else False
+        constraints = MarketConstraints(
+            market=plan.market,
+            shortable=shortable,
+            is_fno=_resolve_is_fno(loop, plan, None),
+        )
+
+    manager = PortfolioRiskManager(
+        config=risk_cfg,
+        circuit_breaker=cb,
+        india_rules=india_rules,
+        store=None,
+    )
+    refreshed = manager.evaluate(
+        plan,
+        fresh_portfolio,
+        constraints=constraints,
+        risk_per_trade_pct=prior_decision.requested_risk_per_trade_pct,
+    ).model_copy(update={"decision_id": prior_decision.decision_id})
+
+    if refreshed.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
+        dec_store.save(refreshed)
+        reasons = refreshed.rejection_reasons or refreshed.warnings or [refreshed.summary]
+        loop.state.record_audit(
+            "risk",
+            "warn",
+            f"Blocked queueing for {plan.symbol} after fresh risk revalidation: {refreshed.verdict.value}",
+            metadata={
+                "decision_id": refreshed.decision_id,
+                "plan_id": plan.plan_id,
+            },
+        )
+        raise HTTPException(
+            409,
+            f"Revalidation before queueing returned {refreshed.verdict.value}: "
+            + "; ".join(reasons),
+        )
+
+    if refreshed.approved_quantity > prior_decision.approved_quantity:
+        lot = float(constraints.lot_size) if constraints.lot_size > 0 else 1.0
+        capped_qty = round(min(refreshed.approved_quantity, prior_decision.approved_quantity), 8)
+        capped_qty = round(int(capped_qty // lot) * lot if lot > 1.0 else capped_qty, 8)
+        refreshed = refreshed.model_copy(
+            update={
+                "verdict": RiskVerdict.REDUCED,
+                "approved_quantity": capped_qty,
+                "reduction_reasons": list(
+                    dict.fromkeys(
+                        list(refreshed.reduction_reasons)
+                        + [f"Capped at originally evaluated quantity ({prior_decision.approved_quantity})"]
+                    )
+                ),
+            }
+        )
+
+    dec_store.save(refreshed)
 
     try:
-        order, composite = decision_to_pending_approval_payload(decision, plan)
+        order, composite = decision_to_pending_approval_payload(refreshed, plan)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
     # Re-run existing PreTradeValidator on the exact proposed Order before queuing
-    market_data = {"current_price": float(order.price or 0.0)}
+    market_data = {
+        "current_price": float(order.price or 0.0),
+        "is_fno": bool(refreshed.constraints.is_fno) if refreshed.constraints else False,
+    }
     correlation_id = uuid.uuid4().hex[:8]
     pre_ok, pre_warnings = await loop._validate_order_before_execution(
         order, market_data, correlation_id
@@ -173,7 +292,7 @@ async def queue_risk_approved_plan(
         pending_item = {
             "order": order,
             "composite": composite,
-            "market": decision.market,
+            "market": refreshed.market,
             "correlation_id": correlation_id,
             "created_at": datetime.now(UTC).isoformat(),
         }
@@ -189,7 +308,9 @@ async def queue_risk_approved_plan(
         "manual_approval_required": True,
         "paper_only": True,
         "orders_executed": 0,
-        "decision_id": decision.decision_id,
+        "decision_id": refreshed.decision_id,
+        "evaluated_decision_id": prior_decision.decision_id,
+        "verdict": refreshed.verdict.value,
         "plan_id": plan.plan_id,
         "symbol": order.symbol,
         "side": order.side.value,
