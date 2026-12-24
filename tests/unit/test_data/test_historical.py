@@ -1,6 +1,7 @@
 """Tests for historical OHLCV normalization, resampling and persistence."""
 
 from datetime import UTC, datetime, timedelta
+from dataclasses import replace
 
 import pytest
 
@@ -50,8 +51,9 @@ def test_resample_aggregates_ohlcv_without_inventing_missing_bars():
 def test_resample_rejects_invalid_mixed_source_and_non_multiple_timeframe():
     with pytest.raises(ValueError, match="one symbol, source"):
         resample_ohlcv([_bar(0), _bar(5, source="other")], "15m")
+    # 5m -> 1h is a valid multiple; 2m -> 5m is not.
     with pytest.raises(ValueError, match="multiple"):
-        resample_ohlcv([_bar(0)], "1h")
+        resample_ohlcv([replace(_bar(0), timeframe="2m")], "5m")
 
 
 def test_resample_supports_utc_calendar_buckets():
@@ -112,3 +114,21 @@ def test_store_rejects_naive_ranges(tmp_path):
         store.load(
             "AAPL", "5m", datetime(2026, 1, 1), datetime(2026, 1, 2)
         )
+
+
+def test_resample_daily_bars_into_weekly_and_monthly_buckets():
+    daily = [
+        replace(_bar(0), timestamp=datetime(2026, 1, day, tzinfo=UTC),
+                timeframe="1d", open=100, high=102, low=98, close=101, volume=10)
+        for day in (5, 6, 7)
+    ]
+    weekly = resample_ohlcv(daily, "1w")
+    monthly = resample_ohlcv(daily, "1M")
+    assert len(weekly) == len(monthly) == 1
+    assert weekly[0].volume == monthly[0].volume == 30
+
+
+def test_store_refuses_prefixed_deriv_source(tmp_path):
+    store = HistoricalBarStore(tmp_path / "bars.sqlite3")
+    with pytest.raises(ValueError, match="prohibit durable raw-bar storage"):
+        store.save([replace(_bar(0), source="deriv:frxXAUUSD")])
