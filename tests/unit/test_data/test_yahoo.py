@@ -185,3 +185,45 @@ async def test_yahoo_localizes_naive_us_equity_candles_to_new_york_time(monkeypa
 
     assert len(bars) == 1
     assert bars[0].timestamp == datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_yahoo_localizes_naive_us_equity_candles_to_utc(monkeypatch):
+    frame = pd.DataFrame(
+        {"Open": [100.0], "High": [101.0], "Low": [99.0],
+         "Close": [100.5], "Volume": [1000.0]},
+        index=pd.DatetimeIndex(["2026-01-05 09:30:00"]),
+    )
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+    bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+        "AAPL", "1h", datetime(2026, 1, 5, 14, 0, tzinfo=UTC),
+        datetime(2026, 1, 5, 16, 0, tzinfo=UTC))
+    assert len(bars) == 1
+    assert bars[0].timestamp == datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_yahoo_rejects_unknown_timeframe_instead_of_fetching_daily(monkeypatch):
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    with pytest.raises(ValueError, match="Unsupported Yahoo timeframe"):
+        await yahoo.YahooFinanceAdapter().get_ohlcv(
+            "AAPL", "2h", datetime(2026, 1, 5, tzinfo=UTC),
+            datetime(2026, 1, 6, tzinfo=UTC))
+
+
+@pytest.mark.asyncio
+async def test_yahoo_4h_start_inside_bucket_does_not_return_partial_candle(monkeypatch):
+    index = pd.date_range("2026-01-05 14:30:00+00:00", periods=5, freq="1h")
+    frame = pd.DataFrame(
+        {"Open": [100,101,102,103,104], "High": [101,102,103,104,105],
+         "Low": [99,100,101,102,103], "Close": [100,101,102,103,104],
+         "Volume": [10,20,30,40,50]}, index=index)
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+    bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+        "AAPL", "4h", datetime(2026, 1, 5, 16, 30, tzinfo=UTC),
+        datetime(2026, 1, 5, 22, 0, tzinfo=UTC))
+    assert len(bars) == 1
+    assert bars[0].timestamp == datetime(2026, 1, 5, 18, 30, tzinfo=UTC)
+    assert bars[0].open == 104
