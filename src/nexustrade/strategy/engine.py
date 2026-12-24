@@ -95,12 +95,22 @@ class YAMLStrategy(StrategyInterface):
 
 
 class StrategyEngine:
-    """Manages strategy loading, hot-reload, and evaluation."""
+    """Manages strategy loading, hot-reload, evaluation, and per-strategy state."""
 
     def __init__(self, registry: StrategyRegistry | None = None) -> None:
         self._registry = registry or StrategyRegistry.default()
         self._strategies: dict[str, YAMLStrategy | BaseStrategy] = {}
         self._file_mtimes: dict[str, float] = {}
+        # Keep signal state between evaluations; otherwise each call starts flat
+        # and can emit the same entry repeatedly for an unchanged setup.
+        self._states: dict[str, StrategyState] = {}
+
+    def reset_state(self, name: str | None = None) -> None:
+        """Reset one strategy's signal state, or all states when name is omitted."""
+        if name is None:
+            self._states.clear()
+        else:
+            self._states.pop(name, None)
 
     def _build_strategy(self, definition: StrategyDefinition) -> YAMLStrategy | BaseStrategy:
         if definition.strategy_type:
@@ -113,6 +123,7 @@ class StrategyEngine:
         definition = parse_strategy(path)
         strategy = self._build_strategy(definition)
         self._strategies[definition.name] = strategy
+        self._states.pop(definition.name, None)
         self._file_mtimes[definition.name] = os.path.getmtime(path)
         logger.info("Loaded strategy: %s", definition.name)
         return strategy
@@ -123,11 +134,13 @@ class StrategyEngine:
         """Load a strategy from a pre-parsed definition."""
         strategy = self._build_strategy(definition)
         self._strategies[definition.name] = strategy
+        self._states.pop(definition.name, None)
         return strategy
 
     def register_strategy(self, strategy: YAMLStrategy | BaseStrategy) -> None:
         """Register an already-constructed strategy instance."""
         self._strategies[strategy.name] = strategy
+        self._states.pop(strategy.name, None)
 
     def get_strategy(self, name: str) -> YAMLStrategy | BaseStrategy | None:
         return self._strategies.get(name)
@@ -137,7 +150,12 @@ class StrategyEngine:
         context: MarketContext,
         signals: list[AgentSignal],
     ) -> dict[str, bool]:
-        """Evaluate all loaded strategies for entry."""
+        """Evaluate all loaded strategies for entry.
+
+        Built-in strategies retain their state across calls so a continuing setup
+        does not repeatedly emit entry signals. State is reset when a strategy is
+        reloaded/re-registered or explicitly through :meth:`reset_state`.
+        """
         out: dict[str, bool] = {}
         for name, strategy in self._strategies.items():
             if isinstance(strategy, BaseStrategy):
@@ -150,7 +168,12 @@ class StrategyEngine:
                     if strategy.config.higher_timeframe
                     else None
                 )
-                sig = strategy.evaluate_bar(bars, higher_timeframe_bars=htf_bars)
+                state = self._states.setdefault(name, StrategyState())
+                sig = strategy.evaluate_bar(
+                    bars,
+                    higher_timeframe_bars=htf_bars,
+                    state=state,
+                )
                 out[name] = sig.action in {
                     StrategyAction.ENTRY_LONG,
                     StrategyAction.ENTRY_SHORT,
