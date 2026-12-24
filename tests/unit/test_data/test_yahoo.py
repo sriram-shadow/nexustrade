@@ -23,7 +23,7 @@ async def test_get_ohlcv_filters_bars_outside_exact_requested_window(monkeypatch
         start - timedelta(minutes=1),
         start + timedelta(minutes=30),
         end + timedelta(minutes=1),
-    ])
+    ], utc=True)
     frame = pd.DataFrame(
         {
             "Open": [100.0, 101.0, 102.0],
@@ -162,3 +162,26 @@ async def test_yahoo_4h_bars_are_resampled_from_hourly_with_us_session_alignment
     assert bars[0].close == 103.5
     assert bars[0].volume == 100.0
     assert bars[1].timestamp == datetime(2026, 1, 5, 18, 30, tzinfo=UTC)
+
+
+
+@pytest.mark.asyncio
+async def test_yahoo_localizes_naive_us_equity_candles_to_new_york_time(monkeypatch):
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0], "High": [101.0], "Low": [99.0],
+            "Close": [100.5], "Volume": [1000.0],
+        },
+        index=pd.DatetimeIndex(["2026-01-05 09:30:00"]),
+    )
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+
+    bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+        "AAPL", "1h",
+        datetime(2026, 1, 5, 14, 0, tzinfo=UTC),
+        datetime(2026, 1, 5, 16, 0, tzinfo=UTC),
+    )
+
+    assert len(bars) == 1
+    assert bars[0].timestamp == datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
