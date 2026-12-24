@@ -20,14 +20,17 @@ from nexustrade.committee import (
     CommitteeRole,
     CommitteeVerdict,
     EvaluationStore,
+    HistoricalDataUnavailableError,
     ProviderReliabilityTracker,
     build_evidence_packet,
-    build_standard_historical_cases,
+    build_historical_cases_from_store,
+    build_synthetic_benchmark_cases,
     default_four_agent_members,
     parse_structured_opinion,
 )
 from nexustrade.core.config import LLMConfig, LLMProviderConfig
 from nexustrade.core.models import OHLCV, CompositeSignal, PortfolioState, SignalDirection
+from nexustrade.data.historical import HistoricalBarStore
 from nexustrade.llm.router import FAST, LLMCompletionResult, LLMRouter
 from nexustrade.risk.circuit_breaker import CircuitBreaker
 from nexustrade.risk.engine import RiskEngine
@@ -100,13 +103,24 @@ class _ScriptedRouter:
         channel: str = FAST,
         agent_overrides: dict | None = None,
         allow_fallback: bool = False,
+        provider: str | None = None,
         **kwargs,
     ) -> LLMCompletionResult:
         model = (agent_overrides or {}).get("model", "mock-default")
-        provider = (agent_overrides or {}).get("provider", "freellmapi")
-        record = {"model": model, "provider": provider, "channel": channel, "prompt": messages[-1]["content"]}
+        resolved_provider = provider or (agent_overrides or {}).get("provider") or "freellmapi"
+        record = {
+            "model": model,
+            "provider": resolved_provider,
+            "channel": channel,
+            "prompt": messages[-1]["content"],
+        }
         self.calls.append(record)
-        return await self._handler(model=model, provider=provider, prompt=messages[-1]["content"], call_num=len(self.calls))
+        return await self._handler(
+            model=model,
+            provider=resolved_provider,
+            prompt=messages[-1]["content"],
+            call_num=len(self.calls),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -376,14 +390,126 @@ async def test_llm_router_usage_tracking_does_not_estimate_missing_usage():
     assert real_res.total_tokens == 400
 
 
+@pytest.mark.asyncio
+async def test_multi_provider_routing_uses_configured_endpoints_and_preserves_identity():
+    """Two+ agents pointing to distinct providers route to their own keys/endpoints."""
+    llm_cfg = LLMConfig(
+        mode="cloud",
+        fast=LLMProviderConfig(
+            provider="openai",
+            model="qwen3.8-27b",
+            api_key="key-openai-gateway",
+            base_url="http://gateway.local/v1",
+        ),
+        deep=LLMProviderConfig(
+            provider="anthropic",
+            model="claude-sonnet-4-20250514",
+            api_key="key-anthropic-direct",
+        ),
+        fallbacks=[
+            LLMProviderConfig(
+                provider="groq",
+                model="llama-3.3-70b-versatile",
+                api_key="key-groq-fallback",
+            )
+        ],
+    )
+    router = LLMRouter(
+        llm_cfg,
+        named_providers={
+            "deepseek": LLMProviderConfig(
+                provider="deepseek",
+                model="deepseek-chat",
+                api_key="key-deepseek",
+            )
+        },
+    )
+    router._litellm_available = True
+    captured_calls: list[dict] = []
+
+    async def fake_raw(params, messages):
+        captured_calls.append(dict(params))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=_json_opinion("BUY", 0.8)))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+    router._call_llm_raw = fake_raw  # type: ignore[method-assign]
+
+    start = datetime(2025, 3, 1, 0, 0, tzinfo=UTC)
+    bars = _make_bars([100.0 + i for i in range(35)], symbol="AAPL", timeframe="1d", start=start)
+    evidence = build_evidence_packet(
+        case_id="multi_prov",
+        symbol="AAPL",
+        market="us_equity",
+        bars_by_timeframe={"1d": bars},
+        as_of=start + timedelta(days=40),
+    )
+    members = [
+        AgentMemberConfig(agent_name="warren_buffett", role=CommitteeRole.FUNDAMENTAL_VALUE, provider="openai", model="qwen3.8-27b"),
+        AgentMemberConfig(agent_name="technical_analyst", role=CommitteeRole.TECHNICAL_ANALYSIS, provider="anthropic", model="claude-sonnet-4-20250514"),
+        AgentMemberConfig(agent_name="stanley_druckenmiller", role=CommitteeRole.MOMENTUM_TREND, provider="deepseek", model="deepseek-chat"),
+        AgentMemberConfig(agent_name="trade_quality_analyst", role=CommitteeRole.RISK_CHALLENGE, provider="openai", model="gpt-override"),
+    ]
+
+    decision = await AICommittee(router, config=CommitteeConfig(agents=members)).evaluate(evidence)
+    assert decision.valid_agent_count == 4
+
+    by_model = {c["model"]: c for c in captured_calls}
+    assert by_model["qwen3.8-27b"]["api_key"] == "key-openai-gateway"
+    assert by_model["qwen3.8-27b"]["api_base"] == "http://gateway.local/v1"
+    assert by_model["claude-sonnet-4-20250514"]["api_key"] == "key-anthropic-direct"
+    assert "api_base" not in by_model["claude-sonnet-4-20250514"]
+    assert by_model["deepseek/deepseek-chat"]["api_key"] == "key-deepseek"
+    assert by_model["gpt-override"]["api_key"] == "key-openai-gateway"
+
+    # Unconfigured provider must fail cleanly, never silently route to another provider
+    with pytest.raises(ValueError, match="not configured"):
+        await router.complete_with_metadata([{"role": "user", "content": "hi"}], provider="unconfigured_xyz")
+
+    # Fallback must preserve actual fallback handler identity, never primary label
+    async def fail_anthropic_use_groq(params, messages):
+        if params.get("api_key") == "key-anthropic-direct":
+            raise RuntimeError("Anthropic unavailable")
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=_json_opinion("HOLD", 0.6)))],
+            usage=None,
+        )
+
+    router._call_llm_raw = fail_anthropic_use_groq  # type: ignore[method-assign]
+    fb_res = await router.complete_with_metadata(
+        [{"role": "user", "content": "hi"}],
+        provider="anthropic",
+        allow_fallback=True,
+    )
+    assert fb_res.used_fallback is True
+    assert fb_res.provider == "groq"
+
+    # And AICommittee records fallback_used + actual fallback provider identity
+    fb_members = [
+        AgentMemberConfig(agent_name="warren_buffett", role=CommitteeRole.FUNDAMENTAL_VALUE, provider="anthropic", model="claude-sonnet-4-20250514"),
+        AgentMemberConfig(agent_name="technical_analyst", role=CommitteeRole.TECHNICAL_ANALYSIS, provider="groq", model="llama-3.3-70b-versatile"),
+        AgentMemberConfig(agent_name="stanley_druckenmiller", role=CommitteeRole.MOMENTUM_TREND, provider="groq", model="llama-3.3-70b-versatile"),
+        AgentMemberConfig(agent_name="trade_quality_analyst", role=CommitteeRole.RISK_CHALLENGE, provider="groq", model="llama-3.3-70b-versatile"),
+    ]
+    fb_dec = await AICommittee(
+        router, config=CommitteeConfig(agents=fb_members, allow_fallback=True)
+    ).evaluate(evidence)
+    wb_op = next(o for o in fb_dec.opinions if o.agent_name == "warren_buffett")
+    assert wb_op.fallback_used is True
+    assert wb_op.fallback_from_provider == "anthropic"
+    assert wb_op.provider == "groq"
+
+
 # ---------------------------------------------------------------------------
-# 4. Repeatable Evaluation, Persistence, Model Comparison & API
+# 4. Synthetic vs Real Historical Evaluation, Persistence, Comparison & API
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_historical_evaluation_persistence_and_model_comparison(tmp_path: Path):
-    cases = build_standard_historical_cases()
+async def test_synthetic_archetype_evaluation_persistence_and_labeling(tmp_path: Path):
+    cases = build_synthetic_benchmark_cases()
+    assert all(c.data_origin == "synthetic_archetype" for c in cases)
     assert [c.label for c in cases] == [
         "bullish",
         "bearish",
@@ -397,9 +523,9 @@ async def test_historical_evaluation_persistence_and_model_comparison(tmp_path: 
         pkt = json.loads(prompt.split("Evidence JSON: ", 1)[1].split("\nReturn ONLY", 1)[0])
         if pkt["evidence_quality"] == "insufficient":
             txt = _json_opinion("INSUFFICIENT_DATA", 0.9, supporting=[], risks=["No candles"], invalidations=[])
-        elif pkt["case_id"] == "case_bullish":
+        elif pkt["case_id"] == "synth_bullish":
             txt = _json_opinion("BUY", 0.8)
-        elif pkt["case_id"] == "case_bearish":
+        elif pkt["case_id"] == "synth_bearish":
             txt = _json_opinion("SELL", 0.8)
         else:
             txt = _json_opinion("HOLD", 0.7)
@@ -441,6 +567,9 @@ async def test_historical_evaluation_persistence_and_model_comparison(tmp_path: 
         repeats_per_case=1,
     )
 
+    assert rep_a.data_origin == "synthetic_archetype"
+    assert "self-assessed" in rep_a.confidence_note.lower()
+    assert "not claimed" in rep_a.evaluation_scope_note.lower()
     assert rep_a.consistent_case_rate == 1.0
     assert rep_a.verdict_distribution.get("BUY") == 1
     assert rep_a.verdict_distribution.get("SELL") == 1
@@ -451,10 +580,121 @@ async def test_historical_evaluation_persistence_and_model_comparison(tmp_path: 
 
     reloaded = store.load(rep_a.evaluation_id)
     assert reloaded is not None and reloaded.evaluation_id == rep_a.evaluation_id
-    assert len(store.list_reports()) == 2
+    assert len(store.list_reports(data_origin="synthetic_archetype")) == 2
+    assert store.list_reports(data_origin="real_historical") == []
 
     exported = CommitteeEvaluator.export_report_json(rep_a, tmp_path / "export.json")
     assert exported.exists()
+
+
+@pytest.mark.asyncio
+async def test_real_historical_store_evaluation_and_profile_comparison(tmp_path: Path):
+    hist_store = HistoricalBarStore(tmp_path / "hist.sqlite3")
+
+    # Empty store must fail clearly — NEVER substitute synthetic data
+    with pytest.raises(HistoricalDataUnavailableError):
+        build_historical_cases_from_store(hist_store)
+
+    # Save genuine historical bars into Phase 2 SQLite store across multiple markets & timeframes
+    start = datetime(2025, 1, 2, 0, 0, tzinfo=UTC)
+    aapl_1d = [
+        dataclasses_bar := OHLCV(
+            symbol="AAPL",
+            timestamp=start + timedelta(days=i),
+            open=180.0 + i * 0.5,
+            high=181.5 + i * 0.5,
+            low=179.0 + i * 0.5,
+            close=180.8 + i * 0.5,
+            volume=1_000_000.0,
+            timeframe="1d",
+            source="yahoo",
+        )
+        for i in range(40)
+    ]
+    aapl_1h = [
+        OHLCV(
+            symbol="AAPL",
+            timestamp=start + timedelta(days=35) + timedelta(hours=i),
+            open=197.0 + i * 0.2,
+            high=198.0 + i * 0.2,
+            low=196.5 + i * 0.2,
+            close=197.5 + i * 0.2,
+            volume=200_000.0,
+            timeframe="1h",
+            source="yahoo",
+        )
+        for i in range(30)
+    ]
+    infy_1d = [
+        OHLCV(
+            symbol="INFY.NS",
+            timestamp=start + timedelta(days=i),
+            open=1500.0 - i * 3.0,
+            high=1505.0 - i * 3.0,
+            low=1495.0 - i * 3.0,
+            close=1498.0 - i * 3.0,
+            volume=500_000.0,
+            timeframe="1d",
+            source="openalgo",
+        )
+        for i in range(40)
+    ]
+    hist_store.save(aapl_1d + aapl_1h + infy_1d)
+
+    cases = build_historical_cases_from_store(hist_store, min_candles=20)
+    assert len(cases) == 2
+    assert all(c.data_origin == "real_historical" for c in cases)
+    # Fundamentals were not supplied -> NEVER fabricated!
+    assert all("fundamentals_not_supplied" in c.evidence.missing_fields for c in cases)
+    aapl_case = next(c for c in cases if c.symbol == "AAPL")
+    assert set(aapl_case.timeframes) == {"1h", "1d"}
+    assert aapl_case.sources == ["yahoo"]
+
+    eval_store = EvaluationStore(tmp_path / "evals.sqlite3")
+    evaluator = CommitteeEvaluator(store=eval_store)
+
+    async def h_fast(*, model, provider, prompt, call_num):
+        return LLMCompletionResult(
+            content=_json_opinion("HOLD", 0.65), provider=provider, model=model, channel="fast", latency_ms=10.0,
+            input_tokens=100, output_tokens=30, total_tokens=130, usage_available=True,
+        )
+
+    async def h_alt(*, model, provider, prompt, call_num):
+        return LLMCompletionResult(
+            content=_json_opinion("HOLD", 0.70), provider=provider, model=model, channel="fast", latency_ms=12.0,
+            input_tokens=110, output_tokens=35, total_tokens=145, usage_available=True,
+        )
+
+    comp = await evaluator.compare_profiles(
+        profiles={
+            "model_set_1": (
+                _ScriptedRouter(h_fast),
+                CommitteeConfig(
+                    agents=[
+                        AgentMemberConfig(agent_name=m.agent_name, role=m.role, provider="p1", model="m1")
+                        for m in default_four_agent_members()
+                    ]
+                ),
+            ),
+            "model_set_2": (
+                _ScriptedRouter(h_alt),
+                CommitteeConfig(
+                    agents=[
+                        AgentMemberConfig(agent_name=m.agent_name, role=m.role, provider="p2", model="m2")
+                        for m in default_four_agent_members()
+                    ]
+                ),
+            ),
+        },
+        cases=cases,
+        repeats_per_case=2,
+    )
+    assert comp.data_origin == "real_historical"
+    assert comp.available_symbols == ["AAPL", "INFY.NS"]
+    assert set(comp.available_timeframes) == {"1h", "1d"}
+    assert comp.profiles["model_set_1"].evidence_fingerprint == comp.profiles["model_set_2"].evidence_fingerprint
+    assert comp.unanimous_profile_agreement_rate == 1.0
+    assert len(eval_store.list_reports(data_origin="real_historical")) == 2
 
 
 def test_committee_api_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -462,8 +702,10 @@ def test_committee_api_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     from nexustrade.web.api import agents as agents_api
     from nexustrade.web.app import app
 
-    store = EvaluationStore(tmp_path / "api_evals.sqlite3")
-    monkeypatch.setattr(agents_api, "_evaluation_store", lambda: store)
+    eval_store = EvaluationStore(tmp_path / "api_evals.sqlite3")
+    hist_store = HistoricalBarStore(tmp_path / "api_hist.sqlite3")
+    monkeypatch.setattr(agents_api, "_evaluation_store", lambda: eval_store)
+    monkeypatch.setattr(agents_api, "_historical_store", lambda: hist_store)
 
     async def ok_handler(*, model, provider, prompt, call_num):
         return LLMCompletionResult(
@@ -474,16 +716,56 @@ def test_committee_api_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     monkeypatch.setattr(paper_loop_mod, "get_running_loop", lambda: fake_loop)
 
     client = TestClient(app)
-    resp = client.post("/agents/committee/benchmark", json={"profile_name": "api_test", "repeats_per_case": 1})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["advisory_only"] is True
-    assert body["risk_engine_final_veto"] is True
-    assert body["case_count"] == 5
+    # 1. Default real historical mode fails clearly with 404 when no historical bars exist
+    empty_resp = client.post(
+        "/agents/committee/benchmark",
+        json={"profile_name": "api_hist_missing", "data_source": "historical_store"},
+    )
+    assert empty_resp.status_code == 404
 
-    listing = client.get("/agents/committee/evaluations")
-    assert listing.status_code == 200
-    assert len(listing.json()) == 1
+    # 2. Explicit synthetic archetype mode runs and labels data_origin cleanly
+    synth_resp = client.post(
+        "/agents/committee/benchmark",
+        json={
+            "profile_name": "api_synth",
+            "data_source": "synthetic_archetype",
+            "repeats_per_case": 1,
+        },
+    )
+    assert synth_resp.status_code == 200
+    synth_body = synth_resp.json()
+    assert synth_body["data_origin"] == "synthetic_archetype"
+    assert synth_body["advisory_only"] is True
+    assert synth_body["risk_engine_final_veto"] is True
+    assert synth_body["case_count"] == 5
+
+    # 3. Populate historical store and verify real_historical benchmark executes
+    start = datetime(2025, 2, 1, tzinfo=UTC)
+    hist_store.save([
+        OHLCV(
+            symbol="AAPL",
+            timestamp=start + timedelta(days=i),
+            open=190.0 + i * 0.4,
+            high=191.0 + i * 0.4,
+            low=189.0 + i * 0.4,
+            close=190.5 + i * 0.4,
+            volume=500_000.0,
+            timeframe="1d",
+            source="yahoo",
+        )
+        for i in range(30)
+    ])
+    hist_resp = client.post(
+        "/agents/committee/benchmark",
+        json={"profile_name": "api_real_hist", "data_source": "historical_store"},
+    )
+    assert hist_resp.status_code == 200
+    assert hist_resp.json()["data_origin"] == "real_historical"
+
+    real_only = client.get("/agents/committee/evaluations", params={"data_origin": "real_historical"})
+    assert real_only.status_code == 200
+    assert len(real_only.json()) == 1
+    assert real_only.json()[0]["profile_name"] == "api_real_hist"
 
 
 # ---------------------------------------------------------------------------

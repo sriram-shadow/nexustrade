@@ -505,6 +505,17 @@ class AICommittee:
         return self._tracker
 
     def _resolve_provider_model(self, member: AgentMemberConfig) -> tuple[str, str]:
+        resolve_cfg = getattr(self._llm_router, "resolve_provider_config", None)
+        if callable(resolve_cfg) and member.provider:
+            try:
+                resolved = resolve_cfg(
+                    channel=member.channel,
+                    provider=member.provider,
+                    model=member.model or None,
+                )
+                return resolved.provider, member.model or resolved.model
+            except Exception:
+                return member.provider, member.model or "unknown"
         get_ch = getattr(self._llm_router, "get_channel_config", None)
         ch_cfg = get_ch(member.channel) if callable(get_ch) else None
         provider = (
@@ -563,22 +574,28 @@ class AICommittee:
             t0 = time.perf_counter()
             try:
                 complete_meta = getattr(self._llm_router, "complete_with_metadata", None)
+                call_kwargs: dict[str, Any] = {
+                    "messages": messages,
+                    "channel": member.channel,
+                    "agent_overrides": overrides or None,
+                    "allow_fallback": self._config.allow_fallback,
+                    "response_format": {"type": "json_object"},
+                }
+                if member.provider:
+                    call_kwargs["provider"] = member.provider
+
                 if callable(complete_meta):
-                    coro = complete_meta(
-                        messages=messages,
-                        channel=member.channel,
-                        agent_overrides=overrides or None,
-                        allow_fallback=self._config.allow_fallback,
-                        response_format={"type": "json_object"},
-                    )
+                    try:
+                        coro = complete_meta(**call_kwargs)
+                    except TypeError:
+                        call_kwargs.pop("provider", None)
+                        coro = complete_meta(**call_kwargs)
                 else:
-                    coro = self._llm_router.complete(
-                        messages=messages,
-                        channel=member.channel,
-                        agent_overrides=overrides or None,
-                        allow_fallback=self._config.allow_fallback,
-                        response_format={"type": "json_object"},
-                    )
+                    try:
+                        coro = self._llm_router.complete(**call_kwargs)
+                    except TypeError:
+                        call_kwargs.pop("provider", None)
+                        coro = self._llm_router.complete(**call_kwargs)
 
                 raw_resp = await asyncio.wait_for(
                     coro, timeout=self._config.timeout_seconds
@@ -586,14 +603,15 @@ class AICommittee:
                 call_ms = (time.perf_counter() - t0) * 1000.0
                 total_latency_ms += call_ms
 
+                used_fallback = False
+                fallback_from: str | None = None
                 if isinstance(raw_resp, LLMCompletionResult):
                     content = raw_resp.content
-                    if raw_resp.used_fallback:
-                        resp_provider = raw_resp.provider or provider
-                        resp_model = raw_resp.model or model
-                    else:
-                        resp_provider = member.provider or raw_resp.provider or provider
-                        resp_model = member.model or raw_resp.model or model
+                    resp_provider = raw_resp.provider or provider
+                    resp_model = raw_resp.model or model
+                    used_fallback = raw_resp.used_fallback
+                    if used_fallback and resp_provider != provider:
+                        fallback_from = provider
                     usage = TokenUsage(
                         input_tokens=raw_resp.input_tokens,
                         output_tokens=raw_resp.output_tokens,
@@ -603,8 +621,11 @@ class AICommittee:
                     call_ms = raw_resp.latency_ms or call_ms
                 elif isinstance(raw_resp, dict) and "content" in raw_resp:
                     content = str(raw_resp["content"])
-                    resp_provider = member.provider or str(raw_resp.get("provider") or provider)
-                    resp_model = member.model or str(raw_resp.get("model") or model)
+                    resp_provider = str(raw_resp.get("provider") or provider)
+                    resp_model = str(raw_resp.get("model") or model)
+                    used_fallback = bool(raw_resp.get("used_fallback", False))
+                    if used_fallback and resp_provider != provider:
+                        fallback_from = provider
                     raw_u = raw_resp.get("usage")
                     if isinstance(raw_u, dict):
                         inp = raw_u.get("input_tokens", raw_u.get("prompt_tokens"))
@@ -652,6 +673,8 @@ class AICommittee:
                     role=member.role,
                     provider=resp_provider,
                     model=resp_model,
+                    fallback_used=used_fallback,
+                    fallback_from_provider=fallback_from,
                     status=AgentCallStatus.SUCCEEDED,
                     verdict=verdict,
                     confidence=conf,

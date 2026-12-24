@@ -178,9 +178,14 @@ class AgentOpinion(BaseModel):
     role: CommitteeRole
     provider: str
     model: str
+    fallback_used: bool = False
+    fallback_from_provider: str | None = None
     status: AgentCallStatus
     verdict: CommitteeVerdict | None = None
     confidence: float | None = None
+    confidence_note: str = (
+        "Model-reported/self-assessed confidence; not calibrated against historical outcomes."
+    )
     supporting_evidence: list[str] = Field(default_factory=list)
     risks: list[str] = Field(default_factory=list)
     invalidation_conditions: list[str] = Field(default_factory=list)
@@ -225,6 +230,9 @@ class CommitteeDecision(BaseModel):
     as_of: datetime
     verdict: CommitteeVerdict
     confidence: float
+    confidence_note: str = (
+        "Aggregated from model-reported self-assessed confidences; not calibrated accuracy."
+    )
     consensus_ratio: float
     valid_agent_count: int
     failed_agent_count: int

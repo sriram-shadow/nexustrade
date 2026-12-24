@@ -258,3 +258,29 @@ class HistoricalBarStore:
             timeframe=row["timeframe"], source=row["source"],
             metadata=json.loads(row["metadata"]),
         ) for row in rows]
+
+    def list_available_series(self) -> list[dict[str, object]]:
+        """Summarize stored historical (symbol, timeframe, source) series."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT symbol, timeframe, source,
+                       MIN(timestamp) AS first_ts,
+                       MAX(timestamp) AS last_ts,
+                       COUNT(*) AS bar_count
+                FROM historical_bars
+                GROUP BY symbol, timeframe, source
+                ORDER BY symbol ASC, timeframe ASC, source ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "symbol": row["symbol"],
+                "timeframe": row["timeframe"],
+                "source": row["source"],
+                "start": datetime.fromisoformat(row["first_ts"]).astimezone(UTC),
+                "end": datetime.fromisoformat(row["last_ts"]).astimezone(UTC),
+                "bar_count": int(row["bar_count"]),
+            }
+            for row in rows
+        ]

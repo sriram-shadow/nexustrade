@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -75,7 +76,11 @@ class LLMRouter:
     Supports per-agent overrides and fallback chains.
     """
 
-    def __init__(self, config: LLMConfig) -> None:
+    def __init__(
+        self,
+        config: LLMConfig,
+        named_providers: Mapping[str, LLMProviderConfig] | None = None,
+    ) -> None:
         self._config = config
         self._channels: dict[str, LLMProviderConfig] = {
             FAST: config.fast,
@@ -83,8 +88,62 @@ class LLMRouter:
         }
         if config.vision:
             self._channels[VISION] = config.vision
-        self._fallbacks = config.fallbacks
+        self._fallbacks = list(config.fallbacks)
+        self._named_providers: dict[str, LLMProviderConfig] = {
+            k.strip().lower(): v for k, v in (named_providers or {}).items()
+        }
         self._litellm_available = self._check_litellm()
+
+    def resolve_provider_config(
+        self,
+        *,
+        channel: str = FAST,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> LLMProviderConfig:
+        """Select a genuinely configured provider endpoint/credentials or raise.
+
+        Never silently substitutes another provider when an explicit provider
+        name is requested but not configured.
+        """
+        if not provider or not provider.strip():
+            return self._channels.get(channel) or self._channels[FAST]
+
+        target = provider.strip().lower()
+        candidates: list[LLMProviderConfig] = []
+
+        ch_cfg = self._channels.get(channel)
+        if ch_cfg is not None and ch_cfg.provider.strip().lower() == target:
+            candidates.append(ch_cfg)
+
+        for key, named_cfg in self._named_providers.items():
+            if key == target or named_cfg.provider.strip().lower() == target:
+                candidates.append(named_cfg)
+
+        for cfg in self._channels.values():
+            if cfg.provider.strip().lower() == target and cfg not in candidates:
+                candidates.append(cfg)
+
+        for fb in self._fallbacks:
+            if fb.provider.strip().lower() == target and fb not in candidates:
+                candidates.append(fb)
+
+        if not candidates:
+            configured = sorted(
+                {c.provider for c in self._channels.values()}
+                | {c.provider for c in self._fallbacks}
+                | set(self._named_providers.keys())
+            )
+            raise ValueError(
+                f"Requested LLM provider {provider!r} is not configured. "
+                f"Configured providers: {configured}"
+            )
+
+        if model:
+            for cand in candidates:
+                if cand.model == model:
+                    return cand
+        return candidates[0]
 
     def _check_litellm(self) -> bool:
         try:
@@ -119,6 +178,7 @@ class LLMRouter:
         channel: str = FAST,
         agent_overrides: dict[str, Any] | None = None,
         allow_fallback: bool = True,
+        provider: str | None = None,
         **kwargs: Any,
     ) -> str:
         """Send a completion request and return response text (legacy compatible)."""
@@ -127,6 +187,7 @@ class LLMRouter:
             channel=channel,
             agent_overrides=agent_overrides,
             allow_fallback=allow_fallback,
+            provider=provider,
             **kwargs,
         )
         return res.content
@@ -137,12 +198,14 @@ class LLMRouter:
         channel: str = FAST,
         agent_overrides: dict[str, Any] | None = None,
         allow_fallback: bool = True,
+        provider: str | None = None,
         **kwargs: Any,
     ) -> LLMCompletionResult:
         """Send a completion request and capture actual latency & reported token usage."""
-        provider_config = self._channels.get(channel)
-        if not provider_config:
-            provider_config = self._channels[FAST]
+        req_model = str((agent_overrides or {}).get("model", "") or "")
+        provider_config = self.resolve_provider_config(
+            channel=channel, provider=provider, model=req_model or None
+        )
 
         params = self._build_params(provider_config, agent_overrides, **kwargs)
         model_label = str(params.get("model", provider_config.model))
@@ -160,10 +223,10 @@ class LLMRouter:
                 used_fallback=False,
             )
         except Exception as e:
-            logger.warning("Primary LLM (%s) failed: %s", channel, e)
+            logger.warning("Primary LLM (%s/%s) failed: %s", provider_config.provider, channel, e)
             if not allow_fallback:
                 raise RuntimeError(
-                    f"Primary LLM provider failed for channel '{channel}': {e}"
+                    f"Primary LLM provider '{provider_config.provider}' failed for channel '{channel}': {e}"
                 ) from e
 
         for fallback_config in self._fallbacks:
@@ -184,7 +247,7 @@ class LLMRouter:
                     used_fallback=True,
                 )
             except Exception as e:
-                logger.warning("Fallback LLM (%s) failed: %s", fallback_config.model, e)
+                logger.warning("Fallback LLM (%s/%s) failed: %s", fallback_config.provider, fallback_config.model, e)
 
         raise RuntimeError(f"All LLM providers failed for channel '{channel}'")
 
@@ -249,9 +312,16 @@ class LLMRouter:
         if config.base_url:
             params["api_base"] = config.base_url
 
-        # Apply overrides
+        # Apply overrides (never overwrite provider credentials with wrong prefix)
         if overrides:
-            params.update(overrides)
+            clean_overrides = {k: v for k, v in overrides.items() if k != "provider"}
+            params.update(clean_overrides)
+            if "model" in clean_overrides and isinstance(clean_overrides["model"], str):
+                raw_m = clean_overrides["model"].strip()
+                if raw_m and "/" not in raw_m:
+                    params["model"] = self._get_model_string(
+                        config.model_copy(update={"model": raw_m})
+                    )
         params.update(kwargs)
 
         return params
