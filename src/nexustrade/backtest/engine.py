@@ -43,7 +43,7 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """Replay one symbol with next-bar-open fills, fees, and slippage.
+    """Replay one symbol with next-bar-open fills, fees, spread, and slippage.
 
     Strategy callbacks observe each completed bar and may return buy, sell,
     or None. Signals fill at the following bar's open, never at the close
@@ -56,11 +56,13 @@ class BacktestEngine:
         initial_capital: float = 100000.0,
         commission_pct: float = 0.001,
         slippage_pct: float = 0.001,
+        spread_pct: float = 0.0,
     ) -> None:
         values = {
             "initial_capital": initial_capital,
             "commission_pct": commission_pct,
             "slippage_pct": slippage_pct,
+            "spread_pct": spread_pct,
         }
         for name, value in values.items():
             if not math.isfinite(value):
@@ -71,15 +73,26 @@ class BacktestEngine:
             raise ValueError("commission_pct cannot be negative")
         if not 0 <= slippage_pct < 1:
             raise ValueError("slippage_pct must be between 0 and 1")
+        if spread_pct < 0 or spread_pct >= 1 or spread_pct / 2 + slippage_pct >= 1:
+            raise ValueError("spread_pct must be non-negative and combined half-spread plus slippage must be below 1")
         self._initial_capital = float(initial_capital)
         self._commission_pct = float(commission_pct)
         self._slippage_pct = float(slippage_pct)
+        self._spread_pct = float(spread_pct)
 
     @staticmethod
     def _validate_data(data: list[OHLCV]) -> None:
         """Reject malformed bars before they can corrupt accounting."""
         if len({bar.symbol for bar in data}) != 1:
             raise ValueError("A backtest run must contain exactly one symbol")
+        if len({bar.timeframe for bar in data}) != 1:
+            raise ValueError("A backtest run must contain exactly one timeframe")
+        timestamp_awareness = {
+            bar.timestamp.tzinfo is not None and bar.timestamp.utcoffset() is not None
+            for bar in data
+        }
+        if len(timestamp_awareness) > 1:
+            raise ValueError("Bar timestamps cannot mix timezone-aware and naive values")
         for index in range(1, len(data)):
             if data[index].timestamp <= data[index - 1].timestamp:
                 raise ValueError(
@@ -121,6 +134,12 @@ class BacktestEngine:
                 benchmark_return=benchmark_return,
             )
 
+        timestamp_awareness = {
+            bar.timestamp.tzinfo is not None and bar.timestamp.utcoffset() is not None
+            for bar in data
+        }
+        if len(timestamp_awareness) > 1:
+            raise ValueError("Bar timestamps cannot mix timezone-aware and naive values")
         data = sorted(data, key=lambda bar: bar.timestamp)
         self._validate_data(data)
         symbol = data[0].symbol
@@ -148,7 +167,7 @@ class BacktestEngine:
                 signal, signal_timestamp, signal_index = pending_action
                 action = signal.action
                 if action == "buy" and position is None:
-                    execution_price = bar.open * (1 + self._slippage_pct)
+                    execution_price = bar.open * (1 + self._spread_pct / 2 + self._slippage_pct)
                     max_qty = (cash * 0.95) / (
                         execution_price * (1 + self._commission_pct)
                     )
@@ -292,7 +311,7 @@ class BacktestEngine:
         exit_reason: str = "strategy_signal",
     ) -> tuple[float, None]:
         """Close a long position with sell-side slippage and both commissions."""
-        execution_price = reference_price * (1 - self._slippage_pct)
+        execution_price = reference_price * (1 - self._spread_pct / 2 - self._slippage_pct)
         revenue = position.quantity * execution_price
         exit_commission = revenue * self._commission_pct
         entry_notional = position.quantity * position.avg_entry_price

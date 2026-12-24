@@ -131,6 +131,36 @@ class TestBacktestEngine:
         assert result.trades == []
         assert result.final_value == pytest.approx(100_000)
 
+    def test_spread_is_applied_on_both_entry_and_exit(self):
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [
+            OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test")
+            for i, (o, h, l, c) in enumerate([
+                (100, 102, 99, 101), (100, 102, 99, 101), (100, 102, 99, 101)
+            ])
+        ]
+        result = BacktestEngine(
+            initial_capital=10_000, commission_pct=0, slippage_pct=0, spread_pct=0.02
+        ).run(data, strategy_fn=lambda bar, pos, portfolio: "buy" if bar.timestamp == start else ("sell" if pos is not None and bar.timestamp == data[1].timestamp else None))
+        trade = result.trades[0]
+        assert trade["price"] == pytest.approx(101)
+        assert trade["exit_price"] == pytest.approx(99)
+        assert result.final_value < 10_000
+
+    def test_rejects_mixed_timeframe_bars(self):
+        from dataclasses import replace
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], timeframe="5m")
+        with pytest.raises(ValueError, match="exactly one timeframe"):
+            BacktestEngine().run(data)
+
+    def test_rejects_mixed_naive_and_aware_timestamps(self):
+        from dataclasses import replace
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], timestamp=data[1].timestamp.replace(tzinfo=None))
+        with pytest.raises(ValueError, match="cannot mix timezone-aware and naive"):
+            BacktestEngine().run(data)
+
     def test_duplicate_timestamps_are_rejected(self):
         from dataclasses import replace
 
@@ -252,6 +282,9 @@ class TestBacktestAccountingHardening:
             {"commission_pct": float("inf")},
             {"slippage_pct": 1.0},
             {"slippage_pct": -0.01},
+            {"spread_pct": -0.01},
+            {"spread_pct": 1.0},
+            {"spread_pct": 0.5, "slippage_pct": 0.75},
         ],
     )
     def test_rejects_invalid_engine_configuration(self, kwargs):

@@ -163,6 +163,7 @@ async def run_backtest(
     initial_capital: float = 100_000.0,
     commission_pct: float = 0.001,
     slippage_pct: float = 0.001,
+    spread_pct: float = 0.0,
     strategy_yaml: str | Path | None = None,
     name: str | None = None,
     state: RuntimeState | None = None,
@@ -233,6 +234,7 @@ async def run_backtest(
         initial_capital=initial_capital,
         commission_pct=commission_pct,
         slippage_pct=slippage_pct,
+        spread_pct=spread_pct,
     )
     benchmark = engine.run_buy_and_hold(
         bars,

@@ -21,6 +21,7 @@ class BacktestPayload(BaseModel):
     initial_capital: float = 100_000.0
     commission_pct: float = 0.001
     slippage_pct: float = 0.001
+    spread_pct: float = Field(default=0.0, ge=0.0, lt=1.0)
     strategy_yaml: str | None = None
     data_provider: str = "yahoo"
     name: str | None = None
@@ -68,6 +69,7 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
             initial_capital=payload.initial_capital,
             commission_pct=payload.commission_pct,
             slippage_pct=payload.slippage_pct,
+            spread_pct=payload.spread_pct,
             strategy_yaml=payload.strategy_yaml,
             name=payload.name,
             market=payload.market,
