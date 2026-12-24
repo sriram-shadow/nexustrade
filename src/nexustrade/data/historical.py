@@ -15,6 +15,7 @@ from typing import Iterable
 
 from nexustrade.core.models import OHLCV
 from nexustrade.data.validation import validate_ohlcv_bars
+from nexustrade.data.sessions import TradingSession
 
 _FIXED_SECONDS = {
     "1m": 60, "2m": 120, "5m": 300, "15m": 900, "30m": 1800,
@@ -81,13 +82,15 @@ def _bucket_start(timestamp: datetime, timeframe: str) -> datetime:
 
 
 def resample_ohlcv(
-    bars: Iterable[OHLCV], target_timeframe: str
+    bars: Iterable[OHLCV], target_timeframe: str,
+    *, session: TradingSession | None = None,
 ) -> list[OHLCV]:
     """Aggregate lower-timeframe bars into UTC-aligned OHLCV buckets.
 
-    This function does not fabricate missing candles or apply exchange
-    calendars. Use provider-native/session-aware daily bars where exchange
-    session boundaries differ from UTC midnight.
+    This function does not fabricate missing candles. Without a session,
+    buckets are UTC-aligned. Supplying a TradingSession anchors intraday
+    buckets to each exchange's local session open and rejects out-of-session
+    bars. Daily/weekly/monthly buckets remain UTC calendar buckets.
     """
     if target_timeframe not in _SUPPORTED_TARGETS:
         raise ValueError(f"Unsupported target timeframe: {target_timeframe}")
@@ -111,7 +114,20 @@ def resample_ohlcv(
 
     grouped: dict[datetime, list[OHLCV]] = defaultdict(list)
     for bar in source_bars:
-        grouped[_bucket_start(bar.timestamp, target_timeframe)].append(bar)
+        if session is not None and target_timeframe in _FIXED_SECONDS:
+            bounds = session.session_bounds(bar.timestamp.astimezone(session.zone).date())
+            if bounds is None or not bounds[0] <= bar.timestamp < bounds[1]:
+                raise ValueError(
+                    f"Bar at {bar.timestamp} is outside the {session.name} session"
+                )
+            elapsed = int((bar.timestamp - bounds[0]).total_seconds())
+            bucket = bounds[0] + timedelta(
+                seconds=(elapsed // _FIXED_SECONDS[target_timeframe])
+                * _FIXED_SECONDS[target_timeframe]
+            )
+        else:
+            bucket = _bucket_start(bar.timestamp, target_timeframe)
+        grouped[bucket].append(bar)
 
     result: list[OHLCV] = []
     for bucket, members in sorted(grouped.items()):
