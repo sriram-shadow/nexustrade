@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from dataclasses import dataclass
 from typing import Any
 
 from nexustrade.core.config import LLMConfig, LLMProviderConfig
@@ -18,6 +20,48 @@ logger = logging.getLogger(__name__)
 FAST = "fast"
 DEEP = "deep"
 VISION = "vision"
+
+
+@dataclass(frozen=True)
+class LLMCompletionResult:
+    """Structured LLM completion including actual latency and reported token usage."""
+
+    content: str
+    provider: str
+    model: str
+    channel: str
+    latency_ms: float
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    usage_available: bool = False
+    used_fallback: bool = False
+
+
+def _extract_usage_counts(response: Any) -> tuple[int | None, int | None, int | None, bool]:
+    """Read actual token counts reported by provider/LiteLLM without estimating."""
+    usage = getattr(response, "usage", None)
+    if usage is None and isinstance(response, dict):
+        usage = response.get("usage")
+    if usage is None:
+        return None, None, None, False
+
+    def _get_int(field: str, alt: str | None = None) -> int | None:
+        val = usage.get(field) if isinstance(usage, dict) else getattr(usage, field, None)
+        if val is None and alt is not None:
+            val = usage.get(alt) if isinstance(usage, dict) else getattr(usage, alt, None)
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        iv = int(val)
+        return iv if iv >= 0 else None
+
+    inp = _get_int("prompt_tokens", "input_tokens")
+    out = _get_int("completion_tokens", "output_tokens")
+    tot = _get_int("total_tokens")
+    if tot is None and inp is not None and out is not None:
+        tot = inp + out
+    available = any(v is not None for v in (inp, out, tot))
+    return inp, out, tot, available
 
 
 class LLMRouter:
@@ -77,43 +121,113 @@ class LLMRouter:
         allow_fallback: bool = True,
         **kwargs: Any,
     ) -> str:
-        """Send a completion request through the specified channel.
+        """Send a completion request and return response text (legacy compatible)."""
+        res = await self.complete_with_metadata(
+            messages,
+            channel=channel,
+            agent_overrides=agent_overrides,
+            allow_fallback=allow_fallback,
+            **kwargs,
+        )
+        return res.content
 
-        Args:
-            messages: List of message dicts [{"role": "user", "content": "..."}]
-            channel: "fast", "deep", or "vision"
-            agent_overrides: Per-agent LLM parameter overrides
-            **kwargs: Additional LiteLLM params
-
-        Returns:
-            Response text from the LLM.
-        """
+    async def complete_with_metadata(
+        self,
+        messages: list[dict[str, str]],
+        channel: str = FAST,
+        agent_overrides: dict[str, Any] | None = None,
+        allow_fallback: bool = True,
+        **kwargs: Any,
+    ) -> LLMCompletionResult:
+        """Send a completion request and capture actual latency & reported token usage."""
         provider_config = self._channels.get(channel)
         if not provider_config:
             provider_config = self._channels[FAST]
 
-        # Apply agent overrides
         params = self._build_params(provider_config, agent_overrides, **kwargs)
+        model_label = str(params.get("model", provider_config.model))
+        started = time.perf_counter()
 
-        # Try primary provider
         try:
-            return await self._call_llm(params, messages)
+            raw = await self._call_llm_raw(params, messages)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            return self._to_completion_result(
+                raw,
+                provider=provider_config.provider,
+                model=model_label,
+                channel=channel,
+                latency_ms=elapsed_ms,
+                used_fallback=False,
+            )
         except Exception as e:
             logger.warning("Primary LLM (%s) failed: %s", channel, e)
             if not allow_fallback:
                 raise RuntimeError(
-                    f"Primary LLM provider failed for channel '{channel}'"
+                    f"Primary LLM provider failed for channel '{channel}': {e}"
                 ) from e
 
-        # Try fallbacks
         for fallback_config in self._fallbacks:
+            fb_start = time.perf_counter()
             try:
-                fallback_params = self._build_params(fallback_config, agent_overrides, **kwargs)
-                return await self._call_llm(fallback_params, messages)
+                fallback_params = self._build_params(
+                    fallback_config, agent_overrides, **kwargs
+                )
+                fb_model = str(fallback_params.get("model", fallback_config.model))
+                raw = await self._call_llm_raw(fallback_params, messages)
+                elapsed_ms = (time.perf_counter() - fb_start) * 1000.0
+                return self._to_completion_result(
+                    raw,
+                    provider=fallback_config.provider,
+                    model=fb_model,
+                    channel=channel,
+                    latency_ms=elapsed_ms,
+                    used_fallback=True,
+                )
             except Exception as e:
                 logger.warning("Fallback LLM (%s) failed: %s", fallback_config.model, e)
 
         raise RuntimeError(f"All LLM providers failed for channel '{channel}'")
+
+    def _to_completion_result(
+        self,
+        raw: Any,
+        *,
+        provider: str,
+        model: str,
+        channel: str,
+        latency_ms: float,
+        used_fallback: bool,
+    ) -> LLMCompletionResult:
+        if isinstance(raw, LLMCompletionResult):
+            return raw
+        if isinstance(raw, str):
+            return LLMCompletionResult(
+                content=raw,
+                provider=provider,
+                model=model,
+                channel=channel,
+                latency_ms=latency_ms,
+                used_fallback=used_fallback,
+            )
+        inp, out, tot, avail = _extract_usage_counts(raw)
+        if isinstance(raw, dict):
+            content = str(raw.get("content", raw.get("text", "")))
+        elif hasattr(raw, "choices") and raw.choices:
+            content = str(raw.choices[0].message.content or "")
+        else:
+            content = str(raw)
+        return LLMCompletionResult(
+            content=content,
+            provider=provider,
+            model=model,
+            channel=channel,
+            latency_ms=latency_ms,
+            input_tokens=inp,
+            output_tokens=out,
+            total_tokens=tot,
+            usage_available=avail,
+            used_fallback=used_fallback,
+        )
 
     def _build_params(
         self,
@@ -142,21 +256,44 @@ class LLMRouter:
 
         return params
 
+    async def _call_llm_raw(
+        self, params: dict[str, Any], messages: list[dict[str, str]]
+    ) -> Any:
+        """Invoke LiteLLM preserving raw response object (with usage) when available."""
+        if not self._litellm_available:
+            return self._mock_response(messages)
+
+        # If a test subclass/monkeypatch replaced _call_llm, respect it transparently.
+        if type(self)._call_llm is not LLMRouter._call_llm:
+            return await self._call_llm(params, messages)
+
+        import litellm
+
+        call_params = dict(params)
+        model = call_params.pop("model")
+        return await asyncio.to_thread(
+            litellm.completion,
+            model=model,
+            messages=messages,
+            **call_params,
+        )
+
     async def _call_llm(
         self, params: dict[str, Any], messages: list[dict[str, str]]
     ) -> str:
-        """Make the actual LLM call via LiteLLM."""
+        """Make the actual LLM call via LiteLLM and return text content."""
         if not self._litellm_available:
             return self._mock_response(messages)
 
         import litellm
 
-        model = params.pop("model")
+        call_params = dict(params)
+        model = call_params.pop("model")
         response = await asyncio.to_thread(
             litellm.completion,
             model=model,
             messages=messages,
-            **params,
+            **call_params,
         )
         return response.choices[0].message.content
 
