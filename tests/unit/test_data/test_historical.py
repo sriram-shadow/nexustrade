@@ -91,6 +91,20 @@ def test_store_round_trip_range_filter_and_source_provenance(tmp_path):
     assert loaded[0].metadata == {}
 
 
+def test_store_rejects_conflicting_bar_across_separate_saves(tmp_path):
+    store = HistoricalBarStore(tmp_path / "bars.sqlite3")
+    original = _bar(0, close=100)
+    changed = _bar(0, close=105)
+    assert store.save([original]) == 1
+    with pytest.raises(ValueError, match="Conflicting historical OHLCV bar"):
+        store.save([changed])
+    loaded = store.load(
+        "AAPL", "5m", original.timestamp, original.timestamp, source="yahoo"
+    )
+    assert len(loaded) == 1
+    assert loaded[0].close == original.close
+
+
 def test_store_rejects_invalid_ohlcv_before_persisting(tmp_path):
     store = HistoricalBarStore(tmp_path / "bars.sqlite3")
     invalid = _bar(0)
