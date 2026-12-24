@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Iterable
 
 from nexustrade.core.models import OHLCV
-from nexustrade.data.validation import validate_ohlcv_bars
 from nexustrade.data.sessions import TradingSession
+from nexustrade.data.validation import validate_ohlcv_bars
 
 _FIXED_SECONDS = {
     "1m": 60, "2m": 120, "5m": 300, "15m": 900, "30m": 1800,
