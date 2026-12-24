@@ -41,12 +41,37 @@ class StrategyRule(BaseModel):
 
 
 class StrategyDefinition(BaseModel):
-    """Complete strategy definition from YAML."""
+    """Complete strategy definition from YAML (rule-based or parameterized built-in)."""
+
     name: str
     version: str = "1.0"
     description: str = ""
-    rules: list[StrategyRule]
+    strategy_id: str = ""
+    strategy_type: str | None = None
+    markets: list[str] = []
+    symbols: list[str] = []
+    timeframe: str = "1d"
+    higher_timeframe: str | None = None
+    allow_long: bool = True
+    allow_short: bool = True
+    params: dict[str, Any] = {}
+    metadata: dict[str, Any] = {}
+    rules: list[StrategyRule] = []
     defaults: dict[str, Any] = {}
+
+
+def _validate_raw_definition(raw: Any, source: str | Path = "<dict>") -> dict[str, Any]:
+    if not raw or not isinstance(raw, dict):
+        raise ValueError(f"Empty or invalid strategy definition: {source}")
+
+    if "name" not in raw or not str(raw["name"]).strip():
+        raise ValueError("Strategy must have a 'name' field")
+
+    has_rules = bool(raw.get("rules"))
+    has_type = bool(raw.get("strategy_type"))
+    if not has_rules and not has_type:
+        raise ValueError("Strategy must define either 'strategy_type' or at least one rule")
+    return raw
 
 
 def parse_strategy(yaml_path: str | Path) -> StrategyDefinition:
@@ -66,21 +91,15 @@ def parse_strategy(yaml_path: str | Path) -> StrategyDefinition:
     if not path.exists():
         raise FileNotFoundError(f"Strategy file not found: {path}")
 
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
 
     if not raw:
         raise ValueError(f"Empty strategy file: {path}")
 
-    if "name" not in raw:
-        raise ValueError("Strategy must have a 'name' field")
-
-    if "rules" not in raw or not raw["rules"]:
-        raise ValueError("Strategy must have at least one rule")
-
-    return StrategyDefinition(**raw)
+    return StrategyDefinition(**_validate_raw_definition(raw, path))
 
 
 def parse_strategy_from_dict(data: dict[str, Any]) -> StrategyDefinition:
     """Parse a strategy from a dict (for testing)."""
-    return StrategyDefinition(**data)
+    return StrategyDefinition(**_validate_raw_definition(data))

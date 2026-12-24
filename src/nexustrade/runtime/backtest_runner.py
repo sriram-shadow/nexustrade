@@ -39,8 +39,15 @@ from nexustrade.indicators import (
     IndicatorSpec,
 )
 from nexustrade.runtime.state import RuntimeState, get_runtime_state
+from nexustrade.strategy.base import (
+    BaseStrategy,
+    StrategyConfig,
+    closed_higher_timeframe_bars,
+    timeframe_duration,
+)
 from nexustrade.strategy.engine import YAMLStrategy
 from nexustrade.strategy.parser import parse_strategy
+from nexustrade.strategy.registry import StrategyRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -170,12 +177,16 @@ def make_yaml_strategy_fn(
     aggregator: SignalAggregator | None = None,
     indicator_engine: IndicatorEngine | None = None,
     indicator_specs: Sequence[IndicatorSpec] | None = None,
+    higher_timeframe_bars: Sequence[OHLCV] | None = None,
+    higher_timeframe: str | None = None,
 ) -> Any:
     """Build a backtest-compatible callable from a YAMLStrategy.
 
     On each bar, causal technical indicators are computed strictly from bars
     observed up to that point (``bars_seen``), optional agents run, and YAML
     entry/exit rules evaluate against the resulting context and signals.
+    Higher-timeframe bars (when provided) are strictly filtered to closed
+    candles using ``closed_higher_timeframe_bars`` so no future bar leaks.
     """
 
     bars_seen: list[OHLCV] = []
@@ -192,11 +203,24 @@ def make_yaml_strategy_fn(
         bars_seen.append(bar)
         tech = engine.compute_technical_indicators(bars_seen, specs=specs)
         technicals = {bar.timeframe: tech} if tech is not None else {}
+        ohlcv_map: dict[str, list[OHLCV]] = {bar.timeframe: list(bars_seen)}
+
+        if higher_timeframe_bars:
+            htf = higher_timeframe or higher_timeframe_bars[0].timeframe
+            decision_ts = bar.timestamp.astimezone(UTC) + timeframe_duration(bar.timeframe)
+            closed_htf = closed_higher_timeframe_bars(
+                higher_timeframe_bars, decision_ts, higher_timeframe=htf
+            )
+            if closed_htf:
+                ohlcv_map[htf] = closed_htf
+                htf_tech = engine.compute_technical_indicators(closed_htf, specs=specs)
+                if htf_tech is not None:
+                    technicals[htf] = htf_tech
 
         context = MarketContext(
             symbol=bar.symbol,
             current_price=bar.close,
-            ohlcv={bar.timeframe: list(bars_seen)},
+            ohlcv=ohlcv_map,
             technicals=technicals,
             news=[],
             fundamentals={},
@@ -256,6 +280,9 @@ async def run_backtest(
     slippage_pct: float = 0.001,
     spread_pct: float = 0.0,
     strategy_yaml: str | Path | None = None,
+    strategy: str | BaseStrategy | None = None,
+    strategy_params: dict[str, Any] | None = None,
+    higher_timeframe_bars: Sequence[OHLCV] | None = None,
     indicator_specs: Sequence[IndicatorSpec] | None = None,
     name: str | None = None,
     state: RuntimeState | None = None,
@@ -272,8 +299,14 @@ async def run_backtest(
     data_provider:
         Used to fetch OHLCV bars. Yahoo works without credentials.
     strategy_yaml:
-        Optional path to a YAML strategy. When ``None``, a default
-        SMA(20/50) crossover strategy is used so the demo always runs.
+        Optional path to a YAML strategy (declarative rules or ``strategy_type``).
+    strategy:
+        Optional registered strategy name (e.g. ``"ema_crossover"``) or a
+        configured :class:`BaseStrategy` instance.
+    strategy_params:
+        Optional parameter overrides applied to built-in or ``strategy_type`` strategies.
+    higher_timeframe_bars:
+        Optional pre-fetched higher-timeframe OHLCV bars for multi-timeframe strategies.
     indicator_specs:
         Additional indicator specifications for YAML rules, combined with inferred defaults.
     name:
@@ -283,6 +316,9 @@ async def run_backtest(
     risk_free_rate:
         Annualized risk-free rate as a decimal fraction (default ``0.04``).
     """
+    if strategy is not None and strategy_yaml is not None:
+        raise ValueError("Specify at most one of 'strategy' or 'strategy_yaml'")
+
     state = state or get_runtime_state()
     resolve_annualization_periods(
         timeframe=timeframe, market=market, periods_per_year=periods_per_year
@@ -320,14 +356,49 @@ async def run_backtest(
         state.store_backtest_result(name or symbol, result_dict)
         return result_dict
 
-    if strategy_yaml is not None:
+    shared_engine = IndicatorEngine()
+    strategy_obj: BaseStrategy | None = None
+    if isinstance(strategy, BaseStrategy):
+        strategy_obj = strategy
+    elif isinstance(strategy, str):
+        cfg = StrategyConfig(
+            name=strategy,
+            primary_timeframe=timeframe,
+            params=dict(strategy_params or {}),
+        )
+        strategy_obj = StrategyRegistry.default().create(strategy, config=cfg)
+    elif strategy_yaml is not None:
         definition = parse_strategy(strategy_yaml)
-        yaml_strategy = YAMLStrategy(definition)
-        strategy_fn = make_yaml_strategy_fn(yaml_strategy, indicator_specs=indicator_specs)
-        strategy_name = definition.name
+        if definition.strategy_type:
+            strategy_obj = StrategyRegistry.default().create_from_definition(
+                definition, **(strategy_params or {})
+            )
+        else:
+            yaml_strategy = YAMLStrategy(definition)
+            strategy_fn = make_yaml_strategy_fn(
+                yaml_strategy,
+                indicator_engine=shared_engine,
+                indicator_specs=indicator_specs,
+                higher_timeframe_bars=higher_timeframe_bars,
+                higher_timeframe=definition.higher_timeframe,
+            )
+            strategy_name = definition.name
     else:
         strategy_fn = make_sma_crossover_strategy()
         strategy_name = name or "sma_crossover_20_50"
+
+    if strategy_obj is not None:
+        htf_bars = higher_timeframe_bars
+        if htf_bars is None and strategy_obj.config.higher_timeframe is not None:
+            htf_bars = await data_provider.get_ohlcv(
+                symbol, strategy_obj.config.higher_timeframe, start, end
+            )
+        strategy_fn = strategy_obj.to_backtest_fn(
+            higher_timeframe_bars=htf_bars,
+            indicator_engine=shared_engine,
+            market=market,
+        )
+        strategy_name = name or strategy_obj.name
 
     engine = BacktestEngine(
         initial_capital=initial_capital,

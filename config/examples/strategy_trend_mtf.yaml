@@ -1,0 +1,23 @@
+name: "ema_crossover_mtf"
+strategy_type: "ema_crossover"
+version: "1.0"
+description: "EMA 9/21 crossover filtered by daily EMA higher-timeframe trend"
+markets:
+  - "india_equity"
+  - "us_equity"
+  - "forex"
+  - "precious_metals"
+timeframe: "1h"
+higher_timeframe: "1d"
+allow_long: true
+allow_short: true
+params:
+  fast_period: 9
+  slow_period: 21
+  atr_period: 14
+  stop_atr_mult: 2.0
+  target_atr_mult: 3.0
+  invalidate_on_htf_flip: true
+metadata:
+  owner: "nexustrade"
+  paper_only: true
