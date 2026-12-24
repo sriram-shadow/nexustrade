@@ -126,6 +126,9 @@ def backtest(
     market: str | None = typer.Option(None, help="Optional market for annualization (e.g. india_equity, us_equity, forex)"),
     periods_per_year: float | None = typer.Option(None, help="Explicit annualization periods per year"),
     risk_free_rate: float = typer.Option(0.04, help="Annual risk-free rate as decimal (e.g. 0.04 for 4%)"),
+    commission_pct: float = typer.Option(0.001, help="Commission as a fraction of notional (e.g. 0.001 for 0.1%)"),
+    spread_pct: float = typer.Option(0.0, help="Full bid-ask spread as a fraction of price (e.g. 0.001 for 0.1%)"),
+    slippage_pct: float = typer.Option(0.001, help="Slippage per fill as a fraction of price (e.g. 0.001 for 0.1%)"),
     out: str | None = typer.Option(None, help="Optional JSON output path"),
 ) -> None:
     """Run a backtest on historical data."""
@@ -158,6 +161,9 @@ def backtest(
             end=end_dt,
             data_provider=data_provider,
             initial_capital=capital,
+            commission_pct=commission_pct,
+            spread_pct=spread_pct,
+            slippage_pct=slippage_pct,
             strategy_yaml=strategy,
             market=market,
             periods_per_year=periods_per_year,

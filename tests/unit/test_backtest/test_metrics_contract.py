@@ -628,10 +628,12 @@ class TestConsumerParity:
             initial_capital=100_000.0,
             commission_pct=0.001,
             slippage_pct=0.001,
+            spread_pct=0.002,
             state=state,
             market="india_equity",
         )
         m = runner_result["metrics"]
+        assert runner_result["costs"]["spread_pct"] == pytest.approx(0.002)
 
         # Verify runner used timeframe-aware annualization (1575 for NSE 1h)
         assert m["periods_per_year"] == pytest.approx(1575.0)
@@ -697,8 +699,12 @@ class TestConsumerParity:
             "timeframe": "1d",
             "days": 10,
             "market": "india_equity",
+            "spread_pct": 0.002,
         })
         assert resp.status_code == 200
+        assert resp.json()["costs"]["spread_pct"] == pytest.approx(0.002)
+        assert resp.json()["costs"]["commission_pct"] == pytest.approx(0.001)
+        assert resp.json()["costs"]["slippage_pct"] == pytest.approx(0.001)
         metrics = resp.json()["metrics"]
         assert "total_return" in metrics
         assert "total_return_pct" in metrics

@@ -216,6 +216,11 @@ async def run_backtest(
             "equity_curve": [initial_capital],
             "trades": [],
             "signals": [],
+            "costs": {
+                "commission_pct": commission_pct,
+                "spread_pct": spread_pct,
+                "slippage_pct": slippage_pct,
+            },
             "error": "No bars returned by data provider",
         }
         state.store_backtest_result(name or symbol, result_dict)
@@ -257,6 +262,11 @@ async def run_backtest(
     result_dict = _result_to_dict(raw)
     result_dict["timeframe"] = timeframe
     result_dict["data_source"] = data_provider.name
+    result_dict["costs"] = {
+        "commission_pct": commission_pct,
+        "spread_pct": spread_pct,
+        "slippage_pct": slippage_pct,
+    }
 
     state.store_backtest_result(name or strategy_name, result_dict)
     state.record_audit(
