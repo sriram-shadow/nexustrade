@@ -3,7 +3,12 @@
 from datetime import UTC, datetime, timedelta
 
 from nexustrade.core.models import MarketContext, PortfolioState, OHLCV
-from nexustrade.strategy import EMACrossoverStrategy, StrategyConfig, StrategyEngine
+from nexustrade.strategy import (
+    EMACrossoverStrategy,
+    StrategyAction,
+    StrategyConfig,
+    StrategyEngine,
+)
 
 
 def test_strategy_engine_suppresses_repeated_entry_for_same_active_setup() -> None:
@@ -30,6 +35,13 @@ def test_strategy_engine_suppresses_repeated_entry_for_same_active_setup() -> No
             params={"fast_period": 3, "slow_period": 8, "atr_period": 5},
         )
     )
+    signals = strategy.generate_signals(bars)
+    entry_index = next(
+        i for i, signal in enumerate(signals)
+        if signal.action == StrategyAction.ENTRY_LONG
+    )
+    decision_bars = bars[: entry_index + 1]
+
     engine = StrategyEngine()
     engine.register_strategy(strategy)
     portfolio = PortfolioState(
@@ -42,8 +54,8 @@ def test_strategy_engine_suppresses_repeated_entry_for_same_active_setup() -> No
     )
     context = MarketContext(
         symbol="AAPL",
-        current_price=bars[-1].close,
-        ohlcv={"1d": bars},
+        current_price=decision_bars[-1].close,
+        ohlcv={"1d": decision_bars},
         technicals={},
         news=[],
         fundamentals={},
