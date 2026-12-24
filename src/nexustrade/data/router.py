@@ -164,11 +164,13 @@ class DataRouter(DataProviderInterface):
         """
         market = self._get_market_for_symbol(symbol)
         provider_names = self._routing.get(market, [])
-        candidates = (
-            [self._providers[name] for name in provider_names if name in self._providers]
-            if provider_names
-            else list(self._providers.values())
-        )
+        # A missing route is a configuration gap, not permission to probe
+        # every registered adapter. Explicit market routing prevents an
+        # unrelated provider from returning plausible but wrong instruments.
+        candidates = [
+            self._providers[name] for name in provider_names
+            if name in self._providers
+        ]
         return [
             provider for provider in candidates
             if market in provider.supported_markets
