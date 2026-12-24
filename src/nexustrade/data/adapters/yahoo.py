@@ -11,6 +11,7 @@ import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote
@@ -108,7 +109,11 @@ class YahooFinanceAdapter(DataProviderInterface):
 
                     bar_ts = ts.to_pydatetime()  # type: ignore[union-attr]
                     if bar_ts.tzinfo is None:
-                        bar_ts = bar_ts.replace(tzinfo=UTC)
+                        # Naive Yahoo indexes represent exchange wall time for
+                        # equities; do not silently reinterpret them as UTC.
+                        bar_ts = bar_ts.replace(
+                            tzinfo=ZoneInfo(self._exchange_timezone(symbol))
+                        )
                     else:
                         bar_ts = bar_ts.astimezone(UTC)
 
@@ -324,6 +329,18 @@ class YahooFinanceAdapter(DataProviderInterface):
         return await asyncio.to_thread(_check)
 
     # -- helpers -------------------------------------------------------------
+
+    @staticmethod
+    def _exchange_timezone(symbol: str) -> str:
+        """Best-effort exchange timezone for naive provider candle indexes."""
+        normalized = symbol.strip().upper()
+        if normalized.endswith((".NS", ".BO")):
+            return "Asia/Kolkata"
+        if normalized.endswith("=F"):
+            return "America/Chicago"
+        if "=" in normalized or "/" in normalized or normalized.endswith("-USD"):
+            return "UTC"
+        return "America/New_York"
 
     @staticmethod
     def _empty_quote(symbol: str) -> Quote:
