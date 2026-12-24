@@ -11,6 +11,21 @@ from nexustrade.backtest.metrics import BacktestMetrics, compute_metrics
 from nexustrade.core.models import OHLCV, PortfolioState, Position
 
 
+@dataclass(frozen=True)
+class BacktestSignal:
+    """Strategy decision with optional absolute protective levels for a long."""
+    action: str
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.action not in {"buy", "sell"}:
+            raise ValueError("BacktestSignal action must be buy or sell")
+        for name, value in (("stop_loss_price", self.stop_loss_price), ("take_profit_price", self.take_profit_price)):
+            if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be a finite positive price")
+
+
 @dataclass
 class BacktestResult:
     """Result of a backtest run."""
@@ -124,11 +139,14 @@ class BacktestEngine:
         trades: list[dict[str, Any]] = []
         # A signal formed from bar i is not executable until bar i+1. This
         # avoids filling against a close that was only known after the bar ended.
-        pending_action: tuple[str, Any, int] | None = None
+        pending_action: tuple[BacktestSignal, Any, int] | None = None
+        active_stop_loss: float | None = None
+        active_take_profit: float | None = None
 
         for i, bar in enumerate(data):
             if pending_action is not None:
-                action, signal_timestamp, signal_index = pending_action
+                signal, signal_timestamp, signal_index = pending_action
+                action = signal.action
                 if action == "buy" and position is None:
                     execution_price = bar.open * (1 + self._slippage_pct)
                     max_qty = (cash * 0.95) / (
@@ -144,9 +162,13 @@ class BacktestEngine:
                             avg_entry_price=execution_price, current_price=bar.open,
                             unrealized_pnl=0.0, broker="backtest", market="",
                         )
+                        active_stop_loss = signal.stop_loss_price
+                        active_take_profit = signal.take_profit_price
                         trades.append({
                             "type": "buy", "price": execution_price, "qty": quantity,
                             "commission": entry_commission,
+                            "stop_loss_price": active_stop_loss,
+                            "take_profit_price": active_take_profit,
                             "signal_date": signal_timestamp.isoformat(),
                             "entry_date": bar.timestamp.isoformat(),
                             "signal_bar_index": signal_index, "bar_index": i,
@@ -158,7 +180,19 @@ class BacktestEngine:
                         reference_price=bar.open,
                         signal_timestamp=signal_timestamp,
                     )
+                    active_stop_loss = active_take_profit = None
                 pending_action = None
+
+            if position is not None and (active_stop_loss is not None or active_take_profit is not None):
+                exit_reference, exit_reason = self._protective_exit(bar, active_stop_loss, active_take_profit)
+                if exit_reference is not None:
+                    cash, position = self._close_position(
+                        cash, position, bar, trades,
+                        reference_price=exit_reference,
+                        signal_timestamp=None,
+                        exit_reason=exit_reason,
+                    )
+                    active_stop_loss = active_take_profit = None
 
             # Mark the portfolio at the current close before asking the strategy
             # for its next decision. That decision can only fill on a later bar.
@@ -176,13 +210,26 @@ class BacktestEngine:
                     daily_pnl=0.0, total_pnl=0.0, open_orders=[],
                 )
                 action = strategy_fn(bar, position, portfolio)
-                if action not in (None, "buy", "sell"):
+                if action is None:
+                    signal = None
+                elif isinstance(action, str) and action in {"buy", "sell"}:
+                    signal = BacktestSignal(action)
+                elif isinstance(action, BacktestSignal):
+                    signal = action
+                else:
                     raise ValueError(
-                        "strategy_fn must return buy, sell, or None; "
+                        "strategy_fn must return buy, sell, BacktestSignal, or None; "
                         f"got {action!r}"
                     )
-                if action is not None:
-                    pending_action = (action, bar.timestamp, i)
+                if signal is not None:
+                    if signal.action == "buy":
+                        if signal.stop_loss_price is not None and signal.stop_loss_price >= bar.close:
+                            raise ValueError("Long stop-loss must be below the signal bar close")
+                        if signal.take_profit_price is not None and signal.take_profit_price <= bar.close:
+                            raise ValueError("Long take-profit must be above the signal bar close")
+                    elif signal.stop_loss_price is not None or signal.take_profit_price is not None:
+                        raise ValueError("Exit levels may only be supplied with a buy signal")
+                    pending_action = (signal, bar.timestamp, i)
 
             portfolio_value = cash
             if position is not None:
@@ -217,6 +264,21 @@ class BacktestEngine:
             initial_capital=self._initial_capital, final_value=cash,
             metrics=metrics, equity_curve=equity_curve, trades=completed_trades,
         )
+
+    @staticmethod
+    def _protective_exit(bar: OHLCV, stop_loss: float | None, take_profit: float | None) -> tuple[float | None, str | None]:
+        """Resolve protective fills conservatively from OHLC data."""
+        if stop_loss is not None and bar.open <= stop_loss:
+            return bar.open, "stop_loss_gap"
+        if take_profit is not None and bar.open >= take_profit:
+            return bar.open, "take_profit_gap"
+        stop_hit = stop_loss is not None and bar.low <= stop_loss
+        target_hit = take_profit is not None and bar.high >= take_profit
+        if stop_hit:
+            return stop_loss, "stop_loss_ambiguous_bar" if target_hit else "stop_loss"
+        if target_hit:
+            return take_profit, "take_profit"
+        return None, None
 
     def _close_position(
         self,
