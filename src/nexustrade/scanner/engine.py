@@ -259,6 +259,7 @@ class OpportunityScanner:
         item: WatchlistItem,
         timeframe: str,
         available_higher_tfs: Sequence[str],
+        config: ScannerConfig,
     ) -> list[BaseStrategy]:
         if self._custom_strategies:
             return [
@@ -274,7 +275,7 @@ class OpportunityScanner:
 
         strategy_names = (
             item.strategies
-            or self._config.strategies
+            or config.strategies
             or self._registry.list_types()
         )
         higher_tf = available_higher_tfs[0] if available_higher_tfs else None
@@ -529,7 +530,7 @@ class OpportunityScanner:
                     and TIMEFRAME_SECONDS[htf] > TIMEFRAME_SECONDS[tf]
                     and len(closed_by_tf[htf]) >= 25
                 ]
-                strategies = self._strategies_for_pair(item, tf, higher_tfs)
+                strategies = self._strategies_for_pair(item, tf, higher_tfs, cfg)
                 tf_entry_count = 0
 
                 for strat in strategies:
