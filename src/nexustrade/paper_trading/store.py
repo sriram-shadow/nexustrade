@@ -396,6 +396,193 @@ class PaperTradingStore:
             conn.close()
         return int(row[0]) if row is not None else 0
 
+    def save_external_order_with_audit_atomically(
+        self,
+        *,
+        order: PaperOrderRecord,
+        audit_event: PaperAuditEvent,
+    ) -> None:
+        """Atomically persist an external order record and its audit event."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_orders (
+                    order_id, symbol, status, created_at, payload_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    order.order_id,
+                    order.symbol,
+                    order.status.value,
+                    order.created_at.isoformat(),
+                    order.model_dump_json(),
+                ),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_audit (
+                    event_id, event_type, symbol, timestamp, payload_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    audit_event.event_id,
+                    audit_event.event_type,
+                    audit_event.symbol,
+                    audit_event.timestamp.isoformat(),
+                    audit_event.model_dump_json(),
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def apply_external_fill_atomically(
+        self,
+        *,
+        idem_key: str,
+        order: PaperOrderRecord,
+        execution: PaperExecutionRecord,
+        positions: list[PaperPositionRecord],
+        closed_trades: list[ClosedPaperTradeRecord],
+        account_state: dict[str, Any],
+        audit_event: PaperAuditEvent,
+    ) -> bool:
+        """Persist an external fill and ALL derived accounting state in ONE SQLite transaction.
+
+        Returns ``True`` if committed, or ``False`` if ``idem_key`` was already
+        present (no writes performed). Rolls back ALL writes and re-raises on
+        any database error so no partial accounting state can ever persist.
+        """
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO paper_idempotency (idem_key, order_id, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (idem_key, order.order_id, datetime.now(UTC).isoformat()),
+            )
+            if cursor.rowcount == 0:
+                conn.rollback()
+                return False
+
+            self._tx_write_order(conn, order)
+            self._tx_write_execution(conn, execution)
+            for pos in positions:
+                self._tx_write_position(conn, pos)
+            for trade in closed_trades:
+                self._tx_write_closed_trade(conn, trade)
+            self._tx_write_account(conn, account_state)
+            self._tx_write_audit(conn, audit_event)
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _tx_write_order(conn: sqlite3.Connection, order: PaperOrderRecord) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_orders (
+                order_id, symbol, status, created_at, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                order.order_id,
+                order.symbol,
+                order.status.value,
+                order.created_at.isoformat(),
+                order.model_dump_json(),
+            ),
+        )
+
+    @staticmethod
+    def _tx_write_execution(conn: sqlite3.Connection, execution: PaperExecutionRecord) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_executions (
+                execution_id, order_id, symbol, executed_at, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                execution.execution_id,
+                execution.order_id,
+                execution.symbol,
+                execution.executed_at.isoformat(),
+                execution.model_dump_json(),
+            ),
+        )
+
+    @staticmethod
+    def _tx_write_position(conn: sqlite3.Connection, position: PaperPositionRecord) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_positions (
+                position_id, symbol, status, opened_at, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                position.position_id,
+                position.symbol,
+                position.status,
+                position.opened_at.isoformat(),
+                position.model_dump_json(),
+            ),
+        )
+
+    @staticmethod
+    def _tx_write_closed_trade(conn: sqlite3.Connection, trade: ClosedPaperTradeRecord) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_closed_trades (
+                trade_id, position_id, symbol, closed_at, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                trade.trade_id,
+                trade.position_id,
+                trade.symbol,
+                trade.closed_at.isoformat(),
+                trade.model_dump_json(),
+            ),
+        )
+
+    @staticmethod
+    def _tx_write_account(conn: sqlite3.Connection, account_state: dict[str, Any]) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_account (id, payload_json)
+            VALUES (1, ?)
+            """,
+            (json.dumps(account_state),),
+        )
+
+    @staticmethod
+    def _tx_write_audit(conn: sqlite3.Connection, event: PaperAuditEvent) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_audit (
+                event_id, event_type, symbol, timestamp, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                event.event_id,
+                event.event_type,
+                event.symbol,
+                event.timestamp.isoformat(),
+                event.model_dump_json(),
+            ),
+        )
+
     def has_persisted_activity(self) -> bool:
         """Return True if ANY trading, balance, audit, or idempotency activity exists.
 

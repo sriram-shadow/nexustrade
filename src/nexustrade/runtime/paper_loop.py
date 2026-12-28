@@ -113,6 +113,9 @@ class PaperTradingLoop:
         self.alpaca_broker: Any | None = None
         self._broker_status: dict[str, dict[str, Any]] = {}
         self._unavailable_external_markets: dict[str, str] = {}
+        self._approval_database_path = self._get_approval_database_path()
+        self._risk_decision_store: RiskDecisionStore | None = None
+        self._validation_store: SetupValidationStore | None = None
         self.broker: BrokerBackendInterface = self._build_broker()
         self.external_brokers = self._build_external_brokers()
         self.executor = AgentExecutor(mode=config.agents.execution_mode)
@@ -182,9 +185,11 @@ class PaperTradingLoop:
         # Keep executable Order/CompositeSignal objects server-side only.
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._approval_lock = asyncio.Lock()
-        self._approval_database_path = self._get_approval_database_path()
-        self._risk_decision_store: RiskDecisionStore | None = None
-        self._validation_store: SetupValidationStore | None = None
+        self._reconcile_lock = asyncio.Lock()
+        self._reconcile_failures: dict[str, int] = {}
+        self._reconcile_next_attempt: dict[str, float] = {}
+        self._reconcile_backoff_seconds: float = 5.0
+        self._reconcile_max_backoff_seconds: float = 300.0
         self._initialize_approval_store()
 
         snapshot = config.model_dump(mode="json")
@@ -1029,13 +1034,34 @@ class PaperTradingLoop:
                         "authoritative_ledger": "realistic_paper_engine",
                     }
                 if fill.status == CoreOrderStatus.PENDING or fill.filled_qty <= 0.0 or fill.avg_price <= 0.0:
+                    # Durably track accepted/unfilled external order so restart-safe
+                    # reconciliation resumes polling for asynchronous fills.
+                    if self.paper_engine is not None and fill.order_id:
+                        self.paper_engine.record_pending_external_order(
+                            broker=fill.broker,
+                            external_order_id=fill.order_id,
+                            symbol=fill.symbol,
+                            market=market,
+                            side=fill.side.value,  # type: ignore[arg-type]
+                            order_type=order.order_type.value,
+                            requested_qty=float(order.quantity),
+                            reference_price=order.price,
+                            limit_price=order.price if order.order_type.value in {"limit", "stop_limit"} else None,
+                            stop_loss=order.stop_loss,
+                            take_profit=order.take_profit,
+                            external_status=str(fill.metadata.get("alpaca_status") or "accepted"),
+                            approval_id=approval_id,
+                            approved_by=approver,
+                            client_order_id=str(order.metadata.get("client_order_id") or ""),
+                            submitted_at=fill.timestamp,
+                        )
                     self.state.record_order(
                         order, order_id=fill.order_id, broker=fill.broker,
                         correlation_id=correlation_id,
                     )
                     self.state.record_audit(
                         "order", "info",
-                        f"External {fill.broker} paper order submitted (pending fill; no internal fill fabricated)",
+                        f"External {fill.broker} paper order submitted and tracked for reconciliation (no internal fill fabricated)",
                         metadata={
                             "approval_id": approval_id,
                             "external_order_id": fill.order_id,
@@ -1054,6 +1080,7 @@ class PaperTradingLoop:
                         "filled_qty": 0.0,
                         "avg_price": 0.0,
                         "approved_by": approver,
+                        "pending_external_reconciliation": True,
                         "execution_target": f"external_{fill.broker}_paper",
                         "authoritative_ledger": "realistic_paper_engine",
                     }
@@ -1067,8 +1094,8 @@ class PaperTradingLoop:
                         market=market,
                         side=fill.side.value,  # type: ignore[arg-type]
                         requested_qty=float(order.quantity),
-                        filled_qty=float(fill.filled_qty),
-                        avg_price=float(fill.avg_price),
+                        cumulative_filled_qty=float(fill.filled_qty),
+                        cumulative_avg_price=float(fill.avg_price),
                         stop_loss=order.stop_loss,
                         take_profit=order.take_profit,
                         is_partial=is_partial,
@@ -1076,6 +1103,7 @@ class PaperTradingLoop:
                         approval_id=approval_id,
                         approved_by=approver,
                         client_order_id=str(order.metadata.get("client_order_id") or ""),
+                        external_status=str(fill.metadata.get("alpaca_status") or ("partially_filled" if is_partial else "filled")),
                         executed_at=fill.timestamp,
                     )
                 self.state.record_order(
@@ -1226,6 +1254,140 @@ class PaperTradingLoop:
                         pass
             self.state.stop()
 
+    async def reconcile_pending_external_orders(
+        self,
+        *,
+        max_orders: int = 20,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
+        """Bounded, restart-safe reconciliation of pending external Alpaca paper orders.
+
+        - Guarded by ``self._reconcile_lock`` so concurrent workers cannot double-process.
+        - Never resubmits uncertain orders; retrieves strictly by external/client order ID.
+        - Reconciles only incremental newly confirmed fills from cumulative broker quantities.
+        - Applies bounded exponential backoff on outages/rate limits while keeping records durable.
+        """
+        import time as _time
+
+        summary: dict[str, Any] = {
+            "checked": 0,
+            "reconciled_fills": 0,
+            "terminal_updates": 0,
+            "unchanged": 0,
+            "deferred_backoff": 0,
+            "errors": 0,
+            "skipped_locked": False,
+        }
+        if self.paper_engine is None or self.alpaca_broker is None:
+            return summary
+
+        if self._reconcile_lock.locked():
+            summary["skipped_locked"] = True
+            return summary
+
+        async with self._reconcile_lock:
+            now_m = _time.monotonic() if now_mono is None else float(now_mono)
+            pending = self.paper_engine.list_pending_external_orders(broker="alpaca")[
+                : max(1, int(max_orders))
+            ]
+            for order in pending:
+                ext_id = str((order.metadata or {}).get("external_order_id") or "").strip()
+                cid = str(order.client_order_id or (order.metadata or {}).get("client_order_id") or "").strip()
+                track_key = ext_id or cid or order.order_id
+
+                next_at = self._reconcile_next_attempt.get(track_key, 0.0)
+                if now_m < next_at:
+                    summary["deferred_backoff"] += 1
+                    continue
+
+                summary["checked"] += 1
+                try:
+                    data: dict[str, Any] | None = None
+                    if ext_id:
+                        data = await self.alpaca_broker.get_order(ext_id)
+                    if data is None and cid:
+                        data = await self.alpaca_broker.get_order_by_client_id(cid)
+                    if data is None:
+                        raise RuntimeError(f"External order {ext_id or cid} not found on Alpaca")
+                except Exception as exc:
+                    fails = self._reconcile_failures.get(track_key, 0) + 1
+                    self._reconcile_failures[track_key] = fails
+                    delay = min(
+                        self._reconcile_max_backoff_seconds,
+                        self._reconcile_backoff_seconds * (2 ** (fails - 1)),
+                    )
+                    self._reconcile_next_attempt[track_key] = now_m + delay
+                    summary["errors"] += 1
+                    logger.warning(
+                        "Alpaca reconciliation deferred for %s (failure=%d, backoff=%.1fs): %s",
+                        track_key,
+                        fails,
+                        delay,
+                        exc,
+                    )
+                    continue
+
+                # Clear failure backoff on successful poll.
+                self._reconcile_failures.pop(track_key, None)
+                self._reconcile_next_attempt.pop(track_key, None)
+
+                resolved_ext_id = str(data.get("id") or ext_id)
+                raw_status = str(data.get("status") or "").strip().lower()
+                cum_filled = float(data.get("filled_qty") or 0.0)
+                raw_avg = data.get("filled_avg_price")
+                cum_avg = float(raw_avg) if raw_avg not in (None, "", "0", "0.0") else 0.0
+                prev_filled = float(order.filled_qty)
+                did_fill = False
+
+                if cum_filled > prev_filled + 1e-8 and cum_avg > 0.0:
+                    is_partial = (
+                        raw_status == "partially_filled"
+                        or cum_filled + 1e-8 < float(order.requested_qty)
+                    )
+                    if raw_status in {"canceled", "cancelled", "expired", "rejected"}:
+                        is_partial = False
+                    exec_rec = self.paper_engine.record_external_paper_fill(
+                        broker="alpaca",
+                        external_order_id=resolved_ext_id,
+                        symbol=order.symbol,
+                        market=order.market,
+                        side=order.side,
+                        requested_qty=float(order.requested_qty),
+                        cumulative_filled_qty=cum_filled,
+                        cumulative_avg_price=cum_avg,
+                        stop_loss=order.stop_loss,
+                        take_profit=order.take_profit,
+                        is_partial=is_partial,
+                        approval_id=(order.metadata or {}).get("approval_id"),
+                        approved_by=(order.metadata or {}).get("approved_by"),
+                        client_order_id=cid or None,
+                        external_status=raw_status,
+                    )
+                    if exec_rec is not None:
+                        summary["reconciled_fills"] += 1
+                        did_fill = True
+
+                if raw_status in {"canceled", "cancelled", "expired", "rejected"}:
+                    term_map = {
+                        "canceled": "cancelled",
+                        "cancelled": "cancelled",
+                        "expired": "expired",
+                        "rejected": "rejected",
+                    }
+                    self.paper_engine.update_external_order_terminal_status(
+                        broker="alpaca",
+                        external_order_id=resolved_ext_id,
+                        terminal_status=term_map[raw_status],  # type: ignore[arg-type]
+                        reason=f"External Alpaca order status: {raw_status}",
+                    )
+                    summary["terminal_updates"] += 1
+                elif not did_fill:
+                    summary["unchanged"] += 1
+
+            if summary["reconciled_fills"] > 0:
+                await self._refresh_portfolio_snapshot()
+        return summary
+
     async def _run(self) -> None:
         """Periodic tick loop until stop_event fires."""
         try:
@@ -1233,6 +1395,10 @@ class PaperTradingLoop:
                 if self.state.kill_switch_engaged or self.state.is_paused:
                     await asyncio.sleep(1)
                     continue
+                try:
+                    await self.reconcile_pending_external_orders()
+                except Exception as exc:
+                    logger.warning("Pending external order reconciliation failed: %s", exc)
                 try:
                     await self.tick_once()
                 except Exception as exc:
