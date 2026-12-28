@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -83,8 +84,22 @@ class LLMRouter:
         *,
         failure_threshold: int = 2,
         cooldown_seconds: float = 30.0,
+        request_timeout_seconds: float | None = None,
         clock: Any = time.monotonic,
     ) -> None:
+        raw_timeout = (
+            request_timeout_seconds
+            if request_timeout_seconds is not None
+            else getattr(config, "request_timeout_seconds", 60.0)
+        )
+        if (
+            isinstance(raw_timeout, bool)
+            or not isinstance(raw_timeout, (int, float))
+            or not math.isfinite(raw_timeout)
+            or raw_timeout <= 0
+        ):
+            raise ValueError("request_timeout_seconds must be finite and positive")
+        self._request_timeout_seconds = float(raw_timeout)
         self._config = config
         self._channels: dict[str, LLMProviderConfig] = {
             FAST: config.fast,
@@ -271,7 +286,10 @@ class LLMRouter:
                 )
         else:
             try:
-                raw = await self._call_llm_raw(params, messages)
+                raw = await asyncio.wait_for(
+                    self._call_llm_raw(params, messages),
+                    timeout=self._request_timeout_seconds,
+                )
                 self._record_provider_success(primary_key)
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 return self._to_completion_result(
@@ -301,7 +319,10 @@ class LLMRouter:
                 continue
             fb_start = time.perf_counter()
             try:
-                raw = await self._call_llm_raw(fb_params, messages)
+                raw = await asyncio.wait_for(
+                    self._call_llm_raw(fb_params, messages),
+                    timeout=self._request_timeout_seconds,
+                )
                 self._record_provider_success(fb_key)
                 elapsed_ms = (time.perf_counter() - fb_start) * 1000.0
                 return self._to_completion_result(
@@ -407,6 +428,7 @@ class LLMRouter:
         import litellm
 
         call_params = dict(params)
+        call_params.setdefault("timeout", self._request_timeout_seconds)
         model = call_params.pop("model")
         return await asyncio.to_thread(
             litellm.completion,
@@ -425,6 +447,7 @@ class LLMRouter:
         import litellm
 
         call_params = dict(params)
+        call_params.setdefault("timeout", self._request_timeout_seconds)
         model = call_params.pop("model")
         response = await asyncio.to_thread(
             litellm.completion,

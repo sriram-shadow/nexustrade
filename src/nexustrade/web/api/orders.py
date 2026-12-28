@@ -18,7 +18,7 @@ from nexustrade.runtime.paper_loop import get_running_loop, submit_manual_order
 from nexustrade.runtime.state import get_runtime_state
 from nexustrade.web.auth import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 logger = logging.getLogger(__name__)
 
 

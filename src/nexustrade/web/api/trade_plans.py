@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.backtest.research import MarketCostProfile
@@ -18,8 +18,9 @@ from nexustrade.trade_validation import (
     SetupValidationStore,
     TradeSetupValidator,
 )
+from nexustrade.web.auth import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 def _validation_store() -> SetupValidationStore:

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-router = APIRouter()
+from nexustrade.web.auth import require_api_auth
+
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 class GoldOpportunityScanRequest(BaseModel):

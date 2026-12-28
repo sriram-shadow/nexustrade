@@ -23,7 +23,7 @@ from nexustrade.risk.portfolio_risk import RiskDecisionStore
 from nexustrade.trade_validation.validator import SetupValidationStore
 from nexustrade.web.auth import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 _ENGINE: RealisticPaperTradingEngine | None = None
 

@@ -33,6 +33,7 @@ class DataRouter(DataProviderInterface):
             quote_max_age_seconds=reliability.quote_max_age_seconds,
             provider_failure_threshold=reliability.failure_threshold,
             provider_cooldown_seconds=reliability.cooldown_seconds,
+            request_timeout_seconds=reliability.request_timeout_seconds,
             cache=DataCache(
                 enabled=data_config.cache.enabled,
                 ttl_seconds=data_config.cache.ttl_seconds,

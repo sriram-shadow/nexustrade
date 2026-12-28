@@ -110,7 +110,7 @@ class ConfigUpdate(BaseModel):
     config: dict[str, Any]
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_api_auth)])
 async def get_config() -> dict[str, Any]:
     return _sanitize(_get_active_config())
 

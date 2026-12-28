@@ -25,7 +25,7 @@ from nexustrade.risk.portfolio_risk import (
 )
 from nexustrade.runtime.state import get_runtime_state
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 def _decision_store() -> RiskDecisionStore:

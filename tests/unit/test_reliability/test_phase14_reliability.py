@@ -323,3 +323,213 @@ async def test_paper_loop_concurrent_start_creates_single_task() -> None:
     assert run_count == 1
     await loop.stop()
     assert loop._task is None
+
+
+# ----------------------------------------------------------------------
+# 6. Independent Review Gap Regression Tests
+# ----------------------------------------------------------------------
+
+
+def test_sensitive_read_and_compute_endpoints_fail_closed_without_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When neither token nor explicit local opt-in is set, sensitive routes MUST return 401."""
+    monkeypatch.delenv("NEXUSTRADE_API_TOKEN", raising=False)
+    monkeypatch.delenv("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL", raising=False)
+    monkeypatch.delenv("NEXUSTRADE_ALLOW_RAW_CONFIG", raising=False)
+
+    client = TestClient(app)
+
+    # Public health/readiness endpoints remain accessible
+    assert client.get("/").status_code == 200
+    assert client.get("/runtime/readiness").status_code == 200
+
+    protected_gets = [
+        "/orders",
+        "/orders/fills",
+        "/orders/pending",
+        "/paper-trading/portfolio",
+        "/paper-trading/positions",
+        "/paper-trading/executions",
+        "/paper-trading/trades",
+        "/paper-trading/audit",
+        "/portfolio",
+        "/audit/log",
+        "/agents/reasoning",
+        "/agents/committee/evaluations",
+        "/risk",
+        "/risk/decisions",
+        "/trade-plans/validations",
+        "/config",
+        "/runtime",
+        "/runtime/ticks",
+    ]
+    for path in protected_gets:
+        assert client.get(path).status_code == 401, f"Expected 401 for unauthenticated GET {path}"
+
+    protected_posts = [
+        ("/opportunities/scan-strategies", {}),
+        ("/opportunities/monitor/start", {}),
+        ("/opportunities/monitor/stop", None),
+        ("/agents/committee/benchmark", {}),
+        ("/trade-plans/validate", {"symbol": "AAPL", "direction": "LONG"}),
+    ]
+    for path, body in protected_posts:
+        r = client.post(path, json=body) if body is not None else client.post(path)
+        assert r.status_code == 401, f"Expected 401 for unauthenticated POST {path}"
+
+    # Authenticated access succeeds with Bearer token
+    monkeypatch.setenv("NEXUSTRADE_API_TOKEN", "prod-token-xyz")
+    headers = {"Authorization": "Bearer prod-token-xyz"}
+    assert client.get("/orders", headers=headers).status_code == 200
+    assert client.get("/paper-trading/portfolio", headers=headers).status_code == 200
+    assert client.get("/portfolio", headers=headers).status_code == 200
+    assert client.get("/audit/log", headers=headers).status_code == 200
+    assert client.get("/agents/reasoning", headers=headers).status_code == 200
+    assert client.get("/config", headers=headers).status_code == 200
+
+
+def test_local_opt_in_rejects_non_loopback_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import Request
+
+    from nexustrade.web.auth import require_api_auth
+
+    monkeypatch.delenv("NEXUSTRADE_API_TOKEN", raising=False)
+    monkeypatch.setenv("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL", "1")
+
+    remote_req = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/orders",
+            "headers": [],
+            "client": ("203.0.113.5", 50000),
+        }
+    )
+    with pytest.raises(Exception) as exc_info:
+        asyncio.run(require_api_auth(remote_req, None, None))
+    assert getattr(exc_info.value, "status_code", None) == 403
+
+
+def test_dashboard_auth_headers_include_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nexustrade.web import dashboard
+
+    monkeypatch.delenv("NEXUSTRADE_API_TOKEN", raising=False)
+    assert dashboard._auth_headers() == {}
+
+    monkeypatch.setenv("NEXUSTRADE_API_TOKEN", "dash-token-123")
+    assert dashboard._auth_headers() == {"Authorization": "Bearer dash-token-123"}
+
+
+@pytest.mark.asyncio
+async def test_llm_router_request_timeout_fallback_and_recovery() -> None:
+    now_box = [10.0]
+    cfg = LLMConfig(
+        mode="cloud",
+        fast=LLMProviderConfig(provider="primary_p", model="m1"),
+        deep=LLMProviderConfig(provider="primary_p", model="m1"),
+        fallbacks=[LLMProviderConfig(provider="backup_p", model="m2")],
+        request_timeout_seconds=0.05,
+    )
+    router = LLMRouter(
+        cfg,
+        failure_threshold=1,
+        cooldown_seconds=30.0,
+        clock=lambda: now_box[0],
+    )
+    # 1. Primary times out -> fallback succeeds with fallback provenance
+    hang_backup = [False]
+
+    async def _fake_raw(params: dict[str, Any], messages: list[dict[str, str]]) -> Any:
+        model = str(params.get("model", ""))
+        if "m1" in model and now_box[0] < 45.0:
+            await asyncio.sleep(1.0)
+        if "m2" in model and hang_backup[0]:
+            await asyncio.sleep(1.0)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=f"ok:{model}"))],
+            usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2),
+        )
+
+    router._call_llm_raw = _fake_raw  # type: ignore[method-assign]
+
+    res = await router.complete_with_metadata([{"role": "user", "content": "hi"}])
+    assert res.used_fallback is True
+    assert res.provider == "backup_p"
+    assert router.health_snapshot()["primary_p:m1"]["status"] == "cooldown"
+
+    # 2. Both primary (cooling down) and fallback (times out) fail -> explicit RuntimeError (no fabricated success)
+    hang_backup[0] = True
+    with pytest.raises(RuntimeError, match="All LLM providers failed"):
+        await router.complete_with_metadata([{"role": "user", "content": "hi"}])
+    assert router.health_snapshot()["backup_p:m2"]["status"] == "cooldown"
+
+    # 3. After cooldown expiry, primary recovers
+    now_box[0] = 50.0
+    hang_backup[0] = False
+    rec = await router.complete_with_metadata([{"role": "user", "content": "hi"}])
+    assert rec.used_fallback is False
+    assert rec.provider == "primary_p"
+    assert router.health_snapshot()["primary_p:m1"]["status"] == "healthy"
+
+
+def test_llm_config_rejects_invalid_timeout() -> None:
+    from pydantic import ValidationError
+
+    base = {
+        "mode": "cloud",
+        "fast": {"provider": "openai", "model": "gpt-4o-mini"},
+        "deep": {"provider": "anthropic", "model": "claude-haiku-4-5"},
+    }
+    for bad in (0, -5.0, float("nan"), float("inf"), True):
+        with pytest.raises(ValidationError):
+            LLMConfig(**base, request_timeout_seconds=bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_data_router_from_config_wires_request_timeout() -> None:
+    from pydantic import ValidationError
+
+    from nexustrade.core.config import DataConfig, ProviderReliabilityConfig
+
+    for bad in (0, -1.0, float("nan"), float("inf"), False):
+        with pytest.raises(ValidationError):
+            ProviderReliabilityConfig(request_timeout_seconds=bad)  # type: ignore[arg-type]
+
+    data_cfg = DataConfig(
+        routing={"us_equity": ["slow_h", "fast_backup"]},
+        provider_reliability=ProviderReliabilityConfig(
+            quote_max_age_seconds=60.0,
+            failure_threshold=1,
+            cooldown_seconds=30.0,
+            request_timeout_seconds=0.04,
+        ),
+    )
+    router = DataRouter.from_config(data_cfg)
+    assert router._request_timeout_seconds == pytest.approx(0.04)
+
+    class _SlowHealthProvider:
+        name = "slow_h"
+        supported_markets = ["us_equity"]
+        supports_quotes = True
+
+        async def health_check(self) -> bool:
+            await asyncio.sleep(1.0)
+            return True
+
+        async def get_quote(self, symbol: str) -> Quote:
+            await asyncio.sleep(1.0)
+            return _make_quote(symbol, 100.0, self.name)
+
+        async def get_ohlcv(self, symbol: str, timeframe: str, start: datetime, end: datetime) -> list[OHLCV]:
+            await asyncio.sleep(1.0)
+            return []
+
+    router.register_provider(_SlowHealthProvider())
+    router.register_provider(_FastBackupProvider())
+
+    q = await router.get_quote("AAPL")
+    assert q.source == "fast_backup"
+    end = datetime.now(UTC)
+    bars = await router.get_ohlcv("AAPL", "1d", end - timedelta(days=2), end)
+    assert bars[0].source == "fast_backup"

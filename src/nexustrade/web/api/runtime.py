@@ -33,7 +33,7 @@ class StartPayload(BaseModel):
     config_path: str = "config/demo.yaml"
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_api_auth)])
 async def runtime_snapshot() -> dict[str, Any]:
     """Return a top-level snapshot of the runtime state."""
     state = get_runtime_state()
@@ -212,7 +212,7 @@ async def runtime_tick(payload: StartPayload | None = None) -> dict[str, Any]:
     }
 
 
-@router.get("/ticks")
+@router.get("/ticks", dependencies=[Depends(require_api_auth)])
 async def runtime_ticks(limit: int = 50) -> list[dict[str, Any]]:
     state = get_runtime_state()
     items = list(state.ticks)[-limit:]
