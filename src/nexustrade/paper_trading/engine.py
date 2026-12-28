@@ -583,9 +583,15 @@ class RealisticPaperTradingEngine:
         qty: float,
         quote: Quote,
         limit_price: float | None = None,
+        stop_price: float | None = None,
+        stop_triggered: bool = False,
         gap_open_price: float | None = None,
     ) -> dict[str, float]:
-        """Calculate fill price, spread cost, slippage, brokerage, exchange fees, and tax."""
+        """Calculate fill price, spread cost, slippage, brokerage, exchange fees, and tax.
+
+        Shared by both execution and pre-fill Phase 9 risk revalidation so risk checks
+        always evaluate the exact simulated fill price.
+        """
         cm = self._cost_model
         bid = float(quote.bid) if quote.bid is not None else 0.0
         ask = float(quote.ask) if quote.ask is not None else 0.0
@@ -605,20 +611,32 @@ class RealisticPaperTradingEngine:
             spread_px = (ref_price + half_spread) if side == "buy" else max(1e-8, ref_price - half_spread)
             spread_cost = half_spread * qty
 
+        # For untriggered stop/stop_limit orders, project from the trigger threshold when beyond market.
+        base_px = spread_px
+        if (
+            order_type in ("stop", "stop_limit")
+            and not stop_triggered
+            and gap_open_price is None
+            and stop_price is not None
+            and _is_pos_finite(stop_price)
+        ):
+            stop_f = float(stop_price)
+            base_px = max(spread_px, stop_f) if side == "buy" else min(spread_px, stop_f)
+
         if order_type in ("limit", "stop_limit") and limit_price is not None:
             # Limit orders never fill worse than their limit price and incur no extra adverse slippage.
             if side == "buy":
-                fill_price = min(float(limit_price), spread_px)
+                fill_price = min(float(limit_price), base_px)
             else:
-                fill_price = max(float(limit_price), spread_px)
+                fill_price = max(float(limit_price), base_px)
             slippage_cost = 0.0
         else:
-            slip_px = spread_px * cm.slippage_pct
+            slip_px = base_px * cm.slippage_pct
             if side == "buy":
-                fill_price = spread_px + slip_px
+                fill_price = base_px + slip_px
             else:
-                fill_price = max(1e-8, spread_px - slip_px)
-            slippage_cost = abs(fill_price - spread_px) * qty
+                fill_price = max(1e-8, base_px - slip_px)
+            slippage_cost = abs(fill_price - base_px) * qty
 
         notional = fill_price * qty
         brokerage_fee = notional * cm.commission_pct
@@ -709,6 +727,43 @@ class RealisticPaperTradingEngine:
             if side != expected_side:
                 raise ValueError(
                     f"Order side ({side}) contradicts trade plan direction ({plan.direction})."
+                )
+            if plan.stop_loss is not None and entry_price is not None and _is_pos_finite(entry_price):
+                projected_entry = float(entry_price)
+                stop_px = float(plan.stop_loss.stop_loss_price)
+                if (plan.direction == "LONG" and stop_px >= projected_entry) or (
+                    plan.direction == "SHORT" and stop_px <= projected_entry
+                ):
+                    return (
+                        self._risk_manager.evaluate_order_proposal(
+                            symbol=symbol,
+                            market=market,
+                            direction=plan.direction,
+                            entry_price=projected_entry,
+                            stop_loss_price=stop_px,
+                            take_profit_price=take_profit,
+                            portfolio=portfolio,
+                            timeframe=timeframe,
+                            plan_id=plan.plan_id,
+                            constraints=constraints,
+                            open_position_risks=open_risks,
+                            recent_trade_pnls=recent_pnls,
+                            risk_per_trade_pct=risk_per_trade_pct,
+                        ),
+                        plan,
+                    )
+                proj_dist = abs(projected_entry - stop_px)
+                updated_stop = plan.stop_loss.model_copy(
+                    update={
+                        "distance": proj_dist,
+                        "risk_pct": proj_dist / projected_entry,
+                    }
+                )
+                plan = plan.model_copy(
+                    update={
+                        "entry_price": projected_entry,
+                        "stop_loss": updated_stop,
+                    }
                 )
             decision = self._risk_manager.evaluate(
                 plan,
@@ -1059,19 +1114,41 @@ class RealisticPaperTradingEngine:
     # Manual Approval & Revalidation Gate
     # ------------------------------------------------------------------
 
+    def _project_execution_price(
+        self,
+        order: PaperOrderRecord,
+        quote: Quote,
+        *,
+        gap_open_price: float | None = None,
+    ) -> float:
+        """Return the exact simulated fill price used by _compute_fill_economics."""
+        econ = self._compute_fill_economics(
+            side=order.side,
+            order_type=order.order_type,
+            qty=max(float(order.remaining_qty), 1.0),
+            quote=quote,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            stop_triggered=bool(order.metadata.get("stop_triggered", False)),
+            gap_open_price=gap_open_price,
+        )
+        return float(econ["fill_price"])
+
     def _revalidate_order_risk_or_block(
         self,
         order: PaperOrderRecord,
         quote: Quote,
         *,
         entry_price: float | None = None,
+        gap_open_price: float | None = None,
         now: datetime,
         context_label: str,
     ) -> PortfolioRiskDecision:
         """Revalidate an order against a fresh portfolio snapshot and Phase 9 risk controls.
 
-        Updates the order and raises RuntimeError if REJECTED, NEEDS_REVIEW, or if
-        safe remaining quantity decreased (forcing explicit manual re-approval).
+        Uses the exact projected simulated execution price (bid/ask spread, adverse slippage,
+        limit protection, and stop trigger/gap-through behavior). Updates the order and raises
+        RuntimeError if REJECTED, NEEDS_REVIEW, or if safe remaining quantity decreased.
         """
         constraints = self._build_constraints(
             market=order.market,
@@ -1083,18 +1160,12 @@ class RealisticPaperTradingEngine:
         )
         if entry_price is not None and _is_pos_finite(entry_price):
             eff_entry = float(entry_price)
-        elif order.plan_id:
-            eff_entry = order.reference_price
-        elif order.order_type in ("limit", "stop_limit") and order.limit_price is not None:
-            # Worst-case fillable price for a limit order cannot exceed limit_price on BUY
-            # or fall below limit_price on SELL; still detects adverse gaps past stop_loss.
-            eff_entry = (
-                min(float(order.limit_price), float(quote.last))
-                if order.side == "buy"
-                else max(float(order.limit_price), float(quote.last))
-            )
         else:
-            eff_entry = float(quote.last)
+            eff_entry = self._project_execution_price(
+                order,
+                quote,
+                gap_open_price=gap_open_price,
+            )
         decision, _ = self._evaluate_risk_for_order(
             symbol=order.symbol,
             market=order.market,
@@ -1161,6 +1232,7 @@ class RealisticPaperTradingEngine:
                 "explicit re-approval of the updated quantity is required."
             )
 
+        order.risk_decision_id = decision.decision_id
         return decision
 
     def approve_and_execute(
@@ -1421,7 +1493,7 @@ class RealisticPaperTradingEngine:
                 self._revalidate_order_risk_or_block(
                     order,
                     quote,
-                    entry_price=gap_open_price,
+                    gap_open_price=gap_open_price,
                     now=now,
                     context_label=context_label,
                 )
@@ -1487,6 +1559,8 @@ class RealisticPaperTradingEngine:
             qty=fill_qty,
             quote=quote,
             limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            stop_triggered=bool(order.metadata.get("stop_triggered", False)),
             gap_open_price=gap_open_price,
         )
         fill_price = econ["fill_price"]

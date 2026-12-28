@@ -1075,3 +1075,209 @@ def test_bar_resting_entry_blocked_by_circuit_breaker_while_stop_exits_work(tmp_
     assert execs[0].exit_reason == "stop_loss"
     assert eng.get_order(o_lim.order_id).status == PaperOrderStatus.REJECTED  # type: ignore[union-attr]
     assert eng.list_positions() == []
+
+
+# ----------------------------------------------------------------------
+# 9. Final Risk Pricing Correction Regression Tests
+# ----------------------------------------------------------------------
+
+
+def test_market_buy_and_sell_risk_use_bid_ask_and_slippage(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        shortable_markets=["us_equity"],
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.01,  # 1% adverse slippage
+        ),
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.02,
+            max_position_pct=0.80,
+            max_symbol_exposure_pct=0.80,
+            max_portfolio_risk_pct=0.10,
+            max_total_exposure_pct=0.90,
+            max_open_positions=5,
+        ),
+    )
+
+    # BUY: last=100, ask=101, slip=1% -> projected fill = 102.01, stop=95 -> dist=7.01
+    o_buy = eng.submit_order_for_approval(
+        symbol="AAPL", side="buy", quantity=100, reference_price=100.0, stop_loss=95.0
+    )
+    q_buy = _fresh_quote("AAPL", 100.0, bid=99.0, ask=101.0)
+    approved_buy, ex_buy = eng.approve_and_execute(o_buy.order_id, quote=q_buy)
+    assert ex_buy is not None
+    expected_buy_px = 101.0 * 1.01
+    assert ex_buy.fill_price == pytest.approx(expected_buy_px)
+    assert eng._decision_store is not None
+    buy_dec = eng._decision_store.load(approved_buy.risk_decision_id)  # type: ignore[arg-type]
+    assert buy_dec is not None
+    assert buy_dec.entry_price == pytest.approx(expected_buy_px)
+
+    # SELL (short): last=100, bid=99, slip=1% -> projected fill = 98.01, stop=105 -> dist=6.99
+    o_sell = eng.submit_order_for_approval(
+        symbol="MSFT", side="sell", quantity=100, reference_price=100.0, stop_loss=105.0
+    )
+    q_sell = _fresh_quote("MSFT", 100.0, bid=99.0, ask=101.0)
+    approved_sell, ex_sell = eng.approve_and_execute(o_sell.order_id, quote=q_sell)
+    assert ex_sell is not None
+    expected_sell_px = 99.0 * 0.99
+    assert ex_sell.fill_price == pytest.approx(expected_sell_px)
+    sell_dec = eng._decision_store.load(approved_sell.risk_decision_id)  # type: ignore[arg-type]
+    assert sell_dec is not None
+    assert sell_dec.entry_price == pytest.approx(expected_sell_px)
+
+
+def test_adverse_slippage_forces_reapproval_instead_of_exceeding_stop_risk(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.02,  # 2% adverse slippage
+        ),
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.01,  # $1,000 max risk per trade
+            max_position_pct=0.50,
+            max_symbol_exposure_pct=0.50,
+            max_portfolio_risk_pct=0.10,
+            max_total_exposure_pct=0.80,
+            max_open_positions=5,
+        ),
+    )
+    # At reference 100, SL=90 -> dist=10 -> qty=100 fits $1,000 risk budget.
+    o = eng.submit_order_for_approval(
+        symbol="AAPL", side="buy", quantity=100, reference_price=100.0, stop_loss=90.0
+    )
+    assert o.status == PaperOrderStatus.PENDING_APPROVAL
+
+    # At ask=100 with 2% slippage -> fill=102.0 -> dist=12.0 -> safe qty=floor(1000/12)=83!
+    with pytest.raises(RuntimeError, match="re-approval"):
+        eng.approve_and_execute(o.order_id, quote=_fresh_quote("AAPL", 100.0, bid=99.9, ask=100.0))
+
+    o_after = eng.get_order(o.order_id)
+    assert o_after is not None
+    assert o_after.status == PaperOrderStatus.PENDING_APPROVAL
+    assert o_after.reapproval_required is True
+    assert o_after.remaining_qty == pytest.approx(83.0)
+    assert eng.list_executions() == []
+
+
+def test_limit_stop_and_stop_limit_risk_use_projected_executable_prices(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        shortable_markets=["us_equity"],
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.01,  # 1% slippage for stop orders
+        ),
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.02,
+            max_position_pct=0.50,
+            max_symbol_exposure_pct=0.50,
+            max_portfolio_risk_pct=0.20,
+            max_total_exposure_pct=0.90,
+            max_open_positions=5,
+        ),
+    )
+    assert eng._decision_store is not None
+
+    # Limit BUY: limit=100, market ask=98 -> executable price = 98 (better than limit)
+    o_lb = eng.submit_order_for_approval(
+        symbol="AAPL", side="buy", quantity=50, order_type="limit", limit_price=100.0, stop_loss=90.0
+    )
+    lb_app, lb_ex = eng.approve_and_execute(
+        o_lb.order_id, quote=_fresh_quote("AAPL", 97.9, bid=97.8, ask=98.0)
+    )
+    assert lb_ex is not None and lb_ex.fill_price == pytest.approx(98.0)
+    assert eng._decision_store.load(lb_app.risk_decision_id).entry_price == pytest.approx(98.0)  # type: ignore[union-attr,arg-type]
+
+    # Limit SELL: limit=100, market bid=102 -> executable price = 102 (better than limit)
+    o_ls = eng.submit_order_for_approval(
+        symbol="MSFT", side="sell", quantity=50, order_type="limit", limit_price=100.0, stop_loss=110.0
+    )
+    ls_app, ls_ex = eng.approve_and_execute(
+        o_ls.order_id, quote=_fresh_quote("MSFT", 102.1, bid=102.0, ask=102.2)
+    )
+    assert ls_ex is not None and ls_ex.fill_price == pytest.approx(102.0)
+    assert eng._decision_store.load(ls_app.risk_decision_id).entry_price == pytest.approx(102.0)  # type: ignore[union-attr,arg-type]
+
+    # Untriggered STOP BUY: market ask=115, stop=120, slip=1% -> projected fill = 120 * 1.01 = 121.2
+    o_st = eng.submit_order_for_approval(
+        symbol="NVDA", side="buy", quantity=20, order_type="stop", stop_price=120.0, stop_loss=110.0
+    )
+    st_app, st_ex = eng.approve_and_execute(
+        o_st.order_id, quote=_fresh_quote("NVDA", 114.9, bid=114.8, ask=115.0)
+    )
+    assert st_ex is None and st_app.status == PaperOrderStatus.OPEN
+    assert eng._decision_store.load(st_app.risk_decision_id).entry_price == pytest.approx(120.0 * 1.01)  # type: ignore[union-attr,arg-type]
+
+    # Untriggered STOP_LIMIT BUY: market ask=115, stop=120, limit=121 -> projected fill = 120 (clamped <= 121)
+    o_sl = eng.submit_order_for_approval(
+        symbol="GOOG",
+        side="buy",
+        quantity=20,
+        order_type="stop_limit",
+        stop_price=120.0,
+        limit_price=121.0,
+        stop_loss=110.0,
+    )
+    sl_app, sl_ex = eng.approve_and_execute(
+        o_sl.order_id, quote=_fresh_quote("GOOG", 114.9, bid=114.8, ask=115.0)
+    )
+    assert sl_ex is None and sl_app.status == PaperOrderStatus.OPEN
+    assert eng._decision_store.load(sl_app.risk_decision_id).entry_price == pytest.approx(120.0)  # type: ignore[union-attr,arg-type]
+
+    # Gap to ask=125 (> limit=121) triggers stop without filling above limit protection
+    execs_gap = eng.process_quote("GOOG", _fresh_quote("GOOG", 124.9, bid=124.8, ask=125.0))
+    assert execs_gap == []
+    o_sl_trig = eng.get_order(o_sl.order_id)
+    assert o_sl_trig is not None and o_sl_trig.metadata.get("stop_triggered") is True
+    assert o_sl_trig.status == PaperOrderStatus.OPEN
+
+    # Pullback to ask=120.8 (<= limit=121) fills at 120.8 and risk-checks at 120.8
+    execs_sl = eng.process_quote("GOOG", _fresh_quote("GOOG", 120.7, bid=120.6, ask=120.8))
+    assert len(execs_sl) == 1 and execs_sl[0].fill_price == pytest.approx(120.8)
+    o_sl_done = eng.get_order(o_sl.order_id)
+    assert eng._decision_store.load(o_sl_done.risk_decision_id).entry_price == pytest.approx(120.8)  # type: ignore[union-attr,arg-type]
+
+
+def test_plan_backed_order_risk_uses_projected_fill_price(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.02,
+        ),
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.01,
+            max_position_pct=0.50,
+            max_symbol_exposure_pct=0.50,
+            max_portfolio_risk_pct=0.10,
+            max_total_exposure_pct=0.80,
+            max_open_positions=5,
+        ),
+    )
+    _seed_valid_plan(eng, plan_id="p_slip", symbol="AAPL", entry=100.0, stop=90.0)
+    o = eng.submit_order_for_approval(symbol="AAPL", side="buy", quantity=100, plan_id="p_slip")
+    with pytest.raises(RuntimeError, match="re-approval"):
+        eng.approve_and_execute(o.order_id, quote=_fresh_quote("AAPL", 100.0, bid=99.9, ask=100.0))
+
+    o_after = eng.get_order(o.order_id)
+    assert o_after is not None and o_after.reapproval_required is True
+    assert o_after.remaining_qty == pytest.approx(83.0)
