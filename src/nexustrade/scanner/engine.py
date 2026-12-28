@@ -96,7 +96,7 @@ class OpportunityScanner:
         )
 
         # Strictly validate configured strategy names early so invalid config fails fast.
-        if self._config.strategies:
+        if self._config.strategies and not self._custom_strategies:
             for stype in self._config.strategies:
                 self._registry.get_class(stype)
 
@@ -150,14 +150,16 @@ class OpportunityScanner:
         config: ScannerConfig,
     ) -> list[BaseStrategy]:
         if self._custom_strategies:
+            selected = item.strategies or config.strategies
             return [
                 strat
                 for strat in self._custom_strategies
                 if strat.config.primary_timeframe == timeframe
                 and (
-                    not item.strategies
-                    or strat.name in item.strategies
-                    or strat.strategy_type in item.strategies
+                    not selected
+                    or strat.name in selected
+                    or strat.strategy_type in selected
+                    or strat.strategy_id in selected
                 )
             ]
 
@@ -308,7 +310,7 @@ class OpportunityScanner:
     ) -> ScanResult:
         """Scan pre-loaded OHLCV bars deterministically across instruments and timeframes."""
         cfg = config or self._config
-        if cfg is not self._config and cfg.strategies:
+        if cfg is not self._config and cfg.strategies and not self._custom_strategies:
             for stype in cfg.strategies:
                 self._registry.get_class(stype)
 
@@ -450,7 +452,7 @@ class OpportunityScanner:
                         continue
 
                     evaluations_run += 1
-                    state_key = (strat.name, sym_key, tf)
+                    state_key = (strat.strategy_id or strat.name, sym_key, tf)
                     state = self._strategy_states.setdefault(state_key, StrategyState())
                     htf_bars = (
                         closed_by_tf.get(strat.config.higher_timeframe)
@@ -512,7 +514,8 @@ class OpportunityScanner:
                     direction = "long" if signal.action == StrategyAction.ENTRY_LONG else "short"
 
                     setup_token = signal.setup_key or signal.timestamp.isoformat()
-                    dedup_key = f"{sym_key}:{tf}:{direction}:{strat.name}:{setup_token}"
+                    strat_identity = strat.strategy_id or strat.name
+                    dedup_key = f"{sym_key}:{tf}:{direction}:{strat_identity}:{setup_token}"
                     if cfg.deduplicate and dedup_key in self._seen_dedup_keys:
                         rejected.append(
                             RejectedCandidate(
@@ -684,6 +687,7 @@ class OpportunityScanner:
                         continue
 
                     closed_at = closed[-1].timestamp.astimezone(UTC) + timeframe_duration(tf)
+                    strat_meta = strat.config.metadata or {}
                     cand = OpportunityCandidate(
                         candidate_id=build_candidate_id(
                             item.symbol, tf, strat.strategy_id, direction, signal.timestamp
@@ -697,6 +701,21 @@ class OpportunityScanner:
                         strategy_id=strat.strategy_id,
                         strategy_name=strat.name,
                         strategy_version=strat.version,
+                        strategy_config_id=(
+                            str(strat_meta["config_id"])
+                            if strat_meta.get("config_id")
+                            else None
+                        ),
+                        strategy_config_version=(
+                            str(strat_meta["config_version"])
+                            if strat_meta.get("config_version")
+                            else None
+                        ),
+                        strategy_params_snapshot=(
+                            dict(strat.config.params)
+                            if strat_meta.get("config_id")
+                            else {}
+                        ),
                         signal_timestamp=signal.timestamp,
                         closed_at=closed_at,
                         entry_price=round(entry_price, 6),

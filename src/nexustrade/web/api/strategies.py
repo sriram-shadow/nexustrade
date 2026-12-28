@@ -2,109 +2,24 @@
 
 from __future__ import annotations
 
-import json
-import sqlite3
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from nexustrade.strategy import StrategyRegistry
+from nexustrade.strategy import (
+    StrategyConfigStore,
+    StrategyRegistry,
+    default_strategy_config_db_path,
+    validate_strategy_params as _shared_validate_strategy_params,
+)
 from nexustrade.strategy.parser import parse_strategy_from_dict
 from nexustrade.web.auth import require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
-
-
-class StrategyConfigStore:
-    """Durable SQLite store for user-saved strategy configurations."""
-
-    def __init__(self, db_path: str | Path) -> None:
-        self._db_path = Path(db_path)
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
-
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._db_path)
-
-    def _init_schema(self) -> None:
-        conn = self._connect()
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS strategy_configs (
-                        config_id TEXT PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        strategy_type TEXT NOT NULL,
-                        enabled INTEGER NOT NULL DEFAULT 1,
-                        updated_at TEXT NOT NULL,
-                        payload_json TEXT NOT NULL
-                    )
-                    """
-                )
-        finally:
-            conn.close()
-
-    def save(self, record: dict[str, Any]) -> dict[str, Any]:
-        conn = self._connect()
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO strategy_configs (
-                        config_id, name, strategy_type, enabled, updated_at, payload_json
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        record["config_id"],
-                        record["name"],
-                        record["strategy_type"],
-                        1 if record.get("enabled", True) else 0,
-                        record["updated_at"],
-                        json.dumps(record),
-                    ),
-                )
-        finally:
-            conn.close()
-        return record
-
-    def load(self, config_id: str) -> dict[str, Any] | None:
-        conn = self._connect()
-        try:
-            row = conn.execute(
-                "SELECT payload_json FROM strategy_configs WHERE config_id = ?",
-                (config_id,),
-            ).fetchone()
-        finally:
-            conn.close()
-        return json.loads(row[0]) if row is not None else None
-
-    def list_all(self) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT payload_json FROM strategy_configs ORDER BY updated_at DESC"
-            ).fetchall()
-        finally:
-            conn.close()
-        return [json.loads(r[0]) for r in rows]
-
-    def delete(self, config_id: str) -> bool:
-        conn = self._connect()
-        try:
-            with conn:
-                cursor = conn.execute(
-                    "DELETE FROM strategy_configs WHERE config_id = ?",
-                    (config_id,),
-                )
-                return cursor.rowcount > 0
-        finally:
-            conn.close()
 
 
 def _registry() -> StrategyRegistry:
@@ -112,7 +27,7 @@ def _registry() -> StrategyRegistry:
 
 
 def _config_store() -> StrategyConfigStore:
-    return StrategyConfigStore(Path(".nexustrade") / "strategy_configs.sqlite3")
+    return StrategyConfigStore(default_strategy_config_db_path())
 
 
 def _describe_strategy(registry: StrategyRegistry, strategy_type: str) -> dict[str, Any]:
@@ -146,46 +61,8 @@ def _validate_params_against_strategy(
     strategy_type: str,
     params: dict[str, Any],
 ) -> tuple[dict[str, Any], list[str]]:
-    """Validate parameter names, types, and strategy constructor constraints."""
-    errors: list[str] = []
-    try:
-        cls = registry.get_class(strategy_type)
-    except KeyError as exc:
-        return {}, [str(exc)]
-
-    defaults = cls.default_params()
-    unknown = sorted(set(params.keys()) - set(defaults.keys()))
-    if unknown:
-        errors.append(
-            f"Unsupported parameter(s) for {strategy_type!r}: {unknown}. "
-            f"Supported: {sorted(defaults.keys())}"
-        )
-
-    merged = dict(defaults)
-    for k, v in params.items():
-        if k not in defaults:
-            continue
-        expected = defaults[k]
-        if isinstance(expected, bool) and not isinstance(v, bool):
-            errors.append(f"Parameter {k!r} must be a boolean.")
-            continue
-        if isinstance(expected, int) and not isinstance(expected, bool):
-            if isinstance(v, bool) or not isinstance(v, int):
-                errors.append(f"Parameter {k!r} must be an integer.")
-                continue
-        if isinstance(expected, float):
-            if isinstance(v, bool) or not isinstance(v, (int, float)):
-                errors.append(f"Parameter {k!r} must be a number.")
-                continue
-        merged[k] = v
-
-    if not errors:
-        try:
-            registry.create(strategy_type, **merged)
-        except Exception as exc:
-            errors.append(f"Strategy validation failed: {exc}")
-
-    return merged, errors
+    """Delegate parameter validation to the shared StrategyConfigStore helper."""
+    return _shared_validate_strategy_params(registry, strategy_type, params)
 
 
 class StrategyValidateRequest(BaseModel):

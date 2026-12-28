@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import sqlite3
 import uuid
 from pathlib import Path
@@ -46,9 +47,11 @@ from nexustrade.llm.router import LLMRouter
 from nexustrade.paper_trading import (
     PaperCostModel,
     PaperTradingStore,
+    PaperEngineConfigConflictError,
     RealisticPaperBrokerAdapter,
     RealisticPaperTradingEngine,
     get_shared_paper_engine,
+    initialize_shared_paper_engine,
     set_shared_paper_engine,
 )
 from nexustrade.risk.circuit_breaker import CircuitBreaker
@@ -221,29 +224,19 @@ class PaperTradingLoop:
                 )
                 risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(self.config.risk)
                 db_path = cfg.get("database_path")
-                if db_path:
-                    engine = RealisticPaperTradingEngine(
-                        initial_cash=float(cfg.get("initial_cash", 100_000.0)),
-                        cost_model=cost_model,
-                        risk_config=risk_cfg,
-                        shortable_markets=list(cfg.get("shortable_markets", [])),
-                        store=PaperTradingStore(db_path),
-                        validation_store=self._get_validation_store(),
-                        decision_store=self._get_decision_store(),
-                        data_provider=self.data_provider,
-                    )
-                    set_shared_paper_engine(engine)
-                else:
-                    engine = get_shared_paper_engine(
-                        initial_cash=float(cfg.get("initial_cash", 100_000.0)),
-                        cost_model=cost_model,
-                        risk_config=risk_cfg,
-                        shortable_markets=list(cfg.get("shortable_markets", [])),
-                        data_provider=self.data_provider,
-                    )
+                engine = initialize_shared_paper_engine(
+                    database_path=db_path,
+                    initial_cash=float(cfg.get("initial_cash", 100_000.0)),
+                    cost_model=cost_model,
+                    risk_config=risk_cfg,
+                    shortable_markets=list(cfg.get("shortable_markets", [])),
+                    validation_store=self._get_validation_store() if db_path else None,
+                    decision_store=self._get_decision_store() if db_path else None,
+                    data_provider=self.data_provider,
+                )
                 self.paper_engine = engine
                 return RealisticPaperBrokerAdapter(engine)
-        engine = get_shared_paper_engine(data_provider=self.data_provider)
+        engine = initialize_shared_paper_engine(data_provider=self.data_provider)
         self.paper_engine = engine
         return RealisticPaperBrokerAdapter(engine)
 
@@ -296,7 +289,7 @@ class PaperTradingLoop:
         base_dir = (
             self._approval_database_path.parent
             if self._approval_database_path is not None
-            else Path(".nexustrade")
+            else Path(os.getenv("NEXUSTRADE_STATE_DIR") or ".nexustrade")
         )
         self._risk_decision_store = RiskDecisionStore(base_dir / "risk_decisions.sqlite3")
         return self._risk_decision_store
@@ -307,7 +300,7 @@ class PaperTradingLoop:
         base_dir = (
             self._approval_database_path.parent
             if self._approval_database_path is not None
-            else Path(".nexustrade")
+            else Path(os.getenv("NEXUSTRADE_STATE_DIR") or ".nexustrade")
         )
         self._validation_store = SetupValidationStore(base_dir / "trade_validations.sqlite3")
         return self._validation_store
@@ -876,11 +869,14 @@ class PaperTradingLoop:
         *,
         watchlist: list[Any],
         scanner_config: Any | None = None,
-        run_committee: bool = True,
+        run_committee: bool | None = None,
+        committee_policy: str | None = None,
+        strategy_config_ids: list[str] | None = None,
         max_stage: int = 5,
     ) -> Any:
         """Execute Strategy -> Scanner -> Context -> Committee -> Validator -> Risk -> PENDING_APPROVAL."""
         from nexustrade.runtime.pipeline import IntelligencePipeline
+        from nexustrade.strategy import StrategyConfigStore, default_strategy_config_db_path
         from nexustrade.strategy.base import timeframe_duration
 
         if self.paper_engine is None:
@@ -902,8 +898,10 @@ class PaperTradingLoop:
                 except Exception as exc:
                     logger.warning("Pipeline OHLCV fetch failed for %s (%s): %s", item.symbol, tf, exc)
 
+        config_store = StrategyConfigStore(default_strategy_config_db_path())
         pipeline = IntelligencePipeline(
             paper_engine=self.paper_engine,
+            strategy_config_store=config_store,
             llm_router=self.llm_router,
         )
         return await pipeline.run_on_bars(
@@ -911,6 +909,8 @@ class PaperTradingLoop:
             watchlist=watchlist,
             scanner_config=scanner_config,
             run_committee=run_committee,
+            committee_policy=committee_policy,  # type: ignore[arg-type]
+            strategy_config_ids=strategy_config_ids,
             as_of=as_of,
             max_stage=max_stage,
         )

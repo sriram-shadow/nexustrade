@@ -16,7 +16,10 @@ from nexustrade.paper_trading.models import (
     PaperTargetLeg,
 )
 from nexustrade.paper_trading.singleton import (
+    PaperEngineConfigConflictError,
     get_shared_paper_engine,
+    initialize_shared_paper_engine,
+    is_shared_paper_engine_provisional,
     reset_shared_paper_engine,
     set_shared_paper_engine,
 )
@@ -37,7 +40,10 @@ __all__ = [
     "PaperTradingStore",
     "RealisticPaperBrokerAdapter",
     "RealisticPaperTradingEngine",
+    "PaperEngineConfigConflictError",
     "get_shared_paper_engine",
+    "initialize_shared_paper_engine",
+    "is_shared_paper_engine_provisional",
     "reset_shared_paper_engine",
     "set_shared_paper_engine",
 ]

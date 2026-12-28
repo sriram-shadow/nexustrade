@@ -1,7 +1,7 @@
 """Live gold opportunity finder endpoints (research-only)."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -235,8 +235,10 @@ class RunPipelineRequest(BaseModel):
     symbols: list[str] = Field(default_factory=list)
     timeframes: list[str] = Field(default_factory=lambda: ["1h", "4h", "1d"])
     strategies: list[str] = Field(default_factory=list)
+    strategy_config_ids: list[str] = Field(default_factory=list)
     min_quality_score: float = Field(default=40.0, ge=0.0, le=100.0)
-    run_committee: bool = True
+    run_committee: bool | None = None
+    committee_policy: Literal["require_committee", "strategy_only"] = "require_committee"
     max_stage: int = Field(default=5, ge=1, le=20)
 
 
@@ -276,10 +278,15 @@ async def run_intelligence_pipeline(
         min_quality_score=payload.min_quality_score,
         max_candidates=payload.max_stage,
     )
-    result = await loop.run_strategy_pipeline(
-        watchlist=selected,
-        scanner_config=cfg,
-        run_committee=payload.run_committee,
-        max_stage=payload.max_stage,
-    )
+    try:
+        result = await loop.run_strategy_pipeline(
+            watchlist=selected,
+            scanner_config=cfg,
+            run_committee=payload.run_committee,
+            committee_policy=payload.committee_policy,
+            strategy_config_ids=payload.strategy_config_ids or None,
+            max_stage=payload.max_stage,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return result.model_dump(mode="json")

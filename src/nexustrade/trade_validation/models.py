@@ -181,6 +181,9 @@ class ValidatedTradePlan(BaseModel):
     direction: Literal["LONG", "SHORT"]
     timeframe: str
     strategy_name: str | None = None
+    strategy_config_id: str | None = None
+    strategy_config_version: str | None = None
+    strategy_params_snapshot: dict[str, Any] = Field(default_factory=dict)
     entry_type: EntryOrderType = EntryOrderType.MARKET
     entry_price: float | None = None
     entry_zone: tuple[float, float] | None = None
