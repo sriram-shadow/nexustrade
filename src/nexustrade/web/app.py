@@ -31,6 +31,7 @@ from nexustrade.web.api.health import router as health_router
 from nexustrade.web.api.markets import router as markets_router
 from nexustrade.web.api.opportunities import router as opportunities_router
 from nexustrade.web.api.orders import router as orders_router
+from nexustrade.web.api.paper_trading import router as paper_trading_router
 from nexustrade.web.api.portfolio import router as portfolio_router
 from nexustrade.web.api.risk import router as risk_router
 from nexustrade.web.api.robustness import router as robustness_router
@@ -101,6 +102,7 @@ app.include_router(portfolio_router, prefix="/portfolio", tags=["portfolio"])
 app.include_router(config_router, prefix="/config", tags=["config"])
 app.include_router(runtime_router, prefix="/runtime", tags=["runtime"])
 app.include_router(orders_router, prefix="/orders", tags=["orders"])
+app.include_router(paper_trading_router, prefix="/paper-trading", tags=["paper_trading"])
 app.include_router(agents_router, prefix="/agents", tags=["agents"])
 app.include_router(risk_router, prefix="/risk", tags=["risk"])
 app.include_router(audit_router, prefix="/audit", tags=["audit"])
