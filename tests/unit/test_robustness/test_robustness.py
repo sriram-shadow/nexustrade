@@ -487,3 +487,229 @@ def test_robustness_api_endpoints_end_to_end(monkeypatch: pytest.MonkeyPatch, tm
         "/robustness/evaluate",
         json={"strategy": {"strategy_type": "ema_crossover"}, "symbol": "NVDA", "bars": []},
     ).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 7. Independent Review Regressions: Warm-up History, HTF Causality, Regime Thresholds
+# ---------------------------------------------------------------------------
+
+
+def test_oos_warmup_initializes_state_and_excludes_warmup_trades():
+    # 70 IS bars + 25 OOS bars (with 5-bar purge gap = 100 bars total).
+    # The stateful strategy tries to BUY immediately on bar 0 (warm-up) AND again after
+    # seeing >= 60 bars. Without warm-up, the 25-bar OOS window could NEVER reach >= 60 bars.
+    bars = _make_bars("WARM", "1d", 100)
+    runs: list[list[datetime]] = []
+
+    def _warmup_probe():
+        seen: list[datetime] = []
+        runs.append(seen)
+        fired_oos = [False]
+
+        def fn(bar, pos, port):
+            seen.append(bar.timestamp)
+            if len(seen) == 1 and pos is None:
+                # Attempted warm-up trade — MUST be suppressed inside OOS test evaluation!
+                return "buy"
+            if len(seen) == 76 and pos is None and not fired_oos[0]:
+                # Fires strictly inside OOS (bar index 76 >= oos_start 75), impossible without warm-up!
+                fired_oos[0] = True
+                return "buy"
+            if len(seen) == 82 and pos is not None:
+                return "sell"
+            return None
+
+        return fn
+
+    tester = RobustnessTester(custom_strategies={"warmup_probe": _warmup_probe})
+    res = tester.run_is_oos(
+        StrategySpec(strategy_type="warmup_probe"),
+        bars,
+        split_config=SplitConfig(in_sample_ratio=0.70, purge_gap_bars=5, min_out_of_sample_bars=15),
+        cost_config=EvaluationCostConfig(commission_pct=0.0, slippage_pct=0.0, spread_pct=0.0),
+    )
+
+    oos_rec = res.out_of_sample_record
+    assert oos_rec is not None
+    # OOS window strictly covers bars [75:100] -> 25 bars, NOT 100 bars!
+    assert oos_rec.metrics.bars_evaluated == 25
+    assert oos_rec.start_date == bars[75].timestamp.isoformat()
+    assert oos_rec.end_date == bars[99].timestamp.isoformat()
+    # Second run is OOS: saw all 75 preceding warm-up bars + 25 OOS bars = 100 timestamps total
+    oos_seen = runs[-1]
+    assert len(oos_seen) == 100
+    assert oos_seen[0] == bars[0].timestamp
+    assert oos_seen[75] == bars[75].timestamp
+    # Exactly 1 scored trade (the one signaled inside OOS at bar 75), ZERO warm-up trades!
+    assert oos_rec.metrics.total_trades == 1
+    assert oos_rec.metrics.exposure_pct is not None and oos_rec.metrics.exposure_pct < 40.0
+
+    # Also prove real Phase 4 indicator strategy works on a short OOS window (< slow_period=30)
+    real_res = tester.run_is_oos(
+        StrategySpec(strategy_type="ema_crossover", params={"fast_period": 5, "slow_period": 30}),
+        _make_bars("EMA", "1d", 105),
+        split_config=SplitConfig(in_sample_ratio=0.75, min_out_of_sample_bars=20),
+    )
+    assert real_res.out_of_sample_record is not None
+    assert real_res.out_of_sample_record.metrics.bars_evaluated == 27
+    # Without warm-up history, regime indicators (EMA50/ADX14) would leave all 27 bars as warmup_unavailable
+    assert real_res.out_of_sample_record.dominant_regime != "warmup_unavailable"
+
+
+def test_walk_forward_warmup_receives_only_prior_history_and_htf_has_no_future_leak(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import nexustrade.strategy.base as strategy_base_mod
+
+    bars_1h = _make_bars("MTF", "1h", 140, start=datetime(2025, 1, 5, 0, 0, tzinfo=UTC))
+    bars_1d = _make_bars("MTF", "1d", 30, start=datetime(2024, 12, 20, 0, 0, tzinfo=UTC))
+
+    # Spy on actual timestamps passed into BaseStrategy.closed_higher_timeframe_bars
+    htf_checks: list[tuple[datetime, datetime]] = []
+    orig_closed_htf = strategy_base_mod.closed_higher_timeframe_bars
+
+    def _spy_closed_htf(higher_bars, decision_timestamp, higher_timeframe=None):
+        result = orig_closed_htf(higher_bars, decision_timestamp, higher_timeframe=higher_timeframe)
+        for hb in result:
+            htf_checks.append((hb.timestamp, decision_timestamp))
+        return result
+
+    monkeypatch.setattr(strategy_base_mod, "closed_higher_timeframe_bars", _spy_closed_htf)
+
+    # Track per-window seen timestamps with a spy callback
+    window_seen: list[list[datetime]] = []
+
+    def _wf_spy():
+        seen: list[datetime] = []
+        window_seen.append(seen)
+
+        def fn(bar, pos, port):
+            seen.append(bar.timestamp)
+            if len(seen) == 10 and pos is None:
+                return "buy"  # Warm-up buy must be suppressed on test windows
+            return None
+
+        return fn
+
+    tester_spy = RobustnessTester(custom_strategies={"wf_spy": _wf_spy})
+    wf_spy_res = tester_spy.run_walk_forward(
+        StrategySpec(strategy_type="wf_spy"),
+        bars_1h,
+        cost_config=EvaluationCostConfig(periods_per_year=1638.0),
+        walk_forward_config=WalkForwardConfig(mode="rolling", train_bars=50, test_bars=25, purge_gap_bars=4),
+    )
+    assert wf_spy_res.completed_windows >= 2
+    for w in wf_spy_res.windows:
+        if not w.complete:
+            continue
+        assert w.test_metrics is not None
+        assert w.test_metrics.bars_evaluated == 25
+        assert w.test_metrics.total_trades == 0  # Warm-up buy suppressed!
+        assert w.train_end < w.test_start
+    # Last completed test run saw bar 0 up through its own test_end (never beyond!)
+    completed_wins = [w for w in wf_spy_res.windows if w.complete]
+    last_w = completed_wins[-1]
+    assert window_seen[-1][0] == bars_1h[0].timestamp
+    assert window_seen[-1][-1].isoformat() == last_w.test_end
+    assert all(ts.isoformat() <= last_w.test_end for ts in window_seen[-1])
+
+    # Run real MTF Phase 4 strategy through walk-forward and assert zero future HTF bars exposed
+    tester_mtf = RobustnessTester()
+    wf_mtf = tester_mtf.run_walk_forward(
+        StrategySpec(
+            strategy_type="ema_crossover",
+            params={"fast_period": 5, "slow_period": 15},
+            higher_timeframe="1d",
+        ),
+        bars_1h,
+        market="us_equity",
+        timeframe="1h",
+        higher_timeframe_bars=bars_1d,
+        cost_config=EvaluationCostConfig(periods_per_year=1638.0),
+        walk_forward_config=WalkForwardConfig(
+            mode="rolling",
+            train_bars=60,
+            test_bars=25,
+            purge_gap_bars=3,
+            candidate_params=[
+                {"fast_period": 5, "slow_period": 15},
+                {"fast_period": 8, "slow_period": 21},
+            ],
+        ),
+    )
+    assert wf_mtf.completed_windows >= 2
+    assert htf_checks
+    # Every visible daily HTF candle MUST have closed on or before decision_timestamp!
+    assert all(hb_ts + timedelta(days=1) <= dec_ts for hb_ts, dec_ts in htf_checks)
+
+
+def test_regime_robustness_excludes_under_sampled_regimes():
+    from nexustrade.evaluation.models import RegimePerformance, StrategyEvaluationRecord
+    from nexustrade.robustness.engine import _build_regime_robustness
+
+    def _dummy_record(breakdown: list[RegimePerformance]) -> StrategyEvaluationRecord:
+        from nexustrade.evaluation.models import EvaluationMetricsSummary
+
+        return StrategyEvaluationRecord(
+            evaluation_id="eval_reg_test",
+            evaluated_at=datetime.now(UTC),
+            strategy_name="reg_test",
+            strategy_type="ema_crossover",
+            strategy_id="reg:1",
+            symbol="AAPL",
+            timeframe="1d",
+            start_date="2025-01-01T00:00:00+00:00",
+            end_date="2025-06-01T00:00:00+00:00",
+            dataset_fingerprint="abc",
+            cost_config=EvaluationCostConfig(),
+            metrics=EvaluationMetricsSummary(),
+            dominant_regime="trending_bullish",
+            volatility_regime="normal",
+            regime_breakdown=breakdown,
+            why_summary="test",
+        )
+
+    # 1. Mixture: 2 sufficiently sampled (1 profitable, 1 weak) + 1 under-sampled (3 < 5 trades)
+    mix_rec = _dummy_record([
+        RegimePerformance(
+            regime="trending_bullish", bar_count=60, trades=8, winning_trades=6, losing_trades=2,
+            win_rate=0.75, win_rate_pct=75.0, total_pnl=1200.0, profit_factor=2.4, expectancy=150.0,
+        ),
+        RegimePerformance(
+            regime="trending_bearish", bar_count=40, trades=6, winning_trades=2, losing_trades=4,
+            win_rate=0.33, win_rate_pct=33.3, total_pnl=-400.0, profit_factor=0.6, expectancy=-66.7,
+        ),
+        RegimePerformance(
+            regime="ranging", bar_count=30, trades=3, winning_trades=3, losing_trades=0,
+            win_rate=1.0, win_rate_pct=100.0, total_pnl=500.0, profit_factor=None, expectancy=166.7,
+        ),
+    ])
+    mix_res = _build_regime_robustness(mix_rec, min_regime_trades=5)
+    assert mix_res.active_regimes == ["trending_bullish", "trending_bearish"]
+    assert mix_res.profitable_regimes == ["trending_bullish"]
+    assert mix_res.weak_regimes == ["trending_bearish"]
+    assert mix_res.consistency_ratio == pytest.approx(0.5, abs=1e-6)
+    ranging_entry = next(e for e in mix_res.regime_entries if e.regime == "ranging")
+    assert ranging_entry.trades == 3
+    assert ranging_entry.insufficient_sample is True
+    assert ranging_entry.consistent_positive is None
+    assert any("excluded under-sampled" in w.lower() for w in mix_res.warnings)
+
+    # 2. All regimes under-sampled -> consistency_ratio MUST be None + insufficient-evidence warning
+    all_low_rec = _dummy_record([
+        RegimePerformance(
+            regime="trending_bullish", bar_count=50, trades=2, winning_trades=2, losing_trades=0,
+            win_rate=1.0, win_rate_pct=100.0, total_pnl=300.0, profit_factor=None, expectancy=150.0,
+        ),
+        RegimePerformance(
+            regime="ranging", bar_count=40, trades=4, winning_trades=1, losing_trades=3,
+            win_rate=0.25, win_rate_pct=25.0, total_pnl=-150.0, profit_factor=0.5, expectancy=-37.5,
+        ),
+    ])
+    low_res = _build_regime_robustness(all_low_rec, min_regime_trades=5)
+    assert low_res.active_regimes == []
+    assert low_res.profitable_regimes == []
+    assert low_res.weak_regimes == []
+    assert low_res.consistency_ratio is None
+    assert all(e.insufficient_sample is True and e.consistent_positive is None for e in low_res.regime_entries)
+    assert any("insufficient evidence" in w.lower() for w in low_res.warnings)

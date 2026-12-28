@@ -17,14 +17,19 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from nexustrade.backtest.engine import BacktestEngine
+from nexustrade.backtest.engine import BacktestEngine, BacktestResult
+from nexustrade.backtest.metrics import compute_metrics, resolve_annualization_periods
 from nexustrade.context.models import ContextConfig
 from nexustrade.core.models import OHLCV
 from nexustrade.evaluation.evaluator import (
     StrategyEvaluationEngine,
+    _attribute_trades_by_regime,
+    _build_metrics_summary,
+    _build_performance_narrative,
     _dt_utc,
     _filter_and_validate_slice,
     _fingerprint_bars,
+    _label_bar_regimes,
 )
 from nexustrade.evaluation.models import (
     EvaluationCostConfig,
@@ -207,7 +212,7 @@ def _build_regime_robustness(
     for rp in record.regime_breakdown:
         is_insuff = rp.trades < min_regime_trades
         consistent_pos: bool | None = None
-        if rp.trades > 0:
+        if not is_insuff:
             active.append(rp.regime)
             pnl = rp.total_pnl if rp.total_pnl is not None else 0.0
             pf_ok = rp.profit_factor is None or rp.profit_factor >= 1.0
@@ -230,13 +235,25 @@ def _build_regime_robustness(
             )
         )
 
+    under_sampled = [e.regime for e in entries if e.trades > 0 and e.insufficient_sample]
     consistency_ratio = round(len(profitable) / len(active), 4) if active else None
-    if not active:
+    if not any(e.trades > 0 for e in entries):
         warnings.append("No completed trades could be attributed to a market regime.")
-    elif weak:
+    elif not active:
         warnings.append(
-            f"Strategy underperformed in regime(s): {', '.join(weak)}."
+            f"Insufficient evidence for regime consistency: no regime met min_regime_trades={min_regime_trades} "
+            f"(under-sampled: {', '.join(under_sampled)})."
         )
+    else:
+        if weak:
+            warnings.append(
+                f"Strategy underperformed in regime(s): {', '.join(weak)}."
+            )
+        if under_sampled:
+            warnings.append(
+                f"Excluded under-sampled regime(s) (< {min_regime_trades} trades) from consistency ratio: "
+                f"{', '.join(under_sampled)}."
+            )
     if any(r.regime == "warmup_unavailable" and r.trades > 0 for r in entries):
         warnings.append(
             "One or more trades occurred during indicator warm-up before regime classification stabilized."
@@ -323,6 +340,214 @@ class RobustnessTester:
                     bar_rets.append(r)
         return trade_pnls, bar_rets
 
+    def _evaluate_window_with_warmup(
+        self,
+        spec: StrategySpec,
+        *,
+        warmup_bars: Sequence[OHLCV],
+        test_bars: Sequence[OHLCV],
+        market: str | None,
+        timeframe: str,
+        higher_timeframe_bars: Sequence[OHLCV] | None,
+        cost_config: EvaluationCostConfig,
+        ranking_criteria: RankingCriteria,
+    ) -> StrategyEvaluationRecord:
+        """Evaluate *test_bars* with preceding causal *warmup_bars* excluded from scoring.
+
+        Warm-up bars initialize indicators, stateful strategies, and causal regime
+        labels, while the gated callback suppresses all warm-up orders so zero
+        warm-up trades, PnL, drawdown, or exposure enter the test-window metrics.
+        """
+        if not warmup_bars:
+            return self._eval_engine.evaluate_single(
+                spec,
+                test_bars,
+                market=market,
+                timeframe=timeframe,
+                higher_timeframe_bars=higher_timeframe_bars,
+                cost_config=cost_config,
+                ranking_criteria=ranking_criteria,
+                persist=False,
+            )
+
+        norm_warmup = _filter_and_validate_slice(warmup_bars)
+        norm_test = _filter_and_validate_slice(test_bars)
+        if not norm_test:
+            raise ValueError("test_bars must not be empty")
+        if norm_warmup and norm_warmup[-1].timestamp >= norm_test[0].timestamp:
+            raise ValueError("warmup_bars must strictly precede test_bars chronologically")
+
+        combined_bars = norm_warmup + norm_test
+        warmup_len = len(norm_warmup)
+
+        # Clip higher-timeframe history strictly to end of test window; per-bar closure
+        # is enforced causally by BaseStrategy / make_yaml_strategy_fn at every bar.
+        htf_combined = (
+            _filter_and_validate_slice(higher_timeframe_bars, end_date=norm_test[-1].timestamp)
+            if higher_timeframe_bars
+            else None
+        )
+
+        resolve_annualization_periods(
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=cost_config.periods_per_year,
+        )
+
+        bt = BacktestEngine(
+            initial_capital=cost_config.initial_capital,
+            commission_pct=cost_config.commission_pct,
+            slippage_pct=cost_config.slippage_pct,
+            spread_pct=cost_config.spread_pct,
+        )
+        # Benchmark strictly reflects the test window (no warm-up return included).
+        bench = bt.run_buy_and_hold(
+            norm_test,
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=cost_config.periods_per_year,
+            risk_free_rate=cost_config.risk_free_rate,
+        )
+
+        s_name, s_type, s_id, s_ver, s_cfg, inner_fn = self._eval_engine._resolve_strategy(
+            spec,
+            timeframe=timeframe,
+            bars=combined_bars,
+            htf_bars=htf_combined,
+            market=market,
+        )
+
+        bar_idx = 0
+
+        def _warmup_gated_fn(bar: OHLCV, position: Any, portfolio: Any) -> Any:
+            nonlocal bar_idx
+            cur = bar_idx
+            bar_idx += 1
+            action = inner_fn(bar, position, portfolio)
+            if cur < warmup_len:
+                # Initialize indicators and stateful strategy context, never trade.
+                return None
+            return action
+
+        full_res = bt.run(
+            combined_bars,
+            strategy_fn=_warmup_gated_fn,
+            strategy_name=s_name,
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=cost_config.periods_per_year,
+            risk_free_rate=cost_config.risk_free_rate,
+            benchmark_return=bench.metrics.total_return,
+        )
+
+        # Slice equity curve and re-index trades strictly to the test window.
+        test_equity_curve = full_res.equity_curve[warmup_len:]
+        test_trades: list[dict[str, Any]] = []
+        for t in full_res.trades:
+            t_adj = dict(t)
+            raw_bar_idx = t_adj.get("bar_index")
+            raw_sig_idx = t_adj.get("signal_bar_index")
+            if isinstance(raw_bar_idx, int):
+                if raw_bar_idx < warmup_len:
+                    raise RuntimeError("Warm-up invariant violated: trade entered during warm-up")
+                t_adj["bar_index"] = raw_bar_idx - warmup_len
+            if isinstance(raw_sig_idx, int):
+                if raw_sig_idx < warmup_len:
+                    raise RuntimeError("Warm-up invariant violated: trade signaled during warm-up")
+                t_adj["signal_bar_index"] = raw_sig_idx - warmup_len
+            test_trades.append(t_adj)
+
+        test_bt_metrics = compute_metrics(
+            test_equity_curve,
+            test_trades,
+            cost_config.initial_capital,
+            risk_free_rate=cost_config.risk_free_rate,
+            timeframe=timeframe,
+            market=market,
+            periods_per_year=cost_config.periods_per_year,
+            benchmark_return=bench.metrics.total_return,
+        )
+        test_result = BacktestResult(
+            strategy_name=s_name,
+            symbol=norm_test[0].symbol,
+            start_date=norm_test[0].timestamp.isoformat(),
+            end_date=norm_test[-1].timestamp.isoformat(),
+            initial_capital=cost_config.initial_capital,
+            final_value=test_equity_curve[-1] if test_equity_curve else cost_config.initial_capital,
+            metrics=test_bt_metrics,
+            equity_curve=test_equity_curve,
+            trades=test_trades,
+        )
+
+        summary = _build_metrics_summary(
+            bars=norm_test,
+            result=test_result,
+            cost_config=cost_config,
+            criteria=ranking_criteria,
+        )
+
+        # Warm up causal regime indicators on combined history, then score ONLY test bars.
+        all_trends, all_vols, _, _ = _label_bar_regimes(
+            combined_bars,
+            indicator_engine=self._indicator_engine,
+            ctx_config=self._context_config,
+        )
+        test_trends = all_trends[warmup_len:]
+        test_vols = all_vols[warmup_len:]
+        non_warm_trends = [lbl for lbl in test_trends if lbl != "warmup_unavailable"]
+        dom_trend = max(set(non_warm_trends), key=non_warm_trends.count) if non_warm_trends else "unavailable"
+        valid_vols = [lbl for lbl in test_vols if lbl != "unavailable"]
+        dom_vol = max(set(valid_vols), key=valid_vols.count) if valid_vols else "unavailable"
+
+        regime_breakdown = _attribute_trades_by_regime(
+            norm_test,
+            test_trades,
+            test_trends,
+        )
+        why, strengths, weaknesses = _build_performance_narrative(
+            strategy_name=s_name,
+            symbol=norm_test[0].symbol,
+            timeframe=timeframe,
+            metrics=summary,
+            regime_breakdown=regime_breakdown,
+        )
+
+        warnings: list[str] = []
+        if not summary.sample_size_sufficient and summary.insufficient_sample_reason:
+            warnings.append(summary.insufficient_sample_reason)
+        if summary.unavailable_metrics:
+            warnings.append(
+                f"Unavailable metrics kept null (never zeroed): {', '.join(summary.unavailable_metrics)}"
+            )
+
+        return StrategyEvaluationRecord(
+            evaluation_id=f"eval_{uuid.uuid4().hex[:14]}",
+            evaluated_at=datetime.now(UTC),
+            strategy_name=s_name,
+            strategy_type=s_type,
+            strategy_id=s_id,
+            strategy_version=s_ver,
+            strategy_config=s_cfg,
+            symbol=norm_test[0].symbol,
+            market=market,
+            timeframe=timeframe,
+            higher_timeframe=spec.higher_timeframe,
+            start_date=norm_test[0].timestamp.isoformat(),
+            end_date=norm_test[-1].timestamp.isoformat(),
+            dataset_fingerprint=_fingerprint_bars(norm_test),
+            cost_config=cost_config,
+            metrics=summary,
+            dominant_regime=dom_trend,
+            volatility_regime=dom_vol,
+            regime_breakdown=regime_breakdown,
+            why_summary=why,
+            strengths=strengths,
+            weaknesses=weaknesses,
+            warnings=warnings,
+            paper_only=True,
+            auto_activate=False,
+        )
+
     def _split_chronological(
         self,
         bars: Sequence[OHLCV],
@@ -407,8 +632,10 @@ class RobustnessTester:
             if higher_timeframe_bars
             else None
         )
+        oos_warmup_bars = [b for b in clipped if b.timestamp < oos_bars[0].timestamp]
 
-        # Evaluate IS and OOS independently with fresh strategy state & indicator initialization
+        # Evaluate IS on IS slice only; evaluate OOS with preceding eligible warm-up
+        # bars excluded from scoring so indicators & state start properly initialized.
         is_rec = self._eval_engine.evaluate_single(
             spec,
             is_bars,
@@ -419,15 +646,15 @@ class RobustnessTester:
             ranking_criteria=eff_criteria,
             persist=False,
         )
-        oos_rec = self._eval_engine.evaluate_single(
+        oos_rec = self._evaluate_window_with_warmup(
             spec,
-            oos_bars,
+            warmup_bars=oos_warmup_bars,
+            test_bars=oos_bars,
             market=market,
             timeframe=tf,
             higher_timeframe_bars=htf_oos,
             cost_config=eff_cost,
             ranking_criteria=eff_criteria,
-            persist=False,
         )
 
         im, om = is_rec.metrics, oos_rec.metrics
@@ -640,16 +867,18 @@ class RobustnessTester:
                     f"Low training trade count ({train_rec.metrics.total_trades} < {wf_cfg.min_train_trades})."
                 )
 
-            # Evaluate chosen configuration strictly on unseen OOS window
-            test_rec = self._eval_engine.evaluate_single(
+            # Evaluate chosen configuration strictly on unseen OOS window, using eligible
+            # preceding historical bars for causal indicator & state warm-up only.
+            warmup_for_test = clipped[:test_start_idx]
+            test_rec = self._evaluate_window_with_warmup(
                 chosen_spec,
-                raw_test_bars,
+                warmup_bars=warmup_for_test,
+                test_bars=raw_test_bars,
                 market=market,
                 timeframe=tf,
                 higher_timeframe_bars=htf_test,
                 cost_config=eff_cost,
                 ranking_criteria=eff_criteria,
-                persist=False,
             )
             completed_oos_recs.append(test_rec)
 
