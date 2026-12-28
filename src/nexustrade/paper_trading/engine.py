@@ -71,6 +71,42 @@ _TERMINAL_ORDER_STATUSES = {
 }
 
 
+_ACTIVE_DISCREPANCY_KEYS: tuple[str, ...] = (
+    "reconciliation_discrepancy",
+    "discrepancy_code",
+    "last_discrepancy_signature",
+    "discrepancy_recorded_at",
+    "reported_cumulative_qty",
+    "reported_avg_price",
+)
+
+
+def _clear_active_discrepancy_metadata(
+    meta: dict[str, Any],
+    *,
+    expected_signature: str | None = None,
+    clear_pending_status: bool = True,
+) -> bool:
+    """Clear stale active discrepancy keys without touching historical audit records.
+
+    If ``expected_signature`` is provided and does not match the currently stored
+    ``last_discrepancy_signature``, nothing is cleared so a newer discrepancy is
+    never accidentally erased.
+    """
+    current_sig = meta.get("last_discrepancy_signature")
+    if expected_signature is not None and current_sig != expected_signature:
+        return False
+    cleared = False
+    for key in _ACTIVE_DISCREPANCY_KEYS:
+        if key in meta:
+            meta.pop(key, None)
+            cleared = True
+    if clear_pending_status and "pending_external_status" in meta:
+        meta.pop("pending_external_status", None)
+        cleared = True
+    return cleared
+
+
 def _to_utc(ts: datetime) -> datetime:
     if ts.tzinfo is None:
         return ts.replace(tzinfo=UTC)
@@ -1985,6 +2021,12 @@ class RealisticPaperTradingEngine:
                 "expired": PaperOrderStatus.EXPIRED,
             }
             updated_meta = dict(order.metadata or {})
+            prior_sig = updated_meta.get("last_discrepancy_signature")
+            _clear_active_discrepancy_metadata(
+                updated_meta,
+                expected_signature=str(prior_sig) if prior_sig is not None else None,
+                clear_pending_status=True,
+            )
             updated_meta["external_status"] = terminal_status
             updated_meta["pending_external_reconciliation"] = False
             updated_order = order.model_copy(
@@ -2302,11 +2344,23 @@ class RealisticPaperTradingEngine:
                 )
                 order.updated_at = now
                 updated_meta = dict(order.metadata or {})
-                updated_meta["execution_broker"] = broker
-                updated_meta["external_order_id"] = str(external_order_id)
-                updated_meta["external_status"] = external_status or (
+                prior_sig = updated_meta.get("last_discrepancy_signature")
+                resolved_ext_status = external_status or (
                     "partially_filled" if eff_partial else "filled"
                 )
+                # Clear stale active discrepancy metadata only after this clean fill
+                # reconciles, guarding by signature so a newer discrepancy is preserved.
+                _clear_active_discrepancy_metadata(
+                    updated_meta,
+                    expected_signature=str(prior_sig) if prior_sig is not None else None,
+                    clear_pending_status=(
+                        resolved_ext_status not in {"canceled", "cancelled", "expired", "rejected"}
+                        or not eff_partial
+                    ),
+                )
+                updated_meta["execution_broker"] = broker
+                updated_meta["external_order_id"] = str(external_order_id)
+                updated_meta["external_status"] = resolved_ext_status
                 updated_meta["pending_external_reconciliation"] = eff_partial
                 if approval_id and not updated_meta.get("approval_id"):
                     updated_meta["approval_id"] = approval_id

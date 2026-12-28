@@ -359,3 +359,91 @@ async def test_cumulative_price_regression_and_invalid_notional_rejected(
     assert [e.filled_qty for e in execs] == [4.0, 2.0]
     assert execs[1].fill_price == pytest.approx(103.0)
     assert loop.paper_engine.get_portfolio_state().cash == pytest.approx(100_000.0 - 6 * 101.0)
+
+
+# ----------------------------------------------------------------------
+# 5. Stale Discrepancy-Metadata Cleanup & Historical Audit Preservation
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_discrepancy_metadata_cleared_on_resolution_and_history_preserved(
+    tmp_path: Path,
+) -> None:
+    broker_resp: dict[str, Any] = {
+        "id": "alp_clean_1",
+        "symbol": "AAPL",
+        "qty": "10",
+        "filled_qty": "5",
+        "filled_avg_price": None,  # triggers missing_fill_price discrepancy
+        "side": "buy",
+        "status": "canceled",
+    }
+    loop = _build_loop(
+        tmp_path / "clean.sqlite3",
+        lambda req: httpx.Response(200, json=dict(broker_resp)),
+    )
+    assert loop.paper_engine is not None
+    loop.paper_engine.record_pending_external_order(
+        broker="alpaca",
+        external_order_id="alp_clean_1",
+        symbol="AAPL",
+        market="us_equity",
+        side="buy",
+        requested_qty=10.0,
+    )
+
+    # 1. Discrepancy recorded and retained while deferred
+    s1 = await loop.reconcile_pending_external_orders(now_mono=10.0)
+    assert s1["deferred_discrepancies"] == 1
+    mid = loop.paper_engine.get_order("ext_alp_clean_1")
+    assert mid is not None
+    assert mid.metadata["discrepancy_code"] == "missing_fill_price"
+    assert mid.metadata["pending_external_status"] == "canceled"
+    assert mid.metadata["pending_external_reconciliation"] is True
+    assert "reconciliation_discrepancy" in mid.metadata
+    assert len(
+        [e for e in loop.paper_engine._audit if e.event_type == "external_reconciliation_discrepancy"]
+    ) == 1
+
+    # 2. Discrepancy resolved with valid price -> active metadata cleared, historical audit preserved!
+    broker_resp["filled_avg_price"] = "101.00"
+    s2 = await loop.reconcile_pending_external_orders(now_mono=100.0)
+    assert s2["reconciled_fills"] == 1
+    assert s2["terminal_updates"] == 1
+    done = loop.paper_engine.get_order("ext_alp_clean_1")
+    assert done is not None
+    assert done.status == PaperOrderStatus.CANCELLED
+    assert done.filled_qty == pytest.approx(5.0)
+    assert done.metadata["pending_external_reconciliation"] is False
+    for stale_key in (
+        "reconciliation_discrepancy",
+        "discrepancy_code",
+        "pending_external_status",
+        "last_discrepancy_signature",
+        "reported_cumulative_qty",
+        "reported_avg_price",
+    ):
+        assert stale_key not in done.metadata
+    # Historical audit record MUST remain intact!
+    assert len(
+        [e for e in loop.paper_engine._audit if e.event_type == "external_reconciliation_discrepancy"]
+    ) == 1
+
+    # 3. Guarded cleanup never erases a newer discrepancy with a different signature
+    from nexustrade.paper_trading.engine import _clear_active_discrepancy_metadata
+
+    meta_guard = {
+        "discrepancy_code": "overfill",
+        "reconciliation_discrepancy": "newer overfill",
+        "last_discrepancy_signature": "sig-new",
+        "pending_external_status": "filled",
+    }
+    assert _clear_active_discrepancy_metadata(meta_guard, expected_signature="sig-old") is False
+    assert meta_guard["discrepancy_code"] == "overfill"
+    assert meta_guard["reconciliation_discrepancy"] == "newer overfill"
+    assert meta_guard["pending_external_status"] == "filled"
+    assert _clear_active_discrepancy_metadata(meta_guard, expected_signature="sig-new") is True
+    assert "discrepancy_code" not in meta_guard
+
