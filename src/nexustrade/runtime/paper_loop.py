@@ -1570,6 +1570,9 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
     if name == "biquote":
         from nexustrade.data.adapters.biquote import BiquoteGoldAdapter
         return BiquoteGoldAdapter(cfg)
+    if name == "alpaca":
+        from nexustrade.data.adapters.alpaca import AlpacaMarketDataAdapter
+        return AlpacaMarketDataAdapter(cfg)
     if name == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
         exchange_id = str(cfg.get("exchange_id", "binance"))

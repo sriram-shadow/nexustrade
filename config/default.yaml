@@ -164,6 +164,14 @@ data:
       enabled: true
       priority: 10  # Fallback
       config: {}
+    - name: alpaca
+      enabled: false
+      priority: 2
+      config:
+        # Credentials MUST be provided via ALPACA_API_KEY and ALPACA_SECRET_KEY env vars
+        feed: iex  # iex (free) | sip (paid entitlement required) | delayed_sip
+        timeout_seconds: 15.0
+        cache_ttl_seconds: 30.0
     - name: deriv
       enabled: true
       priority: 1

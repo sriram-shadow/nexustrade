@@ -1168,6 +1168,7 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
 
     health = api_get("/health")
     prov_health = api_get("/health/providers")
+    broker_health = api_get("/health/brokers")
     llm_health = api_get("/health/llm")
     readiness = api_get("/runtime/readiness")
 
@@ -1193,6 +1194,11 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
                     {
                         "Provider": name,
                         "Status": details.get("status", "unknown"),
+                        "Feed": details.get("feed") or "—",
+                        "Entitled": (
+                            "yes" if details.get("feed_entitled") is True
+                            else ("no" if details.get("feed_entitled") is False else "—")
+                        ),
                         "Failures": details.get("consecutive_failures", details.get("failures", "—")),
                         "Cooldown until": details.get("cooldown_until") or "—",
                         "Last error": details.get("last_error") or "—",
@@ -1203,6 +1209,31 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
             width="stretch",
             hide_index=True,
             alt="Registered market-data provider health status",
+        )
+
+    if not _is_error(broker_health) and isinstance(broker_health.get("brokers"), dict) and broker_health["brokers"]:
+        st.subheader("Broker & paper-account status")
+        st.caption(
+            f"Authoritative internal ledger: {broker_health.get('authoritative_ledger', 'realistic_paper_engine')} "
+            "(paper-only, manual approval mandatory)"
+        )
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Broker": name,
+                        "Mode": "paper_only" if details.get("paper", True) else "blocked",
+                        "Authoritative": "yes" if details.get("authoritative") else "external_adapter",
+                        "Configured": "yes" if details.get("configured", True) else "no",
+                        "Endpoint": details.get("endpoint") or "internal_sqlite",
+                        "Last error": details.get("last_error") or "—",
+                    }
+                    for name, details in broker_health["brokers"].items()
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+            alt="Configured broker and paper account status",
         )
 
     if not _is_error(readiness):

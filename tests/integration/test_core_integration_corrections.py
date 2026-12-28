@@ -943,3 +943,122 @@ async def test_risk_rejection_prevents_pending_order(tmp_path: Path) -> None:
     assert res.staged_pending_orders == 0
     assert res.outcomes[0].outcome == "rejected_by_risk"
     assert eng.list_orders(status=PaperOrderStatus.PENDING_APPROVAL) == []
+
+
+def test_persisted_audit_and_idempotency_prevent_provisional_replacement(tmp_path: Path) -> None:
+    """Any persisted audit event, idempotency key, or balance change blocks engine replacement."""
+    from nexustrade.paper_trading.models import PaperAuditEvent
+    from nexustrade.paper_trading.singleton import set_shared_paper_engine
+
+    # Case A: persisted audit event alone
+    db_a = tmp_path / "audit_only.sqlite3"
+    store_a = PaperTradingStore(db_a)
+    store_a.save_audit(
+        PaperAuditEvent(
+            event_id="ev_persist_1",
+            event_type="manual_note",
+            detail="Existing persisted audit trail",
+            timestamp=datetime.now(UTC),
+        )
+    )
+    assert store_a.has_persisted_activity() is True
+    eng_a = RealisticPaperTradingEngine(initial_cash=100_000.0, store=store_a)
+    set_shared_paper_engine(eng_a, database_path=db_a, provisional=True)
+    with pytest.raises(PaperEngineConfigConflictError, match="initial_cash"):
+        initialize_shared_paper_engine(database_path=db_a, initial_cash=250_000.0)
+    reset_shared_paper_engine()
+
+    # Case B: persisted idempotency key alone
+    db_b = tmp_path / "idem_only.sqlite3"
+    store_b = PaperTradingStore(db_b)
+    assert store_b.register_idempotency_key("submit:plan:123", "po_old_1") is True
+    assert store_b.has_persisted_activity() is True
+    eng_b = RealisticPaperTradingEngine(initial_cash=100_000.0, store=store_b)
+    set_shared_paper_engine(eng_b, database_path=db_b, provisional=True)
+    with pytest.raises(PaperEngineConfigConflictError, match="initial_cash"):
+        initialize_shared_paper_engine(database_path=db_b, initial_cash=250_000.0)
+    reset_shared_paper_engine()
+
+    # Case C: balance change alone inside paper_account
+    db_c = tmp_path / "bal_only.sqlite3"
+    store_c = PaperTradingStore(db_c)
+    store_c.save_account({"initial_cash": 100_000.0, "cash": 99_500.0})
+    assert store_c.has_persisted_activity() is True
+    eng_c = RealisticPaperTradingEngine(initial_cash=100_000.0, store=store_c)
+    set_shared_paper_engine(eng_c, database_path=db_c, provisional=True)
+    with pytest.raises(PaperEngineConfigConflictError, match="initial_cash"):
+        initialize_shared_paper_engine(database_path=db_c, initial_cash=250_000.0)
+
+
+def test_run_pipeline_api_committee_policy_compatibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify legacy run_committee and new committee_policy API contract."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    recorded_calls: list[dict[str, Any]] = []
+
+    async def _fake_pipeline(**kwargs: Any) -> Any:
+        from nexustrade.runtime.pipeline import PipelineRunResult
+
+        recorded_calls.append(kwargs)
+        eff = kwargs["committee_policy"]
+        if eff is None:
+            eff = "strategy_only" if kwargs["run_committee"] is False else "require_committee"
+        elif kwargs["run_committee"] is not None:
+            if (eff == "require_committee" and not kwargs["run_committee"]) or (
+                eff == "strategy_only" and kwargs["run_committee"]
+            ):
+                raise ValueError("Contradictory options")
+        return PipelineRunResult(
+            as_of=datetime.now(UTC),
+            execution_mode="strategy_only" if eff == "strategy_only" else "committee_confirmed",
+            committee_policy=eff,
+            symbols_scanned=0,
+            candidates_found=0,
+            rejected_by_scanner=0,
+            validated_plans=0,
+            staged_pending_orders=0,
+            blocked_or_rejected=0,
+        )
+
+    fake_loop = SimpleNamespace(
+        config=_loop_config(),
+        run_strategy_pipeline=_fake_pipeline,
+    )
+    monkeypatch.setattr(paper_loop_mod, "_LOOP", fake_loop)
+    client = TestClient(app)
+
+    # 1. Omitted both -> safe default require_committee
+    r_default = client.post("/opportunities/run-pipeline", json={})
+    assert r_default.status_code == 200
+    assert r_default.json()["committee_policy"] == "require_committee"
+
+    # 2. Legacy client sending run_committee=false -> succeeds as strategy_only!
+    r_legacy = client.post("/opportunities/run-pipeline", json={"run_committee": False})
+    assert r_legacy.status_code == 200
+    assert r_legacy.json()["committee_policy"] == "strategy_only"
+
+    # 3. Legacy client sending run_committee=true -> require_committee
+    r_legacy_true = client.post("/opportunities/run-pipeline", json={"run_committee": True})
+    assert r_legacy_true.status_code == 200
+    assert r_legacy_true.json()["committee_policy"] == "require_committee"
+
+    # 4. New committee_policy=strategy_only
+    r_new = client.post("/opportunities/run-pipeline", json={"committee_policy": "strategy_only"})
+    assert r_new.status_code == 200
+    assert r_new.json()["committee_policy"] == "strategy_only"
+
+    # 5. Contradictory requests rejected cleanly with HTTP 400
+    r_bad1 = client.post(
+        "/opportunities/run-pipeline",
+        json={"committee_policy": "require_committee", "run_committee": False},
+    )
+    assert r_bad1.status_code == 400
+    r_bad2 = client.post(
+        "/opportunities/run-pipeline",
+        json={"committee_policy": "strategy_only", "run_committee": True},
+    )
+    assert r_bad2.status_code == 400
+

@@ -230,7 +230,16 @@ async def scan_strategy_opportunities(
 
 
 class RunPipelineRequest(BaseModel):
-    """Run the unified Phase 4–12 strategy-to-pending-approval pipeline."""
+    """Run the unified Phase 4–12 strategy-to-pending-approval pipeline.
+
+    Committee policy contract:
+    - Omitting both ``committee_policy`` and ``run_committee`` defaults safely to
+      ``committee_policy="require_committee"``.
+    - Legacy clients sending ``run_committee=false`` (without ``committee_policy``)
+      continue to resolve explicitly to ``committee_policy="strategy_only"``.
+    - Legacy clients sending ``run_committee=true`` resolve to ``"require_committee"``.
+    - Sending both parameters with contradictory values is rejected with HTTP 400.
+    """
 
     symbols: list[str] = Field(default_factory=list)
     timeframes: list[str] = Field(default_factory=lambda: ["1h", "4h", "1d"])
@@ -238,7 +247,7 @@ class RunPipelineRequest(BaseModel):
     strategy_config_ids: list[str] = Field(default_factory=list)
     min_quality_score: float = Field(default=40.0, ge=0.0, le=100.0)
     run_committee: bool | None = None
-    committee_policy: Literal["require_committee", "strategy_only"] = "require_committee"
+    committee_policy: Literal["require_committee", "strategy_only"] | None = None
     max_stage: int = Field(default=5, ge=1, le=20)
 
 

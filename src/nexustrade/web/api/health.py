@@ -154,13 +154,25 @@ async def health_providers() -> dict[str, Any]:
 
     provider = loop.data_provider
     snapshot = provider.provider_health if hasattr(provider, "provider_health") else {}
-    providers = {
-        name: {
+    registered = getattr(provider, "providers", {}) or {}
+    providers: dict[str, dict[str, Any]] = {}
+    for name, details in snapshot.items():
+        enriched = {
             **details,
             "status": details.get("status", "healthy"),
         }
-        for name, details in snapshot.items()
-    }
+        adapter = registered.get(name)
+        cap_fn = getattr(adapter, "capabilities", None)
+        if callable(cap_fn):
+            try:
+                caps = cap_fn()
+                if isinstance(caps, dict):
+                    for k in ("feed", "feed_coverage", "feed_entitled", "configured", "historical_bars", "latest_quotes", "live_streaming"):
+                        if k in caps:
+                            enriched[k] = caps[k]
+            except Exception:
+                pass
+        providers[name] = enriched
     fallback_events = (
         provider.fallback_events[-20:]
         if hasattr(provider, "fallback_events")
@@ -173,6 +185,61 @@ async def health_providers() -> dict[str, Any]:
         "provider_count": len(providers),
         "providers": providers,
         "fallback_events": fallback_events,
+    }
+
+
+@router.get("/health/brokers")
+async def health_brokers() -> dict[str, Any]:
+    """Return safe, non-secret status for configured paper-trading brokers."""
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        return {
+            "status": "not_started",
+            "authoritative_ledger": "realistic_paper_engine",
+            "paper_only": True,
+            "brokers": {},
+        }
+
+    brokers: dict[str, dict[str, Any]] = {}
+    active = getattr(loop, "broker", None)
+    if active is not None:
+        snap_fn = getattr(active, "status_snapshot", None)
+        if callable(snap_fn):
+            brokers[active.name] = snap_fn()
+        else:
+            brokers[active.name] = {
+                "broker": active.name,
+                "paper": bool(getattr(active, "is_paper", True)),
+                "supported_markets": list(getattr(active, "supported_markets", [])),
+                "authoritative": active.name == "paper",
+            }
+    # Surface optional configured external broker entries without exposing secrets.
+    for entry in getattr(loop.config.execution, "brokers", []):
+        if entry.name == "alpaca" and entry.name not in brokers:
+            import os
+
+            configured = bool(
+                os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
+            ) and bool(
+                os.getenv("ALPACA_SECRET_KEY") or os.getenv("APCA_API_SECRET_KEY")
+            )
+            brokers["alpaca"] = {
+                "broker": "alpaca",
+                "mode": "paper_only",
+                "paper": True,
+                "enabled": bool(entry.enabled),
+                "configured": configured,
+                "endpoint": "https://paper-api.alpaca.markets",
+                "supported_markets": list(entry.markets),
+                "authoritative": False,
+            }
+    return {
+        "status": "ok",
+        "authoritative_ledger": "realistic_paper_engine",
+        "paper_only": True,
+        "brokers": brokers,
     }
 
 

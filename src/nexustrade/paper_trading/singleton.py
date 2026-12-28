@@ -51,24 +51,43 @@ def _resolve_db_path(
 
 
 def _engine_has_trading_records(engine: RealisticPaperTradingEngine) -> bool:
-    """Return True if the engine contains any persisted or in-memory trading records."""
-    return bool(
+    """Return True if the engine or its store holds ANY trading, balance, audit, or idempotency activity."""
+    if (
         engine._orders
         or engine._executions
         or engine._positions
         or engine._closed_positions
         or engine._closed_trades
-    )
+        or engine._audit
+        or engine._idempotency_keys
+        or engine._position_entry_fees
+    ):
+        return True
+    if not math.isclose(engine._cash, engine._initial_cash, rel_tol=0.0, abs_tol=1e-6):
+        return True
+    for attr in (
+        "_daily_pnl",
+        "_realized_pnl_gross",
+        "_realized_pnl_net",
+        "_total_fees_paid",
+        "_total_brokerage_fees",
+        "_total_exchange_fees",
+        "_total_taxes",
+        "_total_slippage_cost",
+        "_total_spread_cost",
+    ):
+        if abs(float(getattr(engine, attr, 0.0))) > 1e-9:
+            return True
+    if any(int(v or 0) > 0 for v in engine._counters.values()):
+        return True
+    if engine.store is not None and engine.store.has_persisted_activity():
+        return True
+    return False
 
 
 def _store_has_trading_records(store: PaperTradingStore) -> bool:
-    """Return True if the SQLite store already contains orders, fills, positions, or trades."""
-    return bool(
-        store.list_orders(limit=1)
-        or store.list_executions(limit=1)
-        or store.list_positions(include_closed=True)
-        or store.list_closed_trades(limit=1)
-    )
+    """Return True if the SQLite store contains ANY persisted activity."""
+    return store.has_persisted_activity()
 
 
 def _detect_config_conflicts(
@@ -192,12 +211,15 @@ def initialize_shared_paper_engine(
                     _SHARED_ENGINE_IS_PROVISIONAL = False
                 return _SHARED_ENGINE
 
-            # Replacing a record-free provisional engine: verify target DB compatibility.
+            # Replacing a record-free provisional engine: verify target DB compatibility
+            # BEFORE instantiating RealisticPaperTradingEngine (whose recovery path writes
+            # a recovery audit event & counter).
             target_store = PaperTradingStore(target_db)
-            if target_db == _SHARED_ENGINE_DB_PATH and not _store_has_trading_records(target_store):
-                # Safe to configure the empty bootstrap DB with runtime config.
-                pass
-            else:
+            promoting_empty_bootstrap_db = (
+                target_db == _SHARED_ENGINE_DB_PATH
+                and not _store_has_trading_records(target_store)
+            )
+            if not promoting_empty_bootstrap_db:
                 _check_persisted_account_conflict(
                     target_store, db_path=target_db, initial_cash=initial_cash
                 )
@@ -206,27 +228,38 @@ def initialize_shared_paper_engine(
                 target_db,
                 float(initial_cash),
             )
-            engine = RealisticPaperTradingEngine(
-                initial_cash=initial_cash,
-                cost_model=cost_model,
-                risk_config=risk_config,
-                shortable_markets=sorted(req_shortable),
-                store=target_store,
-                validation_store=validation_store
-                or SetupValidationStore(root / "trade_validations.sqlite3"),
-                decision_store=decision_store
-                or RiskDecisionStore(root / "risk_decisions.sqlite3"),
-                data_provider=data_provider,
-                circuit_breaker=circuit_breaker,
-                india_rules=india_rules,
-            )
-            # If the empty provisional DB previously persisted the default initial_cash,
-            # apply the runtime initial_cash explicitly (guarded above: zero trading records).
-            if target_db == _SHARED_ENGINE_DB_PATH and not _store_has_trading_records(target_store):
-                if not math.isclose(engine._initial_cash, float(initial_cash), rel_tol=0.0, abs_tol=1e-6):
-                    engine._initial_cash = float(initial_cash)
-                    engine._cash = float(initial_cash)
-                    engine._persist_account()
+            if promoting_empty_bootstrap_db:
+                engine = RealisticPaperTradingEngine(
+                    initial_cash=initial_cash,
+                    cost_model=cost_model,
+                    risk_config=risk_config,
+                    shortable_markets=sorted(req_shortable),
+                    store=None,
+                    validation_store=validation_store
+                    or SetupValidationStore(root / "trade_validations.sqlite3"),
+                    decision_store=decision_store
+                    or RiskDecisionStore(root / "risk_decisions.sqlite3"),
+                    data_provider=data_provider,
+                    circuit_breaker=circuit_breaker,
+                    india_rules=india_rules,
+                )
+                engine._store = target_store
+                engine._persist_account()
+            else:
+                engine = RealisticPaperTradingEngine(
+                    initial_cash=initial_cash,
+                    cost_model=cost_model,
+                    risk_config=risk_config,
+                    shortable_markets=sorted(req_shortable),
+                    store=target_store,
+                    validation_store=validation_store
+                    or SetupValidationStore(root / "trade_validations.sqlite3"),
+                    decision_store=decision_store
+                    or RiskDecisionStore(root / "risk_decisions.sqlite3"),
+                    data_provider=data_provider,
+                    circuit_breaker=circuit_breaker,
+                    india_rules=india_rules,
+                )
             _SHARED_ENGINE = engine
             _SHARED_ENGINE_DB_PATH = target_db
             _SHARED_ENGINE_IS_PROVISIONAL = False
@@ -301,7 +334,7 @@ def get_shared_paper_engine(
             )
             _SHARED_ENGINE = engine
             _SHARED_ENGINE_DB_PATH = target_db
-            # Only provisional if no pre-existing persisted account/records existed.
+            # Only provisional if no pre-existing persisted account or activity existed.
             _SHARED_ENGINE_IS_PROVISIONAL = not (had_existing_account or had_records)
             _SHARED_ENGINE_SHORTABLE = req_shortable
         elif data_provider is not None and _SHARED_ENGINE.data_provider is None:

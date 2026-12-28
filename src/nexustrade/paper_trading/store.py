@@ -387,3 +387,64 @@ class PaperTradingStore:
         finally:
             conn.close()
         return str(row[0]) if row is not None else None
+
+    def count_idempotency_keys(self) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM paper_idempotency").fetchone()
+        finally:
+            conn.close()
+        return int(row[0]) if row is not None else 0
+
+    def has_persisted_activity(self) -> bool:
+        """Return True if ANY trading, balance, audit, or idempotency activity exists.
+
+        Checks orders, executions, open/closed positions, closed trades, audit
+        events, idempotency keys, and any non-initial cash/PnL/fee/counter state
+        in ``paper_account``.
+        """
+        conn = self._connect()
+        try:
+            for table in (
+                "paper_orders",
+                "paper_executions",
+                "paper_positions",
+                "paper_closed_trades",
+                "paper_audit",
+                "paper_idempotency",
+            ):
+                row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                if row is not None:
+                    return True
+            acct_row = conn.execute(
+                "SELECT payload_json FROM paper_account WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        if acct_row is None:
+            return False
+        acct = json.loads(acct_row[0])
+        initial_cash = float(acct.get("initial_cash", 0.0))
+        cash = float(acct.get("cash", initial_cash))
+        if abs(cash - initial_cash) > 1e-6:
+            return True
+        for field_name in (
+            "daily_pnl",
+            "realized_pnl_gross",
+            "realized_pnl_net",
+            "total_fees_paid",
+            "total_brokerage_fees",
+            "total_exchange_fees",
+            "total_taxes",
+            "total_slippage_cost",
+            "total_spread_cost",
+        ):
+            if abs(float(acct.get(field_name, 0.0))) > 1e-9:
+                return True
+        if acct.get("position_entry_fees"):
+            return True
+        counters = acct.get("counters") or {}
+        if isinstance(counters, dict) and any(int(v or 0) > 0 for v in counters.values()):
+            return True
+        return False
