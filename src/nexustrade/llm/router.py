@@ -80,6 +80,10 @@ class LLMRouter:
         self,
         config: LLMConfig,
         named_providers: Mapping[str, LLMProviderConfig] | None = None,
+        *,
+        failure_threshold: int = 2,
+        cooldown_seconds: float = 30.0,
+        clock: Any = time.monotonic,
     ) -> None:
         self._config = config
         self._channels: dict[str, LLMProviderConfig] = {
@@ -93,6 +97,53 @@ class LLMRouter:
             k.strip().lower(): v for k, v in (named_providers or {}).items()
         }
         self._litellm_available = self._check_litellm()
+        self._failure_threshold = max(1, int(failure_threshold))
+        self._cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._clock = clock
+        self._provider_failures: dict[str, int] = {}
+        self._cooldown_until: dict[str, float] = {}
+        self._last_errors: dict[str, str] = {}
+
+    def _endpoint_key(self, provider: str, model: str) -> str:
+        return f"{provider.strip().lower()}:{model.strip()}"
+
+    def _is_cooling_down(self, key: str) -> bool:
+        until = self._cooldown_until.get(key)
+        if until is None:
+            return False
+        if self._clock() < until:
+            return True
+        self._cooldown_until.pop(key, None)
+        self._provider_failures[key] = 0
+        return False
+
+    def _record_provider_success(self, key: str) -> None:
+        self._provider_failures[key] = 0
+        self._cooldown_until.pop(key, None)
+        self._last_errors.pop(key, None)
+
+    def _record_provider_failure(self, key: str, error: Exception) -> None:
+        count = self._provider_failures.get(key, 0) + 1
+        self._provider_failures[key] = count
+        self._last_errors[key] = type(error).__name__
+        if self._cooldown_seconds > 0 and count >= self._failure_threshold:
+            self._cooldown_until[key] = self._clock() + self._cooldown_seconds
+
+    def health_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Return per-provider:model cooldown & failure state without secrets."""
+        now = self._clock()
+        keys = set(self._provider_failures) | set(self._cooldown_until) | set(self._last_errors)
+        out: dict[str, dict[str, Any]] = {}
+        for key in sorted(keys):
+            until = self._cooldown_until.get(key)
+            remaining = max(0.0, until - now) if until is not None else 0.0
+            out[key] = {
+                "status": "cooldown" if remaining > 0 else ("degraded" if self._provider_failures.get(key, 0) > 0 else "healthy"),
+                "consecutive_failures": self._provider_failures.get(key, 0),
+                "cooldown_remaining_seconds": round(remaining, 2),
+                "last_error": self._last_errors.get(key),
+            }
+        return out
 
     def resolve_provider_config(
         self,
@@ -209,34 +260,49 @@ class LLMRouter:
 
         params = self._build_params(provider_config, agent_overrides, **kwargs)
         model_label = str(params.get("model", provider_config.model))
+        primary_key = self._endpoint_key(provider_config.provider, model_label)
         started = time.perf_counter()
 
-        try:
-            raw = await self._call_llm_raw(params, messages)
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            return self._to_completion_result(
-                raw,
-                provider=provider_config.provider,
-                model=model_label,
-                channel=channel,
-                latency_ms=elapsed_ms,
-                used_fallback=False,
-            )
-        except Exception as e:
-            logger.warning("Primary LLM (%s/%s) failed: %s", provider_config.provider, channel, e)
+        if self._is_cooling_down(primary_key):
+            logger.warning("Primary LLM (%s) is cooling down; skipping", primary_key)
             if not allow_fallback:
                 raise RuntimeError(
-                    f"Primary LLM provider '{provider_config.provider}' failed for channel '{channel}': {e}"
-                ) from e
+                    f"Primary LLM provider '{provider_config.provider}' is cooling down for channel '{channel}'"
+                )
+        else:
+            try:
+                raw = await self._call_llm_raw(params, messages)
+                self._record_provider_success(primary_key)
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                return self._to_completion_result(
+                    raw,
+                    provider=provider_config.provider,
+                    model=model_label,
+                    channel=channel,
+                    latency_ms=elapsed_ms,
+                    used_fallback=False,
+                )
+            except Exception as e:
+                self._record_provider_failure(primary_key, e)
+                logger.warning("Primary LLM (%s/%s) failed: %s", provider_config.provider, channel, e)
+                if not allow_fallback:
+                    raise RuntimeError(
+                        f"Primary LLM provider '{provider_config.provider}' failed for channel '{channel}': {e}"
+                    ) from e
 
         for fallback_config in self._fallbacks:
+            fb_params = self._build_params(
+                fallback_config, agent_overrides, **kwargs
+            )
+            fb_model = str(fb_params.get("model", fallback_config.model))
+            fb_key = self._endpoint_key(fallback_config.provider, fb_model)
+            if self._is_cooling_down(fb_key):
+                logger.warning("Fallback LLM (%s) is cooling down; skipping", fb_key)
+                continue
             fb_start = time.perf_counter()
             try:
-                fallback_params = self._build_params(
-                    fallback_config, agent_overrides, **kwargs
-                )
-                fb_model = str(fallback_params.get("model", fallback_config.model))
-                raw = await self._call_llm_raw(fallback_params, messages)
+                raw = await self._call_llm_raw(fb_params, messages)
+                self._record_provider_success(fb_key)
                 elapsed_ms = (time.perf_counter() - fb_start) * 1000.0
                 return self._to_completion_result(
                     raw,
@@ -247,6 +313,7 @@ class LLMRouter:
                     used_fallback=True,
                 )
             except Exception as e:
+                self._record_provider_failure(fb_key, e)
                 logger.warning("Fallback LLM (%s/%s) failed: %s", fallback_config.provider, fallback_config.model, e)
 
         raise RuntimeError(f"All LLM providers failed for channel '{channel}'")

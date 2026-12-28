@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from nexustrade.runtime.paper_loop import (
@@ -23,6 +23,7 @@ from nexustrade.runtime.paper_loop import (
     get_running_loop,
 )
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.auth import require_api_auth
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ async def _refresh_initialized_account(loop: Any) -> None:
     loop.state.update_positions(positions)
 
 
-@router.post("/start")
+@router.post("/start", dependencies=[Depends(require_api_auth)])
 async def runtime_start(payload: StartPayload) -> dict[str, Any]:
     """Boot the paper-trading loop with the given config."""
     from nexustrade.core.config import load_config
@@ -72,7 +73,7 @@ async def runtime_start(payload: StartPayload) -> dict[str, Any]:
     return {"status": "started", "config_path": payload.config_path}
 
 
-@router.post("/initialize")
+@router.post("/initialize", dependencies=[Depends(require_api_auth)])
 async def runtime_initialize(payload: StartPayload | None = None) -> dict[str, Any]:
     """Construct the paper runtime without starting its scheduler or running a tick.
 
@@ -128,7 +129,7 @@ async def runtime_initialize(payload: StartPayload | None = None) -> dict[str, A
     }
 
 
-@router.post("/stop")
+@router.post("/stop", dependencies=[Depends(require_api_auth)])
 async def runtime_stop() -> dict[str, Any]:
     loop = get_running_loop()
     if loop is None:
@@ -137,21 +138,21 @@ async def runtime_stop() -> dict[str, Any]:
     return {"status": "stopped"}
 
 
-@router.post("/pause")
+@router.post("/pause", dependencies=[Depends(require_api_auth)])
 async def runtime_pause(reason: str = "manual") -> dict[str, Any]:
     state = get_runtime_state()
     state.pause(reason=reason)
     return {"status": "paused", "reason": reason}
 
 
-@router.post("/resume")
+@router.post("/resume", dependencies=[Depends(require_api_auth)])
 async def runtime_resume() -> dict[str, Any]:
     state = get_runtime_state()
     state.resume()
     return {"status": "resumed"}
 
 
-@router.post("/kill-switch")
+@router.post("/kill-switch", dependencies=[Depends(require_api_auth)])
 async def runtime_kill_switch(reason: str = "manual") -> dict[str, Any]:
     """Engage the kill switch — pauses the loop and blocks all orders."""
     state = get_runtime_state()
@@ -159,14 +160,14 @@ async def runtime_kill_switch(reason: str = "manual") -> dict[str, Any]:
     return {"status": "kill_switch_engaged", "reason": reason}
 
 
-@router.post("/kill-switch/release")
+@router.post("/kill-switch/release", dependencies=[Depends(require_api_auth)])
 async def runtime_kill_switch_release() -> dict[str, Any]:
     state = get_runtime_state()
     state.disengage_kill_switch()
     return {"status": "kill_switch_released"}
 
 
-@router.post("/tick")
+@router.post("/tick", dependencies=[Depends(require_api_auth)])
 async def runtime_tick(payload: StartPayload | None = None) -> dict[str, Any]:
     """Run exactly one tick, creating the paper runtime without starting its scheduler."""
     loop = get_running_loop()

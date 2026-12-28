@@ -61,11 +61,16 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 
 
+def _auth_headers() -> dict[str, str]:
+    token = os.environ.get("NEXUSTRADE_API_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _api_get(path: str, **params: Any) -> Any:
     """GET helper that surfaces errors instead of silently returning None."""
     try:
         with httpx.Client(timeout=10.0) as client:
-            resp = client.get(f"{API_URL}{path}", params=params)
+            resp = client.get(f"{API_URL}{path}", params=params, headers=_auth_headers())
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:160]}"}
             return resp.json()
@@ -76,7 +81,9 @@ def _api_get(path: str, **params: Any) -> Any:
 def _api_post(path: str, payload: Any | None = None, params: Any | None = None) -> Any:
     try:
         with httpx.Client(timeout=30.0) as client:
-            resp = client.post(f"{API_URL}{path}", json=payload, params=params)
+            resp = client.post(
+                f"{API_URL}{path}", json=payload, params=params, headers=_auth_headers()
+            )
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:240]}"}
             return resp.json()
@@ -87,7 +94,7 @@ def _api_post(path: str, payload: Any | None = None, params: Any | None = None) 
 def _api_put(path: str, payload: Any) -> Any:
     try:
         with httpx.Client(timeout=10.0) as client:
-            resp = client.put(f"{API_URL}{path}", json=payload)
+            resp = client.put(f"{API_URL}{path}", json=payload, headers=_auth_headers())
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:240]}"}
             return resp.json()

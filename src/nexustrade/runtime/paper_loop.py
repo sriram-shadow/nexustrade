@@ -129,6 +129,7 @@ class PaperTradingLoop:
         self.alerts = AlertDispatcher.from_config(self.state, config.notifications)
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        self._lifecycle_lock = asyncio.Lock()
         self.tick_seconds = _interval_to_seconds(config.scheduler.analysis_interval)
         # Automatic strategy signals are queued for explicit human approval.
         # Keep executable Order/CompositeSignal objects server-side only.
@@ -807,24 +808,31 @@ class PaperTradingLoop:
             }
 
     async def start(self) -> None:
-        """Spin up the periodic background tick loop."""
-        if self.is_running:
-            logger.warning("PaperTradingLoop already running")
-            return
-        self._stop_event.clear()
-        self._task = asyncio.create_task(self._run(), name="paper_loop")
-        self.state.record_audit("system", "info", "Paper trading loop started")
+        """Spin up the periodic background tick loop without duplicate tasks."""
+        async with self._lifecycle_lock:
+            if self.is_running:
+                logger.warning("PaperTradingLoop already running")
+                return
+            self._stop_event.clear()
+            self._task = asyncio.create_task(self._run(), name="paper_loop")
+            self.state.record_audit("system", "info", "Paper trading loop started")
 
     async def stop(self) -> None:
         """Stop the loop gracefully."""
-        self._stop_event.set()
-        if self._task is not None:
-            try:
-                await asyncio.wait_for(self._task, timeout=5.0)
-            except asyncio.TimeoutError:
-                self._task.cancel()
-        self._task = None
-        self.state.stop()
+        async with self._lifecycle_lock:
+            self._stop_event.set()
+            task = self._task
+            self._task = None
+            if task is not None:
+                try:
+                    await asyncio.wait_for(task, timeout=5.0)
+                except asyncio.TimeoutError:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            self.state.stop()
 
     async def _run(self) -> None:
         """Periodic tick loop until stop_event fires."""

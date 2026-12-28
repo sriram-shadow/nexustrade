@@ -42,6 +42,22 @@ from nexustrade.web.api.trade_plans import router as trade_plans_router
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:8501",
+    "http://127.0.0.1:8501",
+    "http://localhost:8085",
+    "http://127.0.0.1:8085",
+]
+
+
+def _configured_cors_origins() -> list[str]:
+    raw = os.environ.get("NEXUSTRADE_CORS_ORIGINS", "").strip()
+    if not raw:
+        return list(_DEFAULT_CORS_ORIGINS)
+    origins = [item.strip() for item in raw.split(",") if item.strip()]
+    return origins or list(_DEFAULT_CORS_ORIGINS)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """FastAPI lifespan — optionally autostart the paper trading loop."""
@@ -65,14 +81,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.exception(
                 "Failed to autostart loop with config: %s", config_path
             )
+            try:
+                from nexustrade.runtime.paper_loop import get_running_loop, reset_loop
+
+                partial = get_running_loop()
+                if partial is not None:
+                    await partial.stop()
+                reset_loop()
+            except Exception:
+                logger.exception("Failed to clean up partial loop after autostart error")
     yield
 
-    # Shutdown — stop the loop cleanly.
+    # Shutdown — stop the loop cleanly even if partially running.
     try:
         from nexustrade.runtime.paper_loop import get_running_loop
 
         loop = get_running_loop()
-        if loop is not None and loop.is_running:
+        if loop is not None:
             await loop.stop()
             logger.info("Stopped paper trading loop on shutdown")
     except Exception:
@@ -88,10 +113,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_configured_cors_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
 # --- Routers -------------------------------------------------------------

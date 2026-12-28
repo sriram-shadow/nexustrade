@@ -11,11 +11,12 @@ import logging
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.runtime.paper_loop import get_running_loop, submit_manual_order
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.auth import require_api_auth
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ async def list_fills(limit: int = 200) -> list[dict[str, Any]]:
     return [asdict(f) for f in items]
 
 
-@router.post("/manual")
+@router.post("/manual", dependencies=[Depends(require_api_auth)])
 async def submit_order(payload: ManualOrderPayload) -> dict[str, Any]:
     """Queue a manual paper order; a separate approval is required to fill it."""
     try:
@@ -79,7 +80,7 @@ async def list_pending_approvals() -> list[dict[str, Any]]:
     return loop.list_pending_approvals() if loop is not None else []
 
 
-@router.post("/pending/{approval_id}/approve")
+@router.post("/pending/{approval_id}/approve", dependencies=[Depends(require_api_auth)])
 async def approve_pending_order(approval_id: str) -> dict[str, Any]:
     """Approve one queued paper order after a fresh risk and quote recheck."""
     loop = get_running_loop()
@@ -96,7 +97,7 @@ async def approve_pending_order(approval_id: str) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.post("/pending/{approval_id}/reject")
+@router.post("/pending/{approval_id}/reject", dependencies=[Depends(require_api_auth)])
 async def reject_pending_order(approval_id: str) -> dict[str, Any]:
     """Reject one queued paper order without creating a fill."""
     loop = get_running_loop()

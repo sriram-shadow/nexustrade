@@ -9,10 +9,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.risk.india_rules import IndiaRiskRules
+from nexustrade.web.auth import require_api_auth
 from nexustrade.risk.portfolio_risk import (
     MarketConstraints,
     PortfolioRiskConfig,
@@ -178,7 +179,7 @@ async def evaluate_validated_plan(
     return decision.model_dump(mode="json")
 
 
-@router.post("/queue-plan")
+@router.post("/queue-plan", dependencies=[Depends(require_api_auth)])
 async def queue_risk_approved_plan(
     payload: RiskQueuePlanRequest,
 ) -> dict[str, Any]:

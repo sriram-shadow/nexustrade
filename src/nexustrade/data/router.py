@@ -6,8 +6,10 @@ health, and falls back on failure or invalid market data.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
@@ -62,6 +64,7 @@ class DataRouter(DataProviderInterface):
         quote_max_age_seconds: float = 60.0,
         provider_failure_threshold: int = 2,
         provider_cooldown_seconds: float = 30.0,
+        request_timeout_seconds: float = 15.0,
         cache: DataCache | None = None,
     ) -> None:
         if (
@@ -71,15 +74,45 @@ class DataRouter(DataProviderInterface):
             or quote_max_age_seconds <= 0
         ):
             raise ValueError("quote_max_age_seconds must be positive")
+        if (
+            not isinstance(request_timeout_seconds, (int, float))
+            or isinstance(request_timeout_seconds, bool)
+            or not math.isfinite(request_timeout_seconds)
+            or request_timeout_seconds <= 0
+        ):
+            raise ValueError("request_timeout_seconds must be positive")
         self._quote_max_age_seconds = float(quote_max_age_seconds)
+        self._request_timeout_seconds = float(request_timeout_seconds)
         self._provider_health = ProviderHealthTracker(
             failure_threshold=provider_failure_threshold,
             cooldown_seconds=provider_cooldown_seconds,
         )
+        self._fallback_events: deque[dict[str, Any]] = deque(maxlen=100)
         self._cache = cache
         self._providers: dict[str, DataProviderInterface] = {}
         self._routing: dict[str, list[str]] = {}
         self._symbol_market: dict[str, str] = {}
+
+    @property
+    def fallback_events(self) -> list[dict[str, Any]]:
+        """Recent provider fallback events so degradation is always visible."""
+        return [dict(item) for item in self._fallback_events]
+
+    def _record_fallback(
+        self, *, symbol: str, data_type: str, primary: str, served_by: str
+    ) -> None:
+        event = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "symbol": symbol,
+            "data_type": data_type,
+            "primary_provider": primary,
+            "served_by": served_by,
+        }
+        self._fallback_events.append(event)
+        logger.warning(
+            "DataRouter fallback for %s (%s): primary=%s failed, served_by=%s",
+            symbol, data_type, primary, served_by,
+        )
 
     @property
     def provider_health(self) -> dict:
@@ -103,7 +136,9 @@ class DataRouter(DataProviderInterface):
             logger.warning("Provider %s is cooling down, skipping", provider.name)
             return False
         try:
-            healthy = await provider.health_check()
+            healthy = await asyncio.wait_for(
+                provider.health_check(), timeout=self._request_timeout_seconds
+            )
         except Exception as exc:
             self._provider_health.record_failure(provider.name, str(exc))
             logger.warning("Provider %s health check failed: %s", provider.name, exc)
@@ -222,16 +257,27 @@ class DataRouter(DataProviderInterface):
                     logger.debug("Could not invalidate bad OHLCV cache entry")
 
         failures: list[str] = []
+        primary_name = providers[0].name if providers else None
         for provider in providers:
             try:
                 if not await self._provider_is_healthy(provider):
                     failures.append(f"{provider.name}: unhealthy or cooling down")
                     continue
-                result = await provider.get_ohlcv(symbol, timeframe, start, end)
+                result = await asyncio.wait_for(
+                    provider.get_ohlcv(symbol, timeframe, start, end),
+                    timeout=self._request_timeout_seconds,
+                )
                 validate_ohlcv_bars(
                     result, symbol=symbol, timeframe=timeframe, start=start, end=end
                 )
                 self._provider_health.record_success(provider.name)
+                if primary_name and provider.name != primary_name:
+                    self._record_fallback(
+                        symbol=symbol,
+                        data_type=f"ohlcv_{timeframe}",
+                        primary=primary_name,
+                        served_by=provider.name,
+                    )
                 # Deriv's raw feed is not durably archived or cached. Other
                 # provider bars can use the configured timeframe-specific TTL.
                 if (
@@ -273,7 +319,9 @@ class DataRouter(DataProviderInterface):
                 f"Provider {provider.name} is unhealthy or cooling down"
             )
         try:
-            quote = await provider.get_quote(symbol)
+            quote = await asyncio.wait_for(
+                provider.get_quote(symbol), timeout=self._request_timeout_seconds
+            )
             validate_quote(
                 quote, symbol=symbol,
                 max_age_seconds=self._quote_max_age_seconds,
@@ -298,9 +346,18 @@ class DataRouter(DataProviderInterface):
             provider for provider in market_providers
             if getattr(provider, "supports_quotes", True)
         ]
+        primary_name = providers[0].name if providers else None
         for provider in providers:
             try:
-                return await self._fetch_valid_quote(provider, symbol)
+                quote = await self._fetch_valid_quote(provider, symbol)
+                if primary_name and provider.name != primary_name:
+                    self._record_fallback(
+                        symbol=symbol,
+                        data_type="quote",
+                        primary=primary_name,
+                        served_by=provider.name,
+                    )
+                return quote
             except Exception as exc:
                 failures.append(f"{provider.name}: {exc}")
         if failures:

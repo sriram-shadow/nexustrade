@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from nexustrade.paper_trading import (
@@ -21,6 +21,7 @@ from nexustrade.paper_trading import (
 )
 from nexustrade.risk.portfolio_risk import RiskDecisionStore
 from nexustrade.trade_validation.validator import SetupValidationStore
+from nexustrade.web.auth import require_api_auth
 
 router = APIRouter()
 
@@ -107,7 +108,7 @@ class ProcessQuoteRequest(BaseModel):
     max_fill_qty: float | None = Field(default=None, gt=0)
 
 
-@router.post("/orders")
+@router.post("/orders", dependencies=[Depends(require_api_auth)])
 async def submit_paper_order(payload: SubmitPaperOrderRequest) -> dict[str, Any]:
     """Submit a paper order into the mandatory manual-approval queue."""
     engine = _paper_engine()
@@ -118,7 +119,7 @@ async def submit_paper_order(payload: SubmitPaperOrderRequest) -> dict[str, Any]
     return order.model_dump(mode="json")
 
 
-@router.post("/orders/{order_id}/approve")
+@router.post("/orders/{order_id}/approve", dependencies=[Depends(require_api_auth)])
 async def approve_paper_order(
     order_id: str,
     payload: ApprovePaperOrderRequest | None = None,
@@ -151,7 +152,7 @@ async def approve_paper_order(
     }
 
 
-@router.post("/orders/{order_id}/cancel")
+@router.post("/orders/{order_id}/cancel", dependencies=[Depends(require_api_auth)])
 async def cancel_paper_order(
     order_id: str,
     payload: CancelPaperOrderRequest | None = None,
@@ -267,7 +268,7 @@ async def list_paper_audit(
     ]
 
 
-@router.post("/process-quote")
+@router.post("/process-quote", dependencies=[Depends(require_api_auth)])
 async def process_paper_quote(payload: ProcessQuoteRequest) -> dict[str, Any]:
     """Fetch a fresh quote from the trusted market-data provider and process orders/exits."""
     engine = _paper_engine()
@@ -293,7 +294,7 @@ async def process_paper_quote(payload: ProcessQuoteRequest) -> dict[str, Any]:
     }
 
 
-@router.post("/reconcile")
+@router.post("/reconcile", dependencies=[Depends(require_api_auth)])
 async def reconcile_paper_portfolio() -> dict[str, Any]:
     engine = _paper_engine()
     return engine.reconcile_portfolio().model_dump(mode="json")

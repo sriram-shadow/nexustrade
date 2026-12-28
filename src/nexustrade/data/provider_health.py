@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable
+
+_SECRET_TEXT_RE = re.compile(
+    r"((?:api[_-]?key|token|secret|password|passphrase)\s*[=:]\s*)([^\s&;,'\"]+)"
+    r"|(Bearer\s+)([^\s&;,'\"]+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_error(text: str) -> str:
+    """Scrub credential-looking tokens from error text before persisting/exposing."""
+    if not text:
+        return text
+    return _SECRET_TEXT_RE.sub(
+        lambda m: f"{m.group(1) or m.group(3)}***REDACTED***",
+        text,
+    )
 
 
 @dataclass
@@ -107,12 +124,13 @@ class ProviderHealthTracker:
     def record_failure(self, provider_name: str, error: str) -> None:
         """Record a failed health check, request, or data validation."""
         state = self._state(provider_name)
+        safe_error = _redact_error(error or "Provider request failed")
         state.recovery_pending = False
         state.consecutive_failures += 1
-        state.last_error = error
+        state.last_error = safe_error
         self._record_event(
             provider_name, "failure", "degraded",
-            error or "Provider request failed",
+            safe_error,
         )
         if state.consecutive_failures >= self._failure_threshold:
             state.unavailable_until = self._clock() + self._cooldown_seconds

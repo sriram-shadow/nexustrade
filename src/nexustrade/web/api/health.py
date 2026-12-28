@@ -161,12 +161,18 @@ async def health_providers() -> dict[str, Any]:
         }
         for name, details in snapshot.items()
     }
+    fallback_events = (
+        provider.fallback_events[-20:]
+        if hasattr(provider, "fallback_events")
+        else []
+    )
     return {
         "status": "ok" if all(
             item["status"] == "healthy" for item in providers.values()
         ) else "degraded",
         "provider_count": len(providers),
         "providers": providers,
+        "fallback_events": fallback_events,
     }
 
 
