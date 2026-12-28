@@ -26,6 +26,7 @@ from nexustrade.web.api.agents import router as agents_router
 from nexustrade.web.api.audit import router as audit_router
 from nexustrade.web.api.backtest import router as backtest_router
 from nexustrade.web.api.config import router as config_router
+from nexustrade.web.api.evaluations import router as evaluations_router
 from nexustrade.web.api.health import router as health_router
 from nexustrade.web.api.markets import router as markets_router
 from nexustrade.web.api.opportunities import router as opportunities_router
@@ -103,6 +104,7 @@ app.include_router(agents_router, prefix="/agents", tags=["agents"])
 app.include_router(risk_router, prefix="/risk", tags=["risk"])
 app.include_router(audit_router, prefix="/audit", tags=["audit"])
 app.include_router(backtest_router, prefix="/backtest", tags=["backtest"])
+app.include_router(evaluations_router, prefix="/evaluations", tags=["evaluations"])
 app.include_router(markets_router, prefix="/markets", tags=["markets"])
 app.include_router(opportunities_router, prefix="/opportunities", tags=["opportunities"])
 app.include_router(trade_plans_router, prefix="/trade-plans", tags=["trade_plans"])
