@@ -154,19 +154,85 @@ async def health_providers() -> dict[str, Any]:
 
     provider = loop.data_provider
     snapshot = provider.provider_health if hasattr(provider, "provider_health") else {}
-    providers = {
-        name: {
+    registered = getattr(provider, "providers", {}) or {}
+    providers: dict[str, dict[str, Any]] = {}
+    for name, details in snapshot.items():
+        enriched = {
             **details,
             "status": details.get("status", "healthy"),
         }
-        for name, details in snapshot.items()
-    }
+        adapter = registered.get(name)
+        cap_fn = getattr(adapter, "capabilities", None)
+        if callable(cap_fn):
+            try:
+                caps = cap_fn()
+                if isinstance(caps, dict):
+                    for k in ("feed", "feed_coverage", "feed_entitled", "configured", "historical_bars", "latest_quotes", "live_streaming"):
+                        if k in caps:
+                            enriched[k] = caps[k]
+            except Exception:
+                pass
+        providers[name] = enriched
+    fallback_events = (
+        provider.fallback_events[-20:]
+        if hasattr(provider, "fallback_events")
+        else []
+    )
     return {
         "status": "ok" if all(
             item["status"] == "healthy" for item in providers.values()
         ) else "degraded",
         "provider_count": len(providers),
         "providers": providers,
+        "fallback_events": fallback_events,
+    }
+
+
+@router.get("/health/brokers")
+async def health_brokers() -> dict[str, Any]:
+    """Return safe, non-secret status for configured paper-trading brokers."""
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is None:
+        return {
+            "status": "not_started",
+            "authoritative_ledger": "realistic_paper_engine",
+            "paper_only": True,
+            "brokers": {},
+        }
+
+    brokers: dict[str, dict[str, Any]] = {}
+    active = getattr(loop, "broker", None)
+    if active is not None:
+        snap_fn = getattr(active, "status_snapshot", None)
+        if callable(snap_fn):
+            brokers[active.name] = snap_fn()
+        else:
+            brokers[active.name] = {
+                "broker": active.name,
+                "paper": bool(getattr(active, "is_paper", True)),
+                "supported_markets": list(getattr(active, "supported_markets", [])),
+                "authoritative": active.name == "paper",
+            }
+    # Surface active external paper-broker adapters and configured status without secrets.
+    runtime_status = getattr(loop, "_broker_status", {}) or {}
+    for bname, bstatus in runtime_status.items():
+        if bname not in brokers:
+            brokers[bname] = dict(bstatus)
+    for bname, binst in (getattr(loop, "external_brokers", {}) or {}).items():
+        snap_fn = getattr(binst, "status_snapshot", None)
+        if callable(snap_fn):
+            snap = snap_fn()
+            snap["enabled"] = True
+            snap["registered"] = bname in getattr(getattr(loop, "execution_engine", None), "brokers", {})
+            snap["authoritative"] = False
+            brokers[bname] = snap
+    return {
+        "status": "ok",
+        "authoritative_ledger": "realistic_paper_engine",
+        "paper_only": True,
+        "brokers": brokers,
     }
 
 

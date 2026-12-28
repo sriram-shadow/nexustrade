@@ -9,11 +9,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, NewsItem, Quote
+from nexustrade.data.historical import resample_ohlcv
+from nexustrade.data.sessions import NSE_REGULAR, US_EQUITY_REGULAR
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ _TIMEFRAME_MAP: dict[str, str] = {
     "4h": "1h",  # yfinance has no 4h; we'll resample if needed
     "1d": "1d",
     "1w": "1wk",
+    "1wk": "1wk",
     "1M": "1mo",
 }
 
@@ -71,7 +75,10 @@ class YahooFinanceAdapter(DataProviderInterface):
             logger.warning("yfinance is not installed; returning empty OHLCV")
             return []
 
-        interval = _TIMEFRAME_MAP.get(timeframe, "1d")
+        if timeframe not in _TIMEFRAME_MAP:
+            raise ValueError(f"Unsupported Yahoo timeframe: {timeframe}")
+        interval = _TIMEFRAME_MAP[timeframe]
+        source_timeframe = "1h" if timeframe == "4h" else timeframe
         start_utc = start.astimezone(UTC)
         end_utc = end.astimezone(UTC)
 
@@ -79,8 +86,10 @@ class YahooFinanceAdapter(DataProviderInterface):
             try:
                 df = yf.download(
                     symbol,
-                    start=start.strftime("%Y-%m-%d"),
-                    end=end.strftime("%Y-%m-%d"),
+                    # Yahoo treats the end date as exclusive. Include the
+                    # final calendar day, then enforce the exact UTC range below.
+                    start=start_utc.date().isoformat(),
+                    end=(end_utc.date() + timedelta(days=1)).isoformat(),
                     interval=interval,
                     progress=False,
                     auto_adjust=True,
@@ -103,11 +112,15 @@ class YahooFinanceAdapter(DataProviderInterface):
 
                     bar_ts = ts.to_pydatetime()  # type: ignore[union-attr]
                     if bar_ts.tzinfo is None:
-                        bar_ts = bar_ts.replace(tzinfo=UTC)
+                        # Naive Yahoo indexes represent exchange wall time for
+                        # equities; do not silently reinterpret them as UTC.
+                        bar_ts = bar_ts.replace(
+                            tzinfo=ZoneInfo(self._exchange_timezone(symbol))
+                        ).astimezone(UTC)
                     else:
                         bar_ts = bar_ts.astimezone(UTC)
 
-                    if bar_ts < start_utc or bar_ts > end_utc:
+                    if timeframe != "4h" and (bar_ts < start_utc or bar_ts > end_utc):
                         logger.debug(
                             "Skipping out-of-range Yahoo bar for %s at %s",
                             symbol,
@@ -124,7 +137,7 @@ class YahooFinanceAdapter(DataProviderInterface):
                             close=c,
                             volume=v,
                             symbol=symbol,
-                            timeframe=timeframe,
+                            timeframe=source_timeframe,
                             source=self.name,
                         )
                     )
@@ -133,7 +146,21 @@ class YahooFinanceAdapter(DataProviderInterface):
                 logger.exception("Yahoo OHLCV download failed for %s", symbol)
                 return []
 
-        return await asyncio.to_thread(_download)
+        bars = await asyncio.to_thread(_download)
+        if timeframe == "4h" and bars:
+            normalized = symbol.strip().upper()
+            session = None
+            if normalized.endswith((".NS", ".BO")):
+                session = NSE_REGULAR
+            elif not any((
+                normalized.endswith((".L", ".TO", ".AX", ".HK", ".T", ".DE")),
+                "=" in normalized, "/" in normalized,
+                normalized.endswith(("-USD", "-EUR", "-GBP", "-JPY", "-BTC", "-ETH")),
+            )):
+                session = US_EQUITY_REGULAR
+            resampled = resample_ohlcv(bars, "4h", session=session)
+            return [bar for bar in resampled if start_utc <= bar.timestamp <= end_utc]
+        return bars
 
     async def get_quote(self, symbol: str) -> Quote:
         """Return the latest quote for *symbol* with Yahoo's market timestamp."""
@@ -311,6 +338,31 @@ class YahooFinanceAdapter(DataProviderInterface):
         return await asyncio.to_thread(_check)
 
     # -- helpers -------------------------------------------------------------
+
+    @staticmethod
+    def _exchange_timezone(symbol: str) -> str:
+        """Best-effort exchange timezone for naive provider candle indexes."""
+        normalized = symbol.strip().upper()
+        if normalized.endswith((".NS", ".BO")):
+            return "Asia/Kolkata"
+        if normalized.endswith("=F"):
+            return "America/Chicago"
+        if normalized.endswith(".L"):
+            return "Europe/London"
+        if normalized.endswith(".TO"):
+            return "America/Toronto"
+        if normalized.endswith(".AX"):
+            return "Australia/Sydney"
+        if normalized.endswith(".HK"):
+            return "Asia/Hong_Kong"
+        if normalized.endswith(".T"):
+            return "Asia/Tokyo"
+        if normalized.endswith(".DE"):
+            return "Europe/Berlin"
+        if ("=" in normalized or "/" in normalized or
+                normalized.endswith(("-USD", "-EUR", "-GBP", "-JPY", "-BTC", "-ETH"))):
+            return "UTC"
+        return "America/New_York"
 
     @staticmethod
     def _empty_quote(symbol: str) -> Quote:

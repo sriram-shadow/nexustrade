@@ -6,6 +6,7 @@ and price-based rules.
 
 from __future__ import annotations
 
+import math
 import operator
 from typing import Any
 
@@ -50,6 +51,23 @@ def evaluate_condition(
     return False
 
 
+def _resolve_technical_value(technicals: Any, name: str) -> float | None:
+    """Resolve an indicator field from direct attributes or ``technicals.extra``."""
+    if not name:
+        return None
+    value = getattr(technicals, name, None)
+    if value is None and isinstance(getattr(technicals, "extra", None), dict):
+        value = technicals.extra.get(name)
+    if (
+        value is None
+        or isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+    ):
+        return None
+    return float(value)
+
+
 def _eval_indicator(condition: dict, context: MarketContext) -> bool:
     """Evaluate a technical indicator condition."""
     name = condition.get("name", "")
@@ -57,14 +75,17 @@ def _eval_indicator(condition: dict, context: MarketContext) -> bool:
     op_str = condition.get("op", ">")
     target = condition.get("value")
 
-    if target is None:
+    if target is None or isinstance(target, bool) or not isinstance(target, (int, float)):
+        return False
+    target_val = float(target)
+    if not math.isfinite(target_val):
         return False
 
     technicals = context.technicals.get(timeframe)
     if not technicals:
         return False
 
-    actual = getattr(technicals, name, None)
+    actual = _resolve_technical_value(technicals, name)
     if actual is None:
         return False
 
@@ -72,7 +93,7 @@ def _eval_indicator(condition: dict, context: MarketContext) -> bool:
     if not op_fn:
         return False
 
-    return op_fn(actual, target)
+    return op_fn(actual, target_val)
 
 
 def _eval_agent(condition: dict, signals: list[AgentSignal]) -> bool:
@@ -98,7 +119,7 @@ def _eval_price(condition: dict, context: MarketContext) -> bool:
     if not technicals:
         return False
 
-    target = getattr(technicals, field, None)
+    target = _resolve_technical_value(technicals, field)
     if target is None:
         return False
 

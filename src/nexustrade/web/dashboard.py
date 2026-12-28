@@ -29,6 +29,17 @@ import httpx
 import pandas as pd
 import streamlit as st
 
+from nexustrade.web.trading_views import (
+    render_ai_committee,
+    render_audit_and_status,
+    render_market_overview,
+    render_opportunity_scanner,
+    render_paper_trading,
+    render_performance_and_risk,
+    render_strategy_lab,
+    render_trade_setup,
+)
+
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
@@ -36,7 +47,7 @@ import streamlit as st
 API_URL = os.environ.get("NEXUSTRADE_API_URL", "http://localhost:8085")
 DEMO_MODE = os.environ.get("NEXUSTRADE_DEMO_MODE", "").lower() in {"1", "true", "yes"}
 DEFAULT_CONFIG_PATH = os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
-REFRESH_OPTIONS = {"Off": 0, "5s": 5, "15s": 15, "30s": 30, "60s": 60}
+REFRESH_OPTIONS = {"Off": 0, "15s": 15, "30s": 30, "60s": 60, "120s": 120}
 
 st.set_page_config(
     page_title="NexusTrade",
@@ -51,11 +62,16 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 
 
+def _auth_headers() -> dict[str, str]:
+    token = os.environ.get("NEXUSTRADE_API_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _api_get(path: str, **params: Any) -> Any:
     """GET helper that surfaces errors instead of silently returning None."""
     try:
         with httpx.Client(timeout=10.0) as client:
-            resp = client.get(f"{API_URL}{path}", params=params)
+            resp = client.get(f"{API_URL}{path}", params=params, headers=_auth_headers())
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:160]}"}
             return resp.json()
@@ -66,7 +82,9 @@ def _api_get(path: str, **params: Any) -> Any:
 def _api_post(path: str, payload: Any | None = None, params: Any | None = None) -> Any:
     try:
         with httpx.Client(timeout=30.0) as client:
-            resp = client.post(f"{API_URL}{path}", json=payload, params=params)
+            resp = client.post(
+                f"{API_URL}{path}", json=payload, params=params, headers=_auth_headers()
+            )
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:240]}"}
             return resp.json()
@@ -77,7 +95,18 @@ def _api_post(path: str, payload: Any | None = None, params: Any | None = None) 
 def _api_put(path: str, payload: Any) -> Any:
     try:
         with httpx.Client(timeout=10.0) as client:
-            resp = client.put(f"{API_URL}{path}", json=payload)
+            resp = client.put(f"{API_URL}{path}", json=payload, headers=_auth_headers())
+            if resp.status_code >= 400:
+                return {"_error": f"{resp.status_code} {resp.text[:240]}"}
+            return resp.json()
+    except httpx.HTTPError as exc:
+        return {"_error": f"backend unreachable at {API_URL}: {exc}"}
+
+
+def _api_delete(path: str) -> Any:
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.delete(f"{API_URL}{path}", headers=_auth_headers())
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:240]}"}
             return resp.json()
@@ -162,34 +191,23 @@ def _sidebar() -> tuple[str, int]:
 
     page = st.sidebar.radio(
         "Navigate",
-        [
-            "🏠 Live Monitor",
-            "💼 Portfolio",
-            "🤖 Agents & Reasoning",
-            "📜 Orders & Trades",
-            "📊 Backtest",
-            "🛡 Risk & Kill Switch",
-            "⚙ Configuration",
-            "🪵 Audit Log",
-            "❤ Health",
-            "❓ About / Demo Guide",
-        ],
+        list(PAGES.keys()),
         label_visibility="collapsed",
     )
 
     st.sidebar.divider()
     st.sidebar.subheader("Runtime")
     cols = st.sidebar.columns(2)
-    if cols[0].button("Start", use_container_width=True, type="primary"):
+    if cols[0].button("Start", width="stretch", type="primary"):
         with st.spinner("Starting…"):
             r = _api_post("/runtime/start", {"config_path": DEFAULT_CONFIG_PATH})
             if not _show_error(r):
                 st.toast(f"Loop started ({DEFAULT_CONFIG_PATH})")
-    if cols[1].button("Stop", use_container_width=True):
+    if cols[1].button("Stop", width="stretch"):
         r = _api_post("/runtime/stop")
         if not _show_error(r):
             st.toast("Loop stopped")
-    if st.sidebar.button("⚡ Run one tick", use_container_width=True):
+    if st.sidebar.button("⚡ Run one tick", width="stretch"):
         with st.spinner("Running one paper-analysis tick…"):
             r = _api_post(
                 "/runtime/tick",
@@ -204,7 +222,7 @@ def _sidebar() -> tuple[str, int]:
 
     st.sidebar.divider()
     refresh_label = st.sidebar.selectbox(
-        "Auto-refresh", list(REFRESH_OPTIONS), index=2
+        "Auto-refresh", list(REFRESH_OPTIONS), index=0
     )
     refresh_secs = REFRESH_OPTIONS[refresh_label]
 
@@ -620,14 +638,52 @@ def page_backtest() -> None:
         st.info("No backtests stored yet.")
 
 
+def _fmt_metric(value: Any, suffix: str = "", decimals: int = 2) -> str:
+    if value is None:
+        return "N/A"
+    return f"{float(value):.{decimals}f}{suffix}"
+
+
+def _format_backtest_summary_cards(metrics: dict[str, Any]) -> list[tuple[str, str]]:
+    """Build canonical metric summary cards from serialized BacktestMetrics."""
+    return [
+        ("Return", _fmt_metric(metrics.get("total_return_pct"), "%")),
+        ("Annualized", _fmt_metric(metrics.get("annualized_return_pct"), "%")),
+        ("Sharpe", _fmt_metric(metrics.get("sharpe_ratio"))),
+        ("Sortino", _fmt_metric(metrics.get("sortino_ratio"))),
+        ("Calmar", _fmt_metric(metrics.get("calmar_ratio"))),
+        ("Max DD", _fmt_metric(metrics.get("max_drawdown_pct"), "%")),
+        ("Expectancy", _fmt_money(metrics.get("expectancy")) if metrics.get("expectancy") is not None else "N/A"),
+        ("Profit Factor", _fmt_metric(metrics.get("profit_factor"))),
+        ("Win rate", _fmt_metric(metrics.get("win_rate_pct"), "%", 1)),
+        ("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0)))),
+        ("Freq / yr", _fmt_metric(metrics.get("trade_frequency_per_year"), "", 1)),
+        ("Excess vs B&H", _fmt_metric(metrics.get("excess_return_pct"), "%")),
+    ]
+
+
 def _render_backtest_result(result: dict[str, Any]) -> None:
     metrics = result.get("metrics", {})
-    cols = st.columns(5)
-    cols[0].metric("Return", f"{metrics.get('total_return_pct', 0):.2f}%")
-    cols[1].metric("Sharpe", f"{metrics.get('sharpe_ratio', 0):.2f}")
-    cols[2].metric("Max DD", f"{metrics.get('max_drawdown_pct', 0):.2f}%")
-    cols[3].metric("Win rate", f"{metrics.get('win_rate_pct', 0):.1f}%")
-    cols[4].metric("Trades", metrics.get("num_trades", 0))
+    cards = _format_backtest_summary_cards(metrics)
+    row1 = st.columns(6)
+    for col, (label, val) in zip(row1, cards[:6]):
+        col.metric(label, val)
+    row2 = st.columns(6)
+    for col, (label, val) in zip(row2, cards[6:12]):
+        col.metric(label, val)
+
+    periods = metrics.get("periods_per_year")
+    if periods is not None:
+        market_label = metrics.get("market") or "unspecified (252d baseline)"
+        rf = metrics.get("risk_free_rate")
+        rf_str = f"{float(rf) * 100.0:.2f}%" if rf is not None else "N/A"
+        exp_pct = _fmt_metric(metrics.get("expectancy_pct"), "%")
+        avg_trade = _fmt_metric(metrics.get("avg_trade_pct"), "%")
+        st.caption(
+            f"Timeframe: {metrics.get('timeframe', '1d')} · "
+            f"Market: {market_label} · Annualization: {float(periods):g} periods/yr · "
+            f"Rf: {rf_str} · Expectancy (% cap): {exp_pct} · Avg Trade: {avg_trade}"
+        )
 
     eq = result.get("equity_curve") or []
     if eq:
@@ -981,7 +1037,47 @@ GitHub: <https://github.com/shubhvisputek/nexustrade>
 # ---------------------------------------------------------------------------
 
 
+def page_market_overview() -> None:
+    render_market_overview(_api_get, _api_post)
+
+
+def page_opportunity_scanner() -> None:
+    render_opportunity_scanner(_api_get, _api_post)
+
+
+def page_ai_committee() -> None:
+    render_ai_committee(_api_get, _api_post)
+
+
+def page_trade_setup() -> None:
+    render_trade_setup(_api_get, _api_post)
+
+
+def page_paper_trading() -> None:
+    render_paper_trading(_api_get, _api_post)
+
+
+def page_performance_risk() -> None:
+    render_performance_and_risk(_api_get, _api_post)
+
+
+def page_strategy_lab() -> None:
+    render_strategy_lab(_api_get, _api_post, _api_delete)
+
+
+def page_audit_status() -> None:
+    render_audit_and_status(_api_get, _api_post)
+
+
 PAGES = {
+    "📈 Market Overview": page_market_overview,
+    "🎯 Opportunity Scanner": page_opportunity_scanner,
+    "🧪 Strategy Lab": page_strategy_lab,
+    "🧠 AI Committee": page_ai_committee,
+    "🧾 Trade Setup": page_trade_setup,
+    "📝 Paper Trading": page_paper_trading,
+    "📉 Performance & Risk": page_performance_risk,
+    "🩺 Audit & System Status": page_audit_status,
     "🏠 Live Monitor": page_live,
     "💼 Portfolio": page_portfolio,
     "🤖 Agents & Reasoning": page_agents,
@@ -997,10 +1093,14 @@ PAGES = {
 
 def main() -> None:
     page, refresh = _sidebar()
-    PAGES[page]()
-    if refresh > 0:
-        time.sleep(refresh)
-        st.rerun()
+    if refresh > 0 and hasattr(st, "fragment"):
+        @st.fragment(run_every=f"{refresh}s")
+        def _auto_view() -> None:
+            PAGES[page]()
+
+        _auto_view()
+    else:
+        PAGES[page]()
 
 
 # Streamlit runs scripts with __name__ == "__main__" via its bootstrap.

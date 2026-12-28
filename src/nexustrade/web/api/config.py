@@ -15,11 +15,12 @@ import os
 import re
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ValidationError
 
-from nexustrade.core.config import load_config
+from nexustrade.core.config import NexusTradeConfig, load_config
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.auth import require_api_auth, require_raw_config_access
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -87,12 +88,21 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return out
 
 
-def _has_sensitive_keys(payload: dict[str, Any]) -> bool:
-    for k, v in payload.items():
-        if _SENSITIVE_PATTERNS.search(str(k)):
-            return True
-        if isinstance(v, dict) and _has_sensitive_keys(v):
-            return True
+_NON_RELOADABLE_SECTIONS = frozenset(
+    {"execution", "risk", "data", "llm", "markets", "brokers"}
+)
+
+
+def _has_sensitive_keys(payload: Any) -> bool:
+    """Recursively inspect mappings and lists for sensitive key names."""
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if _SENSITIVE_PATTERNS.search(str(k)):
+                return True
+            if _has_sensitive_keys(v):
+                return True
+    elif isinstance(payload, (list, tuple)):
+        return any(_has_sensitive_keys(item) for item in payload)
     return False
 
 
@@ -100,23 +110,56 @@ class ConfigUpdate(BaseModel):
     config: dict[str, Any]
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_api_auth)])
 async def get_config() -> dict[str, Any]:
     return _sanitize(_get_active_config())
 
 
-@router.put("")
+@router.put("", dependencies=[Depends(require_api_auth)])
 async def update_config(payload: ConfigUpdate) -> dict[str, Any]:
-    """Deep-merge the provided config into the active config.
+    """Deep-merge, validate, and apply safe configuration updates atomically.
 
-    Sensitive keys are rejected outright.
+    Sensitive keys are rejected outright (including inside nested lists).
+    Hot-reloading live runtime sections is rejected while a runtime is active.
     """
     if _has_sensitive_keys(payload.config):
         raise HTTPException(
             status_code=400,
             detail="Cannot set sensitive keys via API. Use environment variables.",
         )
-    merged = _deep_merge(_get_active_config(), payload.config)
+
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    if get_running_loop() is not None:
+        blocked = sorted(_NON_RELOADABLE_SECTIONS.intersection(payload.config.keys()))
+        if blocked:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Safe hot-reload is unsupported for runtime section(s) {blocked} "
+                    "while the runtime is initialized; stop and re-initialize to apply."
+                ),
+            )
+
+    current = _get_active_config()
+    merged = _deep_merge(current, payload.config)
+
+    # Validate full merged config atomically when based on a full NexusTradeConfig shape.
+    llm_section = merged.get("llm")
+    if (
+        isinstance(llm_section, dict)
+        and {"fast", "deep"}.issubset(llm_section.keys())
+        and "risk" in merged
+        and merged != _DEFAULT_CONFIG
+    ):
+        try:
+            NexusTradeConfig.model_validate(merged)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid configuration update: {exc.errors()[:5]}",
+            ) from exc
+
     _set_active_config(merged)
     state = get_runtime_state()
     state.record_audit("config", "info", f"Config patched: {list(payload.config.keys())}")
@@ -124,11 +167,7 @@ async def update_config(payload: ConfigUpdate) -> dict[str, Any]:
     return _sanitize(merged)
 
 
-@router.get("/raw")
+@router.get("/raw", dependencies=[Depends(require_raw_config_access)])
 async def get_raw_config() -> dict[str, Any]:
-    """Return the active config WITHOUT redaction.
-
-    Use only on trusted networks; sensitive keys are never written by
-    update endpoints, but environment-derived keys may still be present.
-    """
+    """Return the active config WITHOUT redaction (fail-closed guard enforced)."""
     return _get_active_config()

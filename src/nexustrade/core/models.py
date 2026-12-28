@@ -172,6 +172,7 @@ class Quote(SerializableMixin):
     volume: float
     timestamp: datetime
     source: str
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_utc(self.timestamp)

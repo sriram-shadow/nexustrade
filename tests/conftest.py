@@ -8,6 +8,28 @@ import pytest
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def _allow_local_loopback_api_in_unit_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Explicit local-only opt-in for existing TestClient tests.
+
+    Production code fails closed (HTTP 401) unless NEXUSTRADE_API_TOKEN is
+    configured; auth tests explicitly delete this variable to verify fail-closed
+    enforcement.
+    """
+    monkeypatch.setenv("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL", "1")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_paper_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Prevent tests from sharing or polluting the repo's .nexustrade SQLite state."""
+    from nexustrade.paper_trading.singleton import reset_shared_paper_engine
+
+    monkeypatch.setenv("NEXUSTRADE_STATE_DIR", str(tmp_path / ".nexustrade"))
+    reset_shared_paper_engine()
+    yield
+    reset_shared_paper_engine()
+
+
 @pytest.fixture
 def aapl_ohlcv_data() -> list[dict]:
     """Load 50 daily OHLCV bars for AAPL."""

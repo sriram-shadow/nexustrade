@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.runtime.backtest_runner import run_backtest
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.auth import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 class BacktestPayload(BaseModel):
@@ -21,9 +22,13 @@ class BacktestPayload(BaseModel):
     initial_capital: float = 100_000.0
     commission_pct: float = 0.001
     slippage_pct: float = 0.001
+    spread_pct: float = Field(default=0.0, ge=0.0, lt=1.0)
     strategy_yaml: str | None = None
     data_provider: str = "yahoo"
     name: str | None = None
+    market: str | None = None
+    periods_per_year: float | None = Field(default=None, gt=0)
+    risk_free_rate: float = Field(default=0.04, ge=0.0, le=1.0, allow_inf_nan=False)
 
 
 @router.get("")
@@ -65,8 +70,12 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
             initial_capital=payload.initial_capital,
             commission_pct=payload.commission_pct,
             slippage_pct=payload.slippage_pct,
+            spread_pct=payload.spread_pct,
             strategy_yaml=payload.strategy_yaml,
             name=payload.name,
+            market=payload.market,
+            periods_per_year=payload.periods_per_year,
+            risk_free_rate=payload.risk_free_rate,
         )
         return result
     except FileNotFoundError as exc:

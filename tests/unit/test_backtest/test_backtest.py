@@ -105,6 +105,128 @@ class TestBacktestEngine:
         # With slippage, should buy at higher price → lower final value
         assert r1.final_value >= r2.final_value
 
+    def test_signal_fills_at_next_bar_open_not_signal_bar_close(self):
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [
+            OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test")
+            for i, (o, h, l, c) in enumerate([
+                (100, 102, 99, 101),
+                (110, 112, 109, 111),
+                (120, 122, 119, 121),
+            ])
+        ]
+        result = BacktestEngine(
+            initial_capital=10_000, commission_pct=0, slippage_pct=0
+        ).run(data, strategy_fn=lambda bar, pos, portfolio: "buy" if bar.timestamp == start else None)
+
+        trade = result.trades[0]
+        assert trade["signal_date"] == start.isoformat()
+        assert trade["entry_date"] == data[1].timestamp.isoformat()
+        assert trade["price"] == pytest.approx(110)
+        assert trade["entry_reference"] == "next_bar_open"
+
+    def test_last_bar_signal_is_not_filled_without_a_future_bar(self):
+        data = load_aapl_data()[:1]
+        result = BacktestEngine().run(data, strategy_fn=lambda *_: "buy")
+        assert result.trades == []
+        assert result.final_value == pytest.approx(100_000)
+
+    def test_spread_is_applied_on_both_entry_and_exit(self):
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [
+            OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test")
+            for i, (o, h, l, c) in enumerate([
+                (100, 102, 99, 101), (100, 102, 99, 101), (100, 102, 99, 101)
+            ])
+        ]
+        result = BacktestEngine(
+            initial_capital=10_000, commission_pct=0, slippage_pct=0, spread_pct=0.02
+        ).run(data, strategy_fn=lambda bar, pos, portfolio: "buy" if bar.timestamp == start else ("sell" if pos is not None and bar.timestamp == data[1].timestamp else None))
+        trade = result.trades[0]
+        assert trade["price"] == pytest.approx(101)
+        assert trade["exit_price"] == pytest.approx(99)
+        assert result.final_value < 10_000
+
+    def test_rejects_mixed_timeframe_bars(self):
+        from dataclasses import replace
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], timeframe="5m")
+        with pytest.raises(ValueError, match="exactly one timeframe"):
+            BacktestEngine().run(data)
+
+    def test_ohlcv_rejects_naive_timestamps(self):
+        from dataclasses import replace
+        data = load_aapl_data()[:2]
+        naive_timestamp = data[1].timestamp.replace(tzinfo=None)
+        with pytest.raises(ValueError, match="Timestamp must be UTC timezone-aware"):
+            replace(data[1], timestamp=naive_timestamp)
+
+    def test_duplicate_timestamps_are_rejected(self):
+        from dataclasses import replace
+
+        data = load_aapl_data()[:2]
+        data[1] = replace(data[1], timestamp=data[0].timestamp)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            BacktestEngine().run(data)
+
+    def test_stop_loss_triggers_at_level_and_records_reason(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(102,104,94,100),(100,102,98,101)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", stop_loss_price=95) if pos is None and bar.timestamp == start else None)
+        assert result.trades[0]["exit_price"] == pytest.approx(95)
+        assert result.trades[0]["exit_reason"] == "stop_loss"
+
+    def test_take_profit_gap_fills_at_open(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(110,115,109,114),(114,116,113,115)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", take_profit_price=108) if pos is None and bar.timestamp == start else None)
+        assert result.trades[0]["exit_price"] == pytest.approx(110)
+        assert result.trades[0]["exit_reason"] == "take_profit_gap"
+
+    def test_stop_loss_gap_fills_at_bar_open(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(90,94,88,92),(92,95,91,94)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", stop_loss_price=95) if pos is None and bar.timestamp == start else None)
+        trade = result.trades[0]
+        assert trade["exit_price"] == pytest.approx(90)
+        assert trade["exit_reason"] == "stop_loss_gap"
+        assert trade["exit_reference"] == "bar_open_gap"
+
+    def test_intrabar_take_profit_fills_at_target_level(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(102,112,101,109),(109,111,108,110)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", take_profit_price=110) if pos is None and bar.timestamp == start else None)
+        trade = result.trades[0]
+        assert trade["exit_price"] == pytest.approx(110)
+        assert trade["exit_reason"] == "take_profit"
+        assert trade["exit_reference"] == "intrabar"
+
+    def test_stop_wins_when_stop_and_target_both_hit_same_bar(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        data = [OHLCV(start + timedelta(days=i), o, h, l, c, 1000, "TEST", "1d", "test") for i,(o,h,l,c) in enumerate([(100,103,99,102),(102,112,94,105),(105,108,104,107)])]
+        result = BacktestEngine(initial_capital=10000, commission_pct=0, slippage_pct=0).run(data, strategy_fn=lambda bar,pos,port: BacktestSignal("buy", stop_loss_price=95, take_profit_price=110) if pos is None and bar.timestamp == start else None)
+        assert result.trades[0]["exit_price"] == pytest.approx(95)
+        assert result.trades[0]["exit_reason"] == "stop_loss_ambiguous_bar"
+
+    def test_rejects_stop_loss_not_below_signal_close(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        data = load_aapl_data()[:3]
+        bad = BacktestSignal("buy", stop_loss_price=data[0].close + 1)
+        with pytest.raises(ValueError, match="stop-loss must be below"):
+            BacktestEngine().run(data, strategy_fn=lambda *_: bad)
+
+    def test_rejects_take_profit_not_above_signal_close(self):
+        from nexustrade.backtest.engine import BacktestSignal
+        data = load_aapl_data()[:3]
+        bad = BacktestSignal("buy", take_profit_price=data[0].close - 1)
+        with pytest.raises(ValueError, match="take-profit must be above"):
+            BacktestEngine().run(data, strategy_fn=lambda *_: bad)
+
     def test_empty_data(self):
         engine = BacktestEngine()
         result = engine.run([])
@@ -160,6 +282,9 @@ class TestBacktestAccountingHardening:
             {"commission_pct": float("inf")},
             {"slippage_pct": 1.0},
             {"slippage_pct": -0.01},
+            {"spread_pct": -0.01},
+            {"spread_pct": 1.0},
+            {"spread_pct": 0.5, "slippage_pct": 0.75},
         ],
     )
     def test_rejects_invalid_engine_configuration(self, kwargs):

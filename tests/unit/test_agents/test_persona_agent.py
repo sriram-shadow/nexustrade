@@ -103,6 +103,9 @@ class TestPersonaAgent:
         assert "fundamentals" in signal.reasoning.lower()
         assert signal.agent_name == "warren_buffett"
         assert signal.agent_type == "persona"
+        assert router.complete.await_args.kwargs["response_format"] == {
+            "type": "json_object"
+        }
 
     @pytest.mark.asyncio
     async def test_analyze_markdown_json(self) -> None:
@@ -175,10 +178,14 @@ class TestParseSignalResponse:
         signal = _parse_signal_response(text, "test_agent")
         assert signal.direction == SignalDirection.BUY
 
-    def test_confidence_clamped(self) -> None:
+    def test_out_of_range_confidence_is_rejected(self) -> None:
+        # Invalid model output must not be normalized into a valid consensus vote.
         text = '{"direction": "buy", "confidence": 1.5, "reasoning": "Too confident"}'
         signal = _parse_signal_response(text, "test_agent")
-        assert signal.confidence == 1.0
+        assert signal.direction == SignalDirection.HOLD
+        assert signal.confidence == 0.1
+        assert signal.metadata["parse_error"] is True
+        assert signal.metadata["parse_error_reason"] == "missing_or_invalid_confidence"
 
     def test_no_json_returns_hold(self) -> None:
         text = "Just some free text with no JSON at all."
@@ -191,14 +198,18 @@ class TestParseSignalResponse:
 
 
 class TestAIHedgeFundAgentGroup:
-    def test_agents_list_has_18(self) -> None:
-        assert len(AIHedgeFundAgentGroup.AGENTS) == 18
+    def test_agents_list_is_unique_and_includes_committee_personas(self) -> None:
+        assert len(AIHedgeFundAgentGroup.AGENTS) == 23
+        assert len(set(AIHedgeFundAgentGroup.AGENTS)) == len(AIHedgeFundAgentGroup.AGENTS)
+        assert {"warren_buffett", "technical_analyst", "market_structure_analyst",
+                "volatility_analyst", "liquidity_analyst", "macro_analyst",
+                "trade_quality_analyst"}.issubset(AIHedgeFundAgentGroup.AGENTS)
 
     def test_create_all_agents(self) -> None:
         group = AIHedgeFundAgentGroup(_make_prompt_loader(), _make_llm_router(""))
         agents = group.create_agents()
 
-        assert len(agents) == 18
+        assert len(agents) == len(AIHedgeFundAgentGroup.AGENTS)
         assert all(isinstance(a, PersonaAgent) for a in agents)
         names = {a.name for a in agents}
         assert "warren_buffett" in names

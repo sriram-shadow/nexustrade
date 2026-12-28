@@ -33,6 +33,14 @@ class LLMConfig(BaseModel):
     deep: LLMProviderConfig
     vision: LLMProviderConfig | None = None
     fallbacks: list[LLMProviderConfig] = []
+    request_timeout_seconds: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+
+    @field_validator("request_timeout_seconds", mode="before")
+    @classmethod
+    def reject_boolean_timeout(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("request_timeout_seconds must not be boolean")
+        return value
 
 
 class AgentEntry(BaseModel):
@@ -134,9 +142,16 @@ class ProviderReliabilityConfig(BaseModel):
     cooldown_seconds: float = Field(
         default=30.0, gt=0, allow_inf_nan=False
     )
+    request_timeout_seconds: float = Field(
+        default=15.0, gt=0, allow_inf_nan=False
+    )
 
     @field_validator(
-        "quote_max_age_seconds", "failure_threshold", "cooldown_seconds", mode="before"
+        "quote_max_age_seconds",
+        "failure_threshold",
+        "cooldown_seconds",
+        "request_timeout_seconds",
+        mode="before",
     )
     @classmethod
     def reject_boolean_values(cls, value: Any) -> Any:

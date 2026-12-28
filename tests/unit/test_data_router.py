@@ -228,6 +228,14 @@ class TestDataRouter:
         router = DataRouter()
         assert router._get_market_for_symbol(symbol) == "india_equity"
 
+    async def test_missing_market_route_does_not_probe_registered_multi_market_provider(self):
+        router = DataRouter()
+        provider = MockProvider("multi_market")
+        router.register_provider(provider)
+
+        with pytest.raises(DataProviderError, match="no configured provider supports the market"):
+            await router.get_quote("AAPL")
+
     async def test_missing_india_route_does_not_fall_back_to_us_only_provider(self):
         router = DataRouter()
         us_only = FailingProvider()

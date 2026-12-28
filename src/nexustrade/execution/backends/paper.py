@@ -29,19 +29,34 @@ class PaperBackend(BrokerBackendInterface):
         database_path: str | Path | None = None,
         shortable_markets: list[str] | None = None,
         short_margin_pct: float = 1.5,
+        spread_pct: float = 0.0,
+        exchange_fee_pct: float = 0.0,
+        tax_pct: float = 0.0,
+        latency_ms: float = 0.0,
     ) -> None:
         for name, value in (
             ("initial_cash", initial_cash),
             ("slippage_pct", slippage_pct),
             ("commission_pct", commission_pct),
             ("short_margin_pct", short_margin_pct),
+            ("spread_pct", spread_pct),
+            ("exchange_fee_pct", exchange_fee_pct),
+            ("tax_pct", tax_pct),
+            ("latency_ms", latency_ms),
         ):
             if not math.isfinite(float(value)):
                 raise ValueError(f"{name} must be finite")
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
-        if slippage_pct < 0 or commission_pct < 0:
-            raise ValueError("slippage_pct and commission_pct cannot be negative")
+        if (
+            slippage_pct < 0
+            or commission_pct < 0
+            or spread_pct < 0
+            or exchange_fee_pct < 0
+            or tax_pct < 0
+            or latency_ms < 0
+        ):
+            raise ValueError("Cost and latency parameters cannot be negative")
         if short_margin_pct < 1.0:
             raise ValueError("short_margin_pct must be at least 1.0")
 
@@ -49,6 +64,10 @@ class PaperBackend(BrokerBackendInterface):
         self._cash = float(initial_cash)
         self._slippage_pct = float(slippage_pct)
         self._commission_pct = float(commission_pct)
+        self._spread_pct = float(spread_pct)
+        self._exchange_fee_pct = float(exchange_fee_pct)
+        self._tax_pct = float(tax_pct)
+        self._latency_ms = float(latency_ms)
         self._shortable_markets = {m.lower() for m in (shortable_markets or [])}
         self._short_margin_pct = float(short_margin_pct)
         self._database_path = str(Path(database_path).expanduser()) if database_path else None
@@ -103,7 +122,13 @@ class PaperBackend(BrokerBackendInterface):
                     "sell quantity exceeds the existing long position"
                 )
 
-        fill_price = base_price * (
+        half_spread_pct = self._spread_pct / 2.0
+        spread_adjusted_price = base_price * (
+            1.0 + half_spread_pct
+            if order.side == OrderSide.BUY
+            else 1.0 - half_spread_pct
+        )
+        fill_price = spread_adjusted_price * (
             1.0 + self._slippage_pct
             if order.side == OrderSide.BUY
             else 1.0 - self._slippage_pct
@@ -111,7 +136,12 @@ class PaperBackend(BrokerBackendInterface):
         if not math.isfinite(fill_price) or fill_price <= 0:
             raise RuntimeError("Calculated fill price is invalid")
         notional = fill_price * quantity
-        commission = notional * self._commission_pct
+        brokerage_fee = notional * self._commission_pct
+        exchange_fee = notional * self._exchange_fee_pct
+        tax_fee = notional * self._tax_pct
+        commission = brokerage_fee + exchange_fee + tax_fee
+        spread_cost = abs(spread_adjusted_price - base_price) * quantity
+        slippage_cost = abs(fill_price - spread_adjusted_price) * quantity
         if not math.isfinite(notional) or not math.isfinite(commission):
             raise RuntimeError("Order notional or commission is not finite")
 
@@ -177,13 +207,18 @@ class PaperBackend(BrokerBackendInterface):
             status=OrderStatus.FILLED,
             fees=commission,
             slippage=abs(fill_price - base_price) * quantity,
-            latency_ms=0.0,
+            latency_ms=self._latency_ms,
             metadata={
                 "simulated": True,
                 "realized_pnl": realized_trade_pnl,
                 "daily_pnl_delta": realized_net,
                 "realized_pnl_gross": realized_gross,
                 "market": market,
+                "brokerage_fee": brokerage_fee,
+                "exchange_fee": exchange_fee,
+                "tax_fee": tax_fee,
+                "spread_cost": spread_cost,
+                "slippage_cost": slippage_cost,
             },
         )
         self._trade_history.append(fill)
