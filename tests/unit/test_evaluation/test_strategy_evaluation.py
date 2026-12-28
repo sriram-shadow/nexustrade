@@ -457,3 +457,158 @@ def test_yaml_strategy_and_evaluations_api_endpoints(monkeypatch: pytest.MonkeyP
         json={"strategy": {"strategy_type": "sma_crossover"}, "symbol": "NVDA", "bars": []},
     )
     assert empty_resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 6. Timezone Normalization: Naive & Non-UTC Aware Bars Treated as UTC
+# ---------------------------------------------------------------------------
+
+
+def test_naive_and_aware_timestamps_normalize_to_utc_consistently(monkeypatch: pytest.MonkeyPatch):
+    import copy
+    from datetime import timezone
+    from types import SimpleNamespace
+    import nexustrade.strategy.base as strategy_base_mod
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    bars_1h_utc = _make_trend_range_bars(
+        "AAPL",
+        "1h",
+        total_bars=96,
+        start=datetime(2025, 2, 1, 0, 0, tzinfo=UTC),
+    )
+    bars_1d_utc = _make_trend_range_bars(
+        "AAPL",
+        "1d",
+        total_bars=40,
+        start=datetime(2025, 1, 1, 0, 0, tzinfo=UTC),
+    )
+
+    # Create non-OHLCV naive copies & mutated aware IST OHLCV instances bypassing __post_init__ UTC check
+    bars_1h_naive = [
+        SimpleNamespace(
+            timestamp=b.timestamp.replace(tzinfo=None),
+            open=b.open,
+            high=b.high,
+            low=b.low,
+            close=b.close,
+            volume=b.volume,
+            symbol=b.symbol,
+            timeframe=b.timeframe,
+            source=b.source,
+            metadata={},
+        )
+        for b in bars_1h_utc
+    ]
+    bars_1d_naive = [
+        SimpleNamespace(
+            timestamp=b.timestamp.replace(tzinfo=None),
+            open=b.open,
+            high=b.high,
+            low=b.low,
+            close=b.close,
+            volume=b.volume,
+            symbol=b.symbol,
+            timeframe=b.timeframe,
+            source=b.source,
+            metadata={},
+        )
+        for b in bars_1d_utc
+    ]
+
+    def _to_ist_bar(bar: OHLCV) -> OHLCV:
+        b2 = copy.copy(bar)
+        object.__setattr__(b2, "timestamp", bar.timestamp.astimezone(ist))
+        return b2
+
+    bars_1h_ist = [_to_ist_bar(b) for b in bars_1h_utc]
+    bars_1d_ist = [_to_ist_bar(b) for b in bars_1d_utc]
+
+    # Spy on closed_higher_timeframe_bars to verify every bar & decision_ts passed is UTC-aware
+    observed_htf_tzs: list[tuple[Any, Any]] = []
+    orig_closed_htf = strategy_base_mod.closed_higher_timeframe_bars
+
+    def _spy_closed_htf(higher_bars, decision_timestamp, higher_timeframe=None):
+        for hb in higher_bars:
+            observed_htf_tzs.append((hb.timestamp.utcoffset(), decision_timestamp.utcoffset()))
+        return orig_closed_htf(higher_bars, decision_timestamp, higher_timeframe=higher_timeframe)
+
+    monkeypatch.setattr(strategy_base_mod, "closed_higher_timeframe_bars", _spy_closed_htf)
+
+    # Simulate a local astimezone shift (+05:30) that would corrupt naive datetime.astimezone(UTC)
+    class _FakeDatetime(datetime):
+        def astimezone(self, tz=None):  # type: ignore[override]
+            if self.tzinfo is None:
+                # Simulate IST local machine converting naive timestamps as +05:30!
+                return super().replace(tzinfo=ist).astimezone(tz)
+            return super().astimezone(tz)
+
+    monkeypatch.setattr(strategy_base_mod, "datetime", _FakeDatetime)
+
+    engine = StrategyEvaluationEngine()
+    spec = StrategySpec(
+        strategy_type="ema_crossover",
+        params={"fast_period": 8, "slow_period": 21},
+        higher_timeframe="1d",
+    )
+    costs = EvaluationCostConfig(initial_capital=100_000.0, periods_per_year=1638.0)
+
+    r_utc = engine.evaluate_single(
+        spec,
+        bars_1h_utc,
+        market="us_equity",
+        timeframe="1h",
+        higher_timeframe_bars=bars_1d_utc,
+        cost_config=costs,
+    )
+    r_naive = engine.evaluate_single(
+        spec,
+        bars_1h_naive,  # type: ignore[arg-type]
+        market="us_equity",
+        timeframe="1h",
+        higher_timeframe_bars=bars_1d_naive,  # type: ignore[arg-type]
+        cost_config=costs,
+    )
+    r_ist = engine.evaluate_single(
+        spec,
+        bars_1h_ist,
+        market="us_equity",
+        timeframe="1h",
+        higher_timeframe_bars=bars_1d_ist,
+        cost_config=costs,
+    )
+
+    assert observed_htf_tzs
+    assert all(hb_off == timedelta(0) and dec_off == timedelta(0) for hb_off, dec_off in observed_htf_tzs)
+
+    for other in (r_naive, r_ist):
+        assert other.dataset_fingerprint == r_utc.dataset_fingerprint
+        assert other.start_date == r_utc.start_date
+        assert other.end_date == r_utc.end_date
+        assert other.metrics.total_trades == r_utc.metrics.total_trades
+        assert other.metrics.net_return == r_utc.metrics.net_return
+        assert other.metrics.sharpe_ratio == r_utc.metrics.sharpe_ratio
+        assert other.dominant_regime == r_utc.dominant_regime
+
+    # compare() must preserve identical alignment across naive & UTC slices too
+    cmp_utc = engine.compare(
+        [spec],
+        datasets={("AAPL", "1h"): bars_1h_utc},
+        higher_timeframe_datasets={("AAPL", "1d"): bars_1d_utc},
+        market="us_equity",
+        cost_config=costs,
+    )
+    cmp_naive = engine.compare(
+        [spec],
+        datasets={("AAPL", "1h"): bars_1h_naive},  # type: ignore[dict-item]
+        higher_timeframe_datasets={("AAPL", "1d"): bars_1d_naive},  # type: ignore[dict-item]
+        market="us_equity",
+        cost_config=costs,
+    )
+    assert cmp_naive.dataset_fingerprints == cmp_utc.dataset_fingerprints
+    assert cmp_naive.evaluations[0].metrics == cmp_utc.evaluations[0].metrics
+
+    # Mixed naive and aware timestamps still fail explicitly
+    mixed = list(bars_1h_utc[:5]) + list(bars_1h_naive[5:10])
+    with pytest.raises(ValueError, match="mix timezone-aware and naive"):
+        engine.evaluate_single(spec, mixed, market="us_equity", timeframe="1h", cost_config=costs)  # type: ignore[arg-type]

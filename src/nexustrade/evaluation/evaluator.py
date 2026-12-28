@@ -7,6 +7,7 @@ StrategyRegistry/YAML strategies, and Phase 6 MarketContextAnalyzer thresholds.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -64,13 +65,38 @@ def _fingerprint_bars(bars: Sequence[OHLCV]) -> str:
     return h.hexdigest()[:16]
 
 
+def _normalize_bar_utc(bar: OHLCV) -> OHLCV:
+    """Return a copy of *bar* with timestamp guaranteed timezone-aware in UTC."""
+    ts = bar.timestamp
+    ts_utc = _dt_utc(ts)
+    if ts is ts_utc or (
+        ts.tzinfo is not None
+        and ts.utcoffset() == UTC.utcoffset(None)
+    ):
+        return bar
+    if dataclasses.is_dataclass(bar):
+        return dataclasses.replace(bar, timestamp=ts_utc)
+    return OHLCV(
+        timestamp=ts_utc,
+        open=bar.open,
+        high=bar.high,
+        low=bar.low,
+        close=bar.close,
+        volume=bar.volume,
+        symbol=bar.symbol,
+        timeframe=bar.timeframe,
+        source=bar.source,
+        metadata=dict(getattr(bar, "metadata", {}) or {}),
+    )
+
+
 def _filter_and_validate_slice(
     bars: Sequence[OHLCV],
     *,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
 ) -> list[OHLCV]:
-    """Slice historical bars causally within [start_date, end_date] and validate OHLCV."""
+    """Normalize timestamps to UTC, slice causally within [start_date, end_date], and validate."""
     if not bars:
         return []
     awareness = {
@@ -79,7 +105,8 @@ def _filter_and_validate_slice(
     }
     if len(awareness) > 1:
         raise ValueError("Bar timestamps cannot mix timezone-aware and naive values")
-    ordered = sorted(bars, key=lambda b: b.timestamp)
+    normalized = [_normalize_bar_utc(b) for b in bars]
+    ordered = sorted(normalized, key=lambda b: b.timestamp)
     start_utc = _dt_utc(start_date) if start_date is not None else None
     end_utc = _dt_utc(end_date) if end_date is not None else None
     if start_utc is not None and end_utc is not None and start_utc > end_utc:
@@ -87,7 +114,7 @@ def _filter_and_validate_slice(
 
     clipped: list[OHLCV] = []
     for bar in ordered:
-        ts_utc = _dt_utc(bar.timestamp)
+        ts_utc = bar.timestamp
         if start_utc is not None and ts_utc < start_utc:
             continue
         if end_utc is not None and ts_utc > end_utc:
