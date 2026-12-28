@@ -188,6 +188,10 @@ async def test_rate_limit_retry_and_success() -> None:
     assert attempts == 2
     assert q.bid == 150.0 and q.ask == 150.1
     assert q.source == "alpaca:iex"
+    assert q.volume == 0.0  # Quote ticks never report bid_size + ask_size as traded volume
+    assert q.metadata["volume_available"] is False
+    assert q.metadata["bid_size"] == 10.0
+    assert q.metadata["ask_size"] == 20.0
     assert adapter.capabilities()["rate_limit_hits"] == 1
 
 
@@ -242,6 +246,10 @@ async def test_streaming_lifecycle_yields_validated_quotes() -> None:
     assert sent_messages[1] == {"action": "subscribe", "quotes": ["AAPL"]}
     assert len(quotes) == 1
     assert quotes[0].symbol == "AAPL" and quotes[0].source == "alpaca:iex"
+    assert quotes[0].volume == 0.0
+    assert quotes[0].metadata["volume_available"] is False
+    assert quotes[0].metadata["bid_size"] == 3.0
+    assert quotes[0].metadata["ask_size"] == 7.0
     assert quotes[0].timestamp.tzinfo == UTC
 
 

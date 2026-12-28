@@ -215,26 +215,19 @@ async def health_brokers() -> dict[str, Any]:
                 "supported_markets": list(getattr(active, "supported_markets", [])),
                 "authoritative": active.name == "paper",
             }
-    # Surface optional configured external broker entries without exposing secrets.
-    for entry in getattr(loop.config.execution, "brokers", []):
-        if entry.name == "alpaca" and entry.name not in brokers:
-            import os
-
-            configured = bool(
-                os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
-            ) and bool(
-                os.getenv("ALPACA_SECRET_KEY") or os.getenv("APCA_API_SECRET_KEY")
-            )
-            brokers["alpaca"] = {
-                "broker": "alpaca",
-                "mode": "paper_only",
-                "paper": True,
-                "enabled": bool(entry.enabled),
-                "configured": configured,
-                "endpoint": "https://paper-api.alpaca.markets",
-                "supported_markets": list(entry.markets),
-                "authoritative": False,
-            }
+    # Surface active external paper-broker adapters and configured status without secrets.
+    runtime_status = getattr(loop, "_broker_status", {}) or {}
+    for bname, bstatus in runtime_status.items():
+        if bname not in brokers:
+            brokers[bname] = dict(bstatus)
+    for bname, binst in (getattr(loop, "external_brokers", {}) or {}).items():
+        snap_fn = getattr(binst, "status_snapshot", None)
+        if callable(snap_fn):
+            snap = snap_fn()
+            snap["enabled"] = True
+            snap["registered"] = bname in getattr(getattr(loop, "execution_engine", None), "brokers", {})
+            snap["authoritative"] = False
+            brokers[bname] = snap
     return {
         "status": "ok",
         "authoritative_ledger": "realistic_paper_engine",

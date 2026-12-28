@@ -41,6 +41,7 @@ from nexustrade.core.models import (
     SignalDirection,
 )
 from nexustrade.data.router import DataRouter
+from nexustrade.execution.approval_auth import ApprovalAuthorizationRegistry
 from nexustrade.execution.backends.paper import PaperBackend
 from nexustrade.execution.engine import ExecutionEngine
 from nexustrade.llm.router import LLMRouter
@@ -107,7 +108,12 @@ class PaperTradingLoop:
 
         self.paper_engine: RealisticPaperTradingEngine | None = None
         self.data_provider: DataProviderInterface = self._build_data_provider()
+        self.approval_registry = ApprovalAuthorizationRegistry()
+        self.external_brokers: dict[str, BrokerBackendInterface] = {}
+        self.alpaca_broker: Any | None = None
+        self._broker_status: dict[str, dict[str, Any]] = {}
         self.broker: BrokerBackendInterface = self._build_broker()
+        self.external_brokers = self._build_external_brokers()
         self.executor = AgentExecutor(mode=config.agents.execution_mode)
         self.aggregator = SignalAggregator(
             mode=config.agents.aggregation_mode,
@@ -119,9 +125,16 @@ class PaperTradingLoop:
         self.pre_trade_validator = self.risk_engine.pre_trade
         # This project is intentionally paper-only. Never route through
         # TradingView or any live execution mode from runtime configuration.
+        # RealisticPaperTradingEngine remains the single authoritative internal
+        # ledger; optional external paper adapters (e.g. Alpaca paper) are
+        # registered on ExecutionEngine without replacing internal accounting.
+        registered_brokers: dict[str, BrokerBackendInterface] = {
+            self.broker.name: self.broker,
+            **self.external_brokers,
+        }
         self.execution_engine = ExecutionEngine(
             mode="python",
-            brokers={self.broker.name: self.broker},
+            brokers=registered_brokers,
             market_broker_map={m: self.broker.name for m in self._market_names()},
         )
 
@@ -239,6 +252,84 @@ class PaperTradingLoop:
         engine = initialize_shared_paper_engine(data_provider=self.data_provider)
         self.paper_engine = engine
         return RealisticPaperBrokerAdapter(engine)
+
+    def _build_external_brokers(self) -> dict[str, BrokerBackendInterface]:
+        """Instantiate enabled external paper-only broker adapters (e.g. Alpaca paper).
+
+        Preserves the internal SQLite RealisticPaperTradingEngine as the single
+        authoritative ledger and never modifies or replaces OpenAlgo/Kite.
+        """
+        externals: dict[str, BrokerBackendInterface] = {}
+        for entry in self.config.execution.brokers:
+            if entry.name != "alpaca":
+                continue
+            if not entry.enabled:
+                self._broker_status["alpaca"] = {
+                    "broker": "alpaca",
+                    "mode": "paper_only",
+                    "paper": True,
+                    "enabled": False,
+                    "configured": False,
+                    "registered": False,
+                    "authoritative": False,
+                    "endpoint": "https://paper-api.alpaca.markets",
+                    "supported_markets": list(entry.markets),
+                    "status": "disabled",
+                    "last_error": None,
+                }
+                continue
+
+            cfg = entry.config or {}
+            if cfg.get("paper", True) is not True:
+                raise ValueError(
+                    "Alpaca broker configuration must remain paper=True; live trading is prohibited."
+                )
+
+            from nexustrade.execution.backends.alpaca import AlpacaBackend
+
+            api_key = str(
+                cfg.get("api_key")
+                or os.getenv("ALPACA_API_KEY")
+                or os.getenv("APCA_API_KEY_ID")
+                or ""
+            ).strip()
+            secret_key = str(
+                cfg.get("secret_key")
+                or os.getenv("ALPACA_SECRET_KEY")
+                or os.getenv("APCA_API_SECRET_KEY")
+                or ""
+            ).strip()
+            base_url = cfg.get("base_url")
+            backend = AlpacaBackend(
+                api_key=api_key,
+                secret_key=secret_key,
+                paper=True,
+                base_url=str(base_url) if base_url else None,
+                approval_registry=self.approval_registry,
+            )
+            if not backend.is_configured:
+                err = "Alpaca broker enabled but credentials are missing (set ALPACA_API_KEY and ALPACA_SECRET_KEY)."
+                logger.warning(err)
+                self._broker_status["alpaca"] = {
+                    **backend.status_snapshot(),
+                    "enabled": True,
+                    "registered": False,
+                    "authoritative": False,
+                    "status": "unconfigured",
+                    "last_error": err,
+                }
+                continue
+
+            self.alpaca_broker = backend
+            externals["alpaca"] = backend
+            self._broker_status["alpaca"] = {
+                **backend.status_snapshot(),
+                "enabled": True,
+                "registered": True,
+                "authoritative": False,
+                "status": "configured",
+            }
+        return externals
 
     def _build_risk_engine(self) -> RiskEngine:
         cfg = {
@@ -829,8 +920,19 @@ class PaperTradingLoop:
                 if self._risk_decision_store is not None:
                     self.paper_engine._decision_store = self._risk_decision_store
             try:
+                approval_token = self.approval_registry.issue_approval(
+                    order,
+                    approval_id=approval_id,
+                    approved_by="authenticated_api_user",
+                )
+                order.metadata["_approval_token"] = approval_token
                 fill = await self.execution_engine.execute(order, market=market)
             except Exception as exc:
+                self.approval_registry.revoke(
+                    approval_id=approval_id,
+                    reason=f"Execution failed: {exc}",
+                )
+                order.metadata.pop("_approval_token", None)
                 self.state.record_audit(
                     "error", "error",
                     f"Approval {approval_id} consumed; execution outcome requires inspection: {exc}",
@@ -839,6 +941,7 @@ class PaperTradingLoop:
                 raise RuntimeError(
                     "Approval consumed because execution outcome may be uncertain; inspect paper account before retrying"
                 ) from exc
+            order.metadata.pop("_approval_token", None)
 
             self.state.record_order(
                 order, order_id=fill.order_id, broker=fill.broker,

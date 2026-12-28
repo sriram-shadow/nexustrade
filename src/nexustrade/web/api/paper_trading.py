@@ -106,9 +106,14 @@ class ProcessQuoteRequest(BaseModel):
 @router.post("/orders", dependencies=[Depends(require_api_auth)])
 async def submit_paper_order(payload: SubmitPaperOrderRequest) -> dict[str, Any]:
     """Submit a paper order into the mandatory manual-approval queue."""
+    from nexustrade.execution.approval_auth import strip_untrusted_approval_metadata
+
     engine = _paper_engine()
+    data = payload.model_dump()
+    # Defense-in-depth: strip caller-injectable approval flags at the API boundary.
+    data["metadata"] = strip_untrusted_approval_metadata(data.get("metadata"))
     try:
-        order = engine.submit_order_for_approval(**payload.model_dump())
+        order = engine.submit_order_for_approval(**data)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return order.model_dump(mode="json")

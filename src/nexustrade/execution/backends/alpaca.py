@@ -26,6 +26,11 @@ import httpx
 
 from nexustrade.core.interfaces import BrokerBackendInterface
 from nexustrade.core.models import Fill, Order, OrderSide, OrderStatus, Position
+from nexustrade.execution.approval_auth import (
+    ApprovalAuthorization,
+    ApprovalAuthorizationError,
+    ApprovalAuthorizationRegistry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +74,7 @@ class AlpacaBackend(BrokerBackendInterface):
         base_url: str | None = None,
         timeout_seconds: float = 15.0,
         require_manual_approval: bool = True,
+        approval_registry: ApprovalAuthorizationRegistry | None = None,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         if paper is not True:
@@ -97,6 +103,7 @@ class AlpacaBackend(BrokerBackendInterface):
         self._base_url = resolved_url
         self._timeout_seconds = float(timeout_seconds)
         self._require_manual_approval = bool(require_manual_approval)
+        self._approval_registry = approval_registry or ApprovalAuthorizationRegistry()
         self._external_client = http_client
 
         # Bounded local idempotency cache & non-secret audit trail
@@ -127,6 +134,10 @@ class AlpacaBackend(BrokerBackendInterface):
     @property
     def is_configured(self) -> bool:
         return bool(self._api_key and self._secret_key)
+
+    @property
+    def approval_registry(self) -> ApprovalAuthorizationRegistry:
+        return self._approval_registry
 
     @property
     def base_url(self) -> str:
@@ -270,21 +281,32 @@ class AlpacaBackend(BrokerBackendInterface):
     # -- required interface methods ------------------------------------------
 
     async def place_order(self, order: Order) -> Fill:
-        """Submit an explicitly approved paper order to Alpaca Paper Trading v2."""
+        """Submit an order to Alpaca Paper Trading v2 ONLY with valid server-side approval.
+
+        Caller-supplied metadata flags (such as ``manual_approval_confirmed`` or
+        ``approved_by_user``) are NEVER trusted. Only a single-use, unexpired,
+        unrevoked authorization token issued by the bound
+        :class:`ApprovalAuthorizationRegistry` and matching the exact order
+        fingerprint authorizes submission.
+        """
         meta = order.metadata or {}
-        if self._require_manual_approval and not (
-            meta.get("manual_approval_confirmed") is True
-            or meta.get("approved_by_user") is True
-        ):
-            self._record_audit(
-                "order_blocked_unapproved",
-                f"Refused unapproved Alpaca paper order for {order.symbol}",
-                symbol=order.symbol,
-            )
-            raise RuntimeError(
-                "AlpacaBackend refused order: explicit manual approval is mandatory "
-                "(manual_approval_confirmed=True required)."
-            )
+        verified_auth: ApprovalAuthorization | None = None
+        if self._require_manual_approval:
+            raw_token = meta.get("_approval_token")
+            try:
+                verified_auth = self._approval_registry.verify_and_consume(
+                    raw_token if isinstance(raw_token, str) else None,
+                    order,
+                )
+            except ApprovalAuthorizationError as exc:
+                self._record_audit(
+                    "order_blocked_unapproved",
+                    f"Refused unapproved Alpaca paper order for {order.symbol}: {exc}",
+                    symbol=order.symbol,
+                )
+                raise RuntimeError(
+                    f"AlpacaBackend refused order: {exc}"
+                ) from exc
 
         raw_cid = meta.get("client_order_id")
         client_order_id = str(raw_cid).strip()[:128] if raw_cid else None
@@ -293,6 +315,8 @@ class AlpacaBackend(BrokerBackendInterface):
                 "idempotent_replay",
                 f"Returned cached Alpaca order for client_order_id={client_order_id}",
                 symbol=order.symbol,
+                approval_id=verified_auth.approval_id if verified_auth else None,
+                approved_by=verified_auth.approved_by if verified_auth else None,
             )
             return self._submitted_by_client_id[client_order_id]
 
@@ -312,7 +336,14 @@ class AlpacaBackend(BrokerBackendInterface):
             safe_body = _redact(resp.text[:300], self._api_key, self._secret_key)
             msg = f"Alpaca paper order rejected (HTTP {resp.status_code}): {safe_body}"
             self._last_error = msg
-            self._record_audit("order_rejected", msg, symbol=order.symbol, client_order_id=client_order_id)
+            self._record_audit(
+                "order_rejected",
+                msg,
+                symbol=order.symbol,
+                client_order_id=client_order_id,
+                approval_id=verified_auth.approval_id if verified_auth else None,
+                approved_by=verified_auth.approved_by if verified_auth else None,
+            )
             raise RuntimeError(msg)
 
         data = resp.json()
@@ -323,13 +354,26 @@ class AlpacaBackend(BrokerBackendInterface):
         fill = self._order_response_to_fill(data, order.symbol, order.side)
         if client_order_id:
             self._submitted_by_client_id[client_order_id] = fill
+        audit_extra: dict[str, Any] = {
+            "symbol": fill.symbol,
+            "order_id": fill.order_id,
+            "client_order_id": client_order_id,
+            "filled_qty": fill.filled_qty,
+        }
+        if verified_auth is not None:
+            audit_extra.update(
+                {
+                    "approval_id": verified_auth.approval_id,
+                    "approved_by": verified_auth.approved_by,
+                    "approved_at": verified_auth.approved_at.isoformat(),
+                    "order_fingerprint": verified_auth.order_fingerprint,
+                    "consumed_at": verified_auth.consumed_at.isoformat() if verified_auth.consumed_at else None,
+                }
+            )
         self._record_audit(
             "order_submitted",
             f"Submitted Alpaca paper order {fill.order_id} ({fill.status.value})",
-            symbol=fill.symbol,
-            order_id=fill.order_id,
-            client_order_id=client_order_id,
-            filled_qty=fill.filled_qty,
+            **audit_extra,
         )
         return fill
 

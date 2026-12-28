@@ -453,14 +453,25 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
         ask_size = _nonneg_finite(raw_q.get("as", 0.0), "ask_size")
         last = round((bid + ask) / 2.0, 6)
 
+        # Displayed top-of-book bid/ask sizes represent resting liquidity, NOT executed
+        # trade volume. Keep volume=0.0 (unavailable on quote ticks) and preserve sizes
+        # separately in metadata so downstream volume logic never misreads liquidity.
         quote = Quote(
             symbol=norm_sym,
             bid=bid,
             ask=ask,
             last=last,
-            volume=bid_size + ask_size,
+            volume=0.0,
             timestamp=ts,
             source=f"alpaca:{self._feed}",
+            metadata={
+                "volume_available": False,
+                "volume_note": "Quote tick does not carry executed trading volume.",
+                "bid_size": bid_size,
+                "ask_size": ask_size,
+                "quote_type": "top_of_book",
+                "feed": self._feed,
+            },
         )
         self._quote_cache.set(cache_key, quote)
         return quote
@@ -525,9 +536,17 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                         bid=bid,
                         ask=ask,
                         last=round((bid + ask) / 2.0, 6),
-                        volume=bs + a_s,
+                        volume=0.0,
                         timestamp=ts,
                         source=f"alpaca:{self._feed}",
+                        metadata={
+                            "volume_available": False,
+                            "volume_note": "Quote tick does not carry executed trading volume.",
+                            "bid_size": bs,
+                            "ask_size": a_s,
+                            "quote_type": "top_of_book",
+                            "feed": self._feed,
+                        },
                     )
 
     async def health_check(self) -> bool:

@@ -19,6 +19,14 @@ def _make_client(handler: Any) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
+def _approve(backend: AlpacaBackend, order: Order, approval_id: str, approved_by: str = "tester") -> Order:
+    token = backend.approval_registry.issue_approval(
+        order, approval_id=approval_id, approved_by=approved_by
+    )
+    order.metadata["_approval_token"] = token
+    return order
+
+
 @pytest.mark.unit
 def test_paper_only_enforcement_blocks_live_trading() -> None:
     with pytest.raises(ValueError, match="strictly paper-trading only"):
@@ -59,11 +67,23 @@ async def test_manual_approval_mandatory_before_submission() -> None:
     backend = AlpacaBackend(
         api_key=_KEY, secret_key=_SEC, http_client=_make_client(_handler)
     )
-    unapproved = Order(
-        symbol="AAPL", side=OrderSide.BUY, order_type=OrderType.MARKET, quantity=5.0, price=150.0
-    )
-    with pytest.raises(RuntimeError, match="manual approval"):
-        await backend.place_order(unapproved)
+    # Neither missing metadata NOR caller-injected flags authorize submission!
+    for meta in (
+        {},
+        {"manual_approval_confirmed": True},
+        {"approved_by_user": True},
+        {"_approval_token": "forged-token"},
+    ):
+        unapproved = Order(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=5.0,
+            price=150.0,
+            metadata=dict(meta),
+        )
+        with pytest.raises(RuntimeError, match="approval"):
+            await backend.place_order(unapproved)
     assert called is False
     assert any(ev["event_type"] == "order_blocked_unapproved" for ev in backend.audit_events)
 
@@ -158,21 +178,44 @@ async def test_partial_fills_idempotency_cancellation_and_rejection() -> None:
     backend = AlpacaBackend(
         api_key=_KEY, secret_key=_SEC, http_client=_make_client(_handler)
     )
-    order = Order(
-        symbol="AAPL",
-        side=OrderSide.BUY,
-        order_type=OrderType.LIMIT,
-        quantity=10.0,
-        price=150.5,
-        metadata={"manual_approval_confirmed": True, "client_order_id": "cid-abc-1"},
+    order1 = _approve(
+        backend,
+        Order(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=10.0,
+            price=150.5,
+            metadata={"client_order_id": "cid-abc-1"},
+        ),
+        approval_id="appr-1",
+        approved_by="operator_alice",
     )
-    f1 = await backend.place_order(order)
+    f1 = await backend.place_order(order1)
     assert f1.status == OrderStatus.PARTIAL
     assert f1.filled_qty == 3.0  # Honest partial fill, NOT fabricated 10.0!
     assert f1.avg_price == 150.25
+    assert any(
+        ev["event_type"] == "order_submitted"
+        and ev.get("approval_id") == "appr-1"
+        and ev.get("approved_by") == "operator_alice"
+        for ev in backend.audit_events
+    )
 
-    # Replaying identical client_order_id returns cached fill without duplicate POST
-    f2 = await backend.place_order(order)
+    # Replaying identical client_order_id with a NEW genuine approval returns cached fill without duplicate POST
+    order2 = _approve(
+        backend,
+        Order(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=10.0,
+            price=150.5,
+            metadata={"client_order_id": "cid-abc-1"},
+        ),
+        approval_id="appr-2",
+    )
+    f2 = await backend.place_order(order2)
     assert f2.order_id == f1.order_id
     assert posts == 1
 
@@ -181,12 +224,15 @@ async def test_partial_fills_idempotency_cancellation_and_rejection() -> None:
     assert await backend.cancel_order("missing") is False
 
     # Rejected order redacts secrets from error text and audit log
-    bad_order = Order(
-        symbol="BAD",
-        side=OrderSide.BUY,
-        order_type=OrderType.MARKET,
-        quantity=1.0,
-        metadata={"manual_approval_confirmed": True},
+    bad_order = _approve(
+        backend,
+        Order(
+            symbol="BAD",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=1.0,
+        ),
+        approval_id="appr-bad",
     )
     with pytest.raises(RuntimeError, match="rejected") as exc_info:
         await backend.place_order(bad_order)
@@ -219,12 +265,16 @@ async def test_duplicate_client_order_id_422_recovers_existing_order() -> None:
     backend = AlpacaBackend(
         api_key=_KEY, secret_key=_SEC, http_client=_make_client(_handler)
     )
-    order = Order(
-        symbol="MSFT",
-        side=OrderSide.BUY,
-        order_type=OrderType.MARKET,
-        quantity=2.0,
-        metadata={"manual_approval_confirmed": True, "client_order_id": "cid-dup-99"},
+    order = _approve(
+        backend,
+        Order(
+            symbol="MSFT",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=2.0,
+            metadata={"client_order_id": "cid-dup-99"},
+        ),
+        approval_id="appr-dup-99",
     )
     fill = await backend.place_order(order)
     assert fill.order_id == "alp_existing_99"

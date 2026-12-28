@@ -191,7 +191,7 @@ data:
       priority: 2
       config: {}
   routing:
-    us_equity: ["openbb", "yahoo"]
+    us_equity: ["openbb", "yahoo", "alpaca"]
     india_equity: ["broker_data", "openbb"]
     crypto: ["ccxt", "openbb"]
     # Deriv supplies Forex candles from its own single-price feed. It is

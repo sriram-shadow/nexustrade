@@ -153,6 +153,10 @@ class DataRouter(DataProviderInterface):
         return True
 
     def register_provider(self, provider: DataProviderInterface) -> None:
+        if provider.name in self._providers:
+            logger.warning(
+                "Replacing already-registered data provider: %s", provider.name
+            )
         self._providers[provider.name] = provider
         logger.info("Registered data provider: %s", provider.name)
 
@@ -161,7 +165,9 @@ class DataRouter(DataProviderInterface):
         routing: dict[str, list[str]],
         symbol_market_map: dict[str, str] | None = None,
     ) -> None:
-        self._routing = {market: list(names) for market, names in routing.items()}
+        self._routing = {
+            market: list(dict.fromkeys(names)) for market, names in routing.items()
+        }
         if symbol_market_map:
             self._symbol_market.update(symbol_market_map)
 
