@@ -27,7 +27,12 @@ from nexustrade.core.models import (
 )
 from nexustrade.risk.circuit_breaker import CircuitBreaker
 from nexustrade.risk.india_rules import IndiaRiskRules
-from nexustrade.trade_validation.models import SetupValidationStatus, ValidatedTradePlan
+from nexustrade.trade_validation.models import (
+    ProfitTarget,
+    SetupValidationStatus,
+    StructuralStopPlan,
+    ValidatedTradePlan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -515,6 +520,17 @@ class PortfolioRiskManager:
         explicit_is_fno = constraints is not None and "is_fno" in constraints.model_fields_set
         is_fno_market = plan.market.strip().lower() == "india_fno"
 
+        if (
+            constraints is not None
+            and explicit_is_fno
+            and not constraints.is_fno
+            and is_fno_market
+        ):
+            return _reject(
+                "Contradictory market constraints: is_fno=False cannot bypass F&O lot validation for market='india_fno'",
+                "market_constraints",
+            )
+
         eff_constraints = (
             constraints.model_copy()
             if constraints is not None
@@ -525,20 +541,20 @@ class PortfolioRiskManager:
                 minimum_quantity=cost_profile.minimum_quantity if cost_profile is not None else 1.0,
             )
         )
-        if not explicit_is_fno:
-            if is_fno_market:
-                eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
-            elif market_data and bool(market_data.get("is_fno", False)):
-                eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
+        if is_fno_market and not eff_constraints.is_fno:
+            eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
+        elif not explicit_is_fno and market_data and bool(market_data.get("is_fno", False)):
+            eff_constraints = eff_constraints.model_copy(update={"is_fno": True})
 
         if eff_constraints.is_fno:
+            sym_upper_raw = plan.symbol.strip().upper()
+            base_sym = sym_upper_raw.split(".")[0]
+            lot_map = {str(k).strip().upper(): v for k, v in self._india_rules.lot_sizes.items()}
+            configured_lot = lot_map.get(sym_upper_raw)
+            if configured_lot is None:
+                configured_lot = lot_map.get(base_sym)
+
             if not explicit_lot:
-                sym_upper_raw = plan.symbol.strip().upper()
-                base_sym = sym_upper_raw.split(".")[0]
-                lot_map = {str(k).strip().upper(): v for k, v in self._india_rules.lot_sizes.items()}
-                configured_lot = lot_map.get(sym_upper_raw)
-                if configured_lot is None:
-                    configured_lot = lot_map.get(base_sym)
                 if configured_lot is None or float(configured_lot) <= 0.0:
                     return _reject(
                         f"F&O lot size is not configured for {plan.symbol}; refusing to guess or assume equity lot_size=1",
@@ -554,10 +570,21 @@ class PortfolioRiskManager:
                         ),
                     }
                 )
-            elif not explicit_min:
-                eff_constraints = eff_constraints.model_copy(
-                    update={"minimum_quantity": float(eff_constraints.lot_size)}
-                )
+            else:
+                if configured_lot is not None and float(configured_lot) > 0.0:
+                    cfg_lot_f = float(configured_lot)
+                    req_lot_f = float(eff_constraints.lot_size)
+                    if req_lot_f < cfg_lot_f or not math.isclose(
+                        req_lot_f % cfg_lot_f, 0.0, abs_tol=1e-6
+                    ):
+                        return _reject(
+                            f"Explicit lot_size ({req_lot_f}) violates configured F&O lot_size ({cfg_lot_f}) for {plan.symbol}",
+                            "market_constraints",
+                        )
+                if not explicit_min or eff_constraints.minimum_quantity < eff_constraints.lot_size:
+                    eff_constraints = eff_constraints.model_copy(
+                        update={"minimum_quantity": float(eff_constraints.lot_size)}
+                    )
 
         if plan.direction == "SHORT" and not eff_constraints.shortable:
             return _reject(
@@ -882,6 +909,168 @@ class PortfolioRiskManager:
             )
         )
 
+    def evaluate_order_proposal(
+        self,
+        *,
+        symbol: str,
+        market: str,
+        direction: Literal["LONG", "SHORT"],
+        entry_price: float | None,
+        stop_loss_price: float | None,
+        portfolio: PortfolioState | None,
+        take_profit_price: float | None = None,
+        strategy_name: str | None = None,
+        timeframe: str = "1d",
+        plan_id: str | None = None,
+        constraints: MarketConstraints | None = None,
+        cost_profile: MarketCostProfile | None = None,
+        open_position_risks: Mapping[str, float] | None = None,
+        correlation_matrix: Mapping[tuple[str, str], float] | Mapping[str, Mapping[str, float]] | None = None,
+        correlation_groups: Mapping[str, str] | None = None,
+        recent_trade_pnls: Sequence[float] | None = None,
+        market_data: Mapping[str, Any] | None = None,
+        risk_per_trade_pct: float | None = None,
+    ) -> PortfolioRiskDecision:
+        """Fail-closed Phase 9 evaluation for strategy or manual orders with explicit structural stops.
+
+        Never invents missing stop-loss prices or risk parameters.
+        """
+        now_utc = datetime.now(UTC)
+        sym = (symbol or "").strip()
+        if not sym:
+            raise ValueError("symbol must be non-empty")
+
+        def _reject_order(reason: str, check_name: str = "structural_stop") -> PortfolioRiskDecision:
+            return self._finalize(
+                PortfolioRiskDecision(
+                    decision_id=uuid.uuid4().hex[:16],
+                    plan_id=plan_id or f"order_{uuid.uuid4().hex[:10]}",
+                    decided_at=now_utc,
+                    symbol=sym,
+                    market=market,
+                    direction=direction,
+                    timeframe=timeframe,
+                    verdict=RiskVerdict.REJECTED,
+                    entry_price=entry_price if isinstance(entry_price, (int, float)) and math.isfinite(float(entry_price)) else None,
+                    stop_loss_price=stop_loss_price if isinstance(stop_loss_price, (int, float)) and math.isfinite(float(stop_loss_price)) else None,
+                    portfolio_value=(
+                        portfolio.total_value
+                        if portfolio is not None and math.isfinite(float(portfolio.total_value))
+                        else None
+                    ),
+                    available_cash=(
+                        portfolio.cash
+                        if portfolio is not None and math.isfinite(float(portfolio.cash))
+                        else None
+                    ),
+                    open_positions_count=len(portfolio.positions) if portfolio is not None else 0,
+                    rejection_reasons=[reason],
+                    checks=[
+                        RiskCheckRecord(
+                            check_name=check_name,
+                            outcome=RiskCheckOutcome.FAIL,
+                            detail=reason,
+                        )
+                    ],
+                    constraints=constraints,
+                    requested_risk_per_trade_pct=risk_per_trade_pct,
+                    summary=f"REJECTED {direction} {sym}: {reason}",
+                    paper_only=True,
+                    manual_approval_required=True,
+                    risk_engine_final_veto=True,
+                    orders_created=0,
+                )
+            )
+
+        if (
+            entry_price is None
+            or isinstance(entry_price, bool)
+            or not math.isfinite(float(entry_price))
+            or float(entry_price) <= 0.0
+        ):
+            return _reject_order("Valid positive entry_price is required for deterministic risk sizing", "trade_plan_entry")
+
+        if (
+            stop_loss_price is None
+            or isinstance(stop_loss_price, bool)
+            or not math.isfinite(float(stop_loss_price))
+            or float(stop_loss_price) <= 0.0
+        ):
+            return _reject_order(
+                "Valid structural stop_loss_price or validated trade plan is required; will not invent stop-loss risk",
+                "structural_stop",
+            )
+
+        entry_f = float(entry_price)
+        stop_f = float(stop_loss_price)
+        if direction == "LONG" and stop_f >= entry_f:
+            return _reject_order(
+                f"LONG structural stop_loss ({stop_f}) must be strictly below entry_price ({entry_f})",
+                "structural_stop",
+            )
+        if direction == "SHORT" and stop_f <= entry_f:
+            return _reject_order(
+                f"SHORT structural stop_loss ({stop_f}) must be strictly above entry_price ({entry_f})",
+                "structural_stop",
+            )
+
+        stop_dist = abs(entry_f - stop_f)
+        targets: list[ProfitTarget] = []
+        if (
+            take_profit_price is not None
+            and not isinstance(take_profit_price, bool)
+            and math.isfinite(float(take_profit_price))
+            and float(take_profit_price) > 0.0
+        ):
+            tp_f = float(take_profit_price)
+            reward = (tp_f - entry_f) if direction == "LONG" else (entry_f - tp_f)
+            if reward > 0.0:
+                targets.append(
+                    ProfitTarget(
+                        label="TP1",
+                        price=tp_f,
+                        partial_exit_pct=1.0,
+                        source="explicit_take_profit",
+                        gross_reward=reward,
+                        gross_rr=reward / stop_dist,
+                    )
+                )
+
+        synthetic_plan = ValidatedTradePlan(
+            plan_id=plan_id or f"order_{uuid.uuid4().hex[:12]}",
+            validated_at=now_utc,
+            as_of=now_utc,
+            status=SetupValidationStatus.VALID,
+            symbol=sym,
+            market=market,
+            direction=direction,
+            timeframe=timeframe,
+            strategy_name=strategy_name or "direct_order",
+            entry_price=entry_f,
+            stop_loss=StructuralStopPlan(
+                stop_loss_price=stop_f,
+                structure_anchor=stop_f,
+                structure_source="explicit_order_stop",
+                volatility_buffer=0.0,
+                distance=stop_dist,
+                risk_pct=stop_dist / entry_f,
+                explanation="Explicit structural stop-loss supplied for deterministic sizing.",
+            ),
+            targets=targets,
+        )
+        return self.evaluate(
+            synthetic_plan,
+            portfolio,
+            constraints=constraints,
+            cost_profile=cost_profile,
+            open_position_risks=open_position_risks,
+            correlation_matrix=correlation_matrix,
+            correlation_groups=correlation_groups,
+            recent_trade_pnls=recent_trade_pnls,
+            market_data=market_data,
+            risk_per_trade_pct=risk_per_trade_pct,
+        )
+
 
 def decision_to_pending_approval_payload(
     decision: PortfolioRiskDecision,
@@ -915,6 +1104,8 @@ def decision_to_pending_approval_payload(
             "risk_decision_id": decision.decision_id,
             "risk_verdict": decision.verdict.value,
             "market": decision.market,
+            "is_fno": bool(decision.constraints.is_fno) if decision.constraints else False,
+            "lot_size": float(decision.constraints.lot_size) if decision.constraints else 1.0,
             "paper_only": True,
             "manual_approval_required": True,
         },

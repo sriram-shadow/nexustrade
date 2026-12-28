@@ -114,7 +114,7 @@ async def test_manual_order_requires_approval_then_fills_in_paper_account(
 
     submitted = await api_client.post(
         "/orders/manual",
-        json={"symbol": "aapl", "side": "buy", "quantity": 1, "price": 100.0},
+        json={"symbol": "aapl", "side": "buy", "quantity": 1, "price": 100.0, "stop_loss": 95.0},
     )
     assert submitted.status_code == 200
     queued = submitted.json()
@@ -158,7 +158,7 @@ async def test_rejected_manual_order_never_creates_a_paper_fill(
     loop = _install_paper_loop(monkeypatch)
     submitted = await api_client.post(
         "/orders/manual",
-        json={"symbol": "AAPL", "side": "buy", "quantity": 1, "price": 100.0},
+        json={"symbol": "AAPL", "side": "buy", "quantity": 1, "price": 100.0, "stop_loss": 95.0},
     )
     assert submitted.status_code == 200
     approval_id = submitted.json()["approval_id"]
@@ -187,7 +187,7 @@ async def test_kill_switch_blocks_approval_and_preserves_pending_order(
     loop = _install_paper_loop(monkeypatch)
     submitted = await api_client.post(
         "/orders/manual",
-        json={"symbol": "AAPL", "side": "buy", "quantity": 1, "price": 100.0},
+        json={"symbol": "AAPL", "side": "buy", "quantity": 1, "price": 100.0, "stop_loss": 95.0},
     )
     assert submitted.status_code == 200
     approval_id = submitted.json()["approval_id"]
@@ -209,4 +209,21 @@ async def test_kill_switch_blocks_approval_and_preserves_pending_order(
         approval_id
     ]
     assert (await api_client.get("/orders/fills")).json() == []
+    assert (await loop.broker.get_account())["num_trades"] == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_manual_order_without_stop_or_plan_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    api_client: httpx.AsyncClient,
+) -> None:
+    """Manual orders cannot bypass structural stop / trade-plan requirements."""
+    loop = _install_paper_loop(monkeypatch)
+    rejected = await api_client.post(
+        "/orders/manual",
+        json={"symbol": "AAPL", "side": "buy", "quantity": 1, "price": 100.0},
+    )
+    assert rejected.status_code == 400
+    assert (await api_client.get("/orders/pending")).json() == []
     assert (await loop.broker.get_account())["num_trades"] == 0

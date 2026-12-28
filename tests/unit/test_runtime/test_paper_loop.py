@@ -29,7 +29,15 @@ from nexustrade.core.config import (
     ProviderReliabilityConfig,
 )
 from nexustrade.core.models import (
-    CompositeSignal, OHLCV, Order, OrderSide, OrderType, Quote, SignalDirection,
+    AgentSignal,
+    CompositeSignal,
+    OHLCV,
+    Order,
+    OrderSide,
+    OrderType,
+    PortfolioState,
+    Quote,
+    SignalDirection,
 )
 from nexustrade.data.router import DataRouter
 from nexustrade.runtime.paper_loop import PaperTradingLoop
@@ -257,13 +265,24 @@ async def test_loop_survives_bad_data_provider():
     assert "tick" in cats or "error" in cats
 
 
+def _healthy_portfolio() -> PortfolioState:
+    return PortfolioState(
+        cash=100_000.0,
+        positions=[],
+        total_value=100_000.0,
+        daily_pnl=0.0,
+        total_pnl=0.0,
+        open_orders=[],
+    )
+
+
 def _manual_order_test_loop(monkeypatch) -> PaperTradingLoop:
     """Build a loop whose broker execution method is a harmless mock."""
     loop = PaperTradingLoop(_minimal_config(), config_path="manual-order-test.yaml")
     loop.data_provider = _StubDataProvider()
     monkeypatch.setattr(paper_loop_module, "_LOOP", loop)
 
-    loop._portfolio_snapshot = AsyncMock(return_value=object())
+    loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     loop.risk_engine.assess = AsyncMock(
         return_value=SimpleNamespace(approved=True, position_size=5.0, warnings=[])
     )
@@ -279,7 +298,7 @@ async def test_manual_order_kill_switch_blocks_before_execution(monkeypatch):
 
     with pytest.raises(RuntimeError, match="kill switch"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", 1, price=100.0
+            "AAPL", "buy", 1, price=100.0, stop_loss=95.0
         )
 
     loop.execution_engine.execute.assert_not_awaited()
@@ -293,7 +312,7 @@ async def test_manual_order_rejects_invalid_side(monkeypatch, side):
 
     with pytest.raises(ValueError, match="side"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", side, 1, price=100.0
+            "AAPL", side, 1, price=100.0, stop_loss=95.0
         )
 
     loop.execution_engine.execute.assert_not_awaited()
@@ -307,7 +326,7 @@ async def test_manual_order_rejects_invalid_quantity(monkeypatch, quantity):
 
     with pytest.raises(ValueError, match="quantity"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", quantity, price=100.0
+            "AAPL", "buy", quantity, price=100.0, stop_loss=95.0
         )
 
     loop.execution_engine.execute.assert_not_awaited()
@@ -323,7 +342,7 @@ async def test_manual_order_risk_engine_rejection_never_executes(monkeypatch):
 
     with pytest.raises(ValueError, match="risk engine"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", 1, price=100.0
+            "AAPL", "buy", 1, price=100.0, stop_loss=95.0
         )
 
     loop.execution_engine.execute.assert_not_awaited()
@@ -339,7 +358,7 @@ async def test_manual_order_pre_trade_rejection_never_executes(monkeypatch):
 
     with pytest.raises(ValueError, match="pre-trade validation"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", 1, price=100.0
+            "AAPL", "buy", 1, price=100.0, stop_loss=95.0
         )
 
     loop.pre_trade_validator.validate.assert_called_once()
@@ -353,7 +372,7 @@ async def test_manual_order_is_queued_and_never_filled_before_approval(monkeypat
     loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
 
     result = await paper_loop_module.submit_manual_order(
-        "AAPL", "buy", 1, price=100.0
+        "AAPL", "buy", 1, price=100.0, stop_loss=95.0
     )
 
     assert result["status"] == "pending"
@@ -376,7 +395,7 @@ async def test_manual_order_quantity_above_risk_size_is_rejected(monkeypatch):
 
     with pytest.raises(ValueError, match="risk-approved position size"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", 1, price=100.0
+            "AAPL", "buy", 1, price=100.0, stop_loss=95.0
         )
 
     assert loop.list_pending_approvals() == []
@@ -392,7 +411,7 @@ async def test_manual_order_pre_trade_exception_fails_closed(monkeypatch):
 
     with pytest.raises(ValueError, match="pre-trade validation"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "buy", 1, price=100.0
+            "AAPL", "buy", 1, price=100.0, stop_loss=95.0
         )
 
     loop.pre_trade_validator.validate.assert_called_once()
@@ -406,8 +425,7 @@ async def test_automatic_strategy_order_is_queued_not_executed():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
     loop.execution_engine.execute = AsyncMock()
     loop.state.update_quote("AAPL", {"last": 100.0})
-    portfolio = SimpleNamespace(total_value=100_000.0)
-    loop._portfolio_snapshot = AsyncMock(return_value=portfolio)
+    loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
         symbol="AAPL", approved=True, position_size=5.0,
         stop_loss_price=98.0, take_profit_price=106.0,
@@ -418,7 +436,17 @@ async def test_automatic_strategy_order_is_queued_not_executed():
     loop.alerts.dispatch = AsyncMock()
     composite = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.BUY,
+                confidence=0.8,
+                reasoning="test strategy signal",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 98.0, "take_profit_price": 106.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="test strategy signal", timestamp=datetime.now(UTC),
     )
 
@@ -489,7 +517,7 @@ async def test_approval_requires_second_confirmation_after_quote_changes():
     loop.execution_engine.execute = AsyncMock()
     loop.data_provider = _StubDataProvider()
     loop.state.update_quote("AAPL", {"last": 100.0})
-    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
         symbol="AAPL", approved=True, position_size=5.0,
         stop_loss_price=98.0, take_profit_price=106.0,
@@ -500,7 +528,17 @@ async def test_approval_requires_second_confirmation_after_quote_changes():
     loop.alerts.dispatch = AsyncMock()
     composite = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.BUY,
+                confidence=0.8,
+                reasoning="test strategy signal",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 98.0, "take_profit_price": 106.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="test strategy signal", timestamp=datetime.now(UTC),
     )
     assert await loop._maybe_execute(composite, "us_equity", "corr-test") == "pending"
@@ -591,7 +629,7 @@ async def test_strategy_order_duplicate_same_symbol_and_side_is_blocked():
     loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
     loop.execution_engine.execute = AsyncMock()
     loop.state.update_quote("AAPL", {"last": 100.0})
-    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
         symbol="AAPL", approved=True, position_size=5.0,
         stop_loss_price=98.0, take_profit_price=106.0,
@@ -602,7 +640,17 @@ async def test_strategy_order_duplicate_same_symbol_and_side_is_blocked():
     loop.alerts.dispatch = AsyncMock()
     composite = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.BUY,
+                confidence=0.8,
+                reasoning="test strategy signal",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 98.0, "take_profit_price": 106.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="test strategy signal", timestamp=datetime.now(UTC),
     )
 
@@ -626,11 +674,11 @@ async def test_manual_order_duplicate_same_symbol_and_side_is_rejected(monkeypat
     loop._validate_order_before_execution = AsyncMock(return_value=(True, []))
 
     first = await paper_loop_module.submit_manual_order(
-        "AAPL", "buy", 1, price=100.0
+        "AAPL", "buy", 1, price=100.0, stop_loss=95.0
     )
     with pytest.raises(ValueError, match="already awaiting approval"):
         await paper_loop_module.submit_manual_order(
-            "AAPL", "BUY", 1, price=100.0
+            "AAPL", "BUY", 1, price=100.0, stop_loss=95.0
         )
 
     assert first["status"] == "pending"
@@ -642,10 +690,12 @@ async def test_manual_order_duplicate_same_symbol_and_side_is_rejected(monkeypat
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_pending_order_guard_allows_opposite_side_for_same_symbol():
-    loop = PaperTradingLoop(_minimal_config(), config_path="approval-test.yaml")
+    cfg = _minimal_config()
+    cfg.execution.brokers[0].config["shortable_markets"] = ["us_equity"]
+    loop = PaperTradingLoop(cfg, config_path="approval-test.yaml")
     loop.execution_engine.execute = AsyncMock()
     loop.state.update_quote("AAPL", {"last": 100.0})
-    loop._portfolio_snapshot = AsyncMock(return_value=SimpleNamespace(total_value=100_000.0))
+    loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
         symbol="AAPL", approved=True, position_size=5.0,
         stop_loss_price=98.0, take_profit_price=106.0,
@@ -656,12 +706,32 @@ async def test_pending_order_guard_allows_opposite_side_for_same_symbol():
     loop.alerts.dispatch = AsyncMock()
     buy = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.BUY,
+                confidence=0.8,
+                reasoning="buy",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 98.0, "take_profit_price": 106.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="buy", timestamp=datetime.now(UTC),
     )
     sell = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.SELL, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.SELL,
+                confidence=0.8,
+                reasoning="sell",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 102.0, "take_profit_price": 94.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="sell", timestamp=datetime.now(UTC),
     )
 
@@ -681,9 +751,7 @@ async def test_pending_approvals_survive_loop_recreation_and_reject_removes_from
     first_loop = PaperTradingLoop(cfg, config_path="persistence-test.yaml")
     first_loop.execution_engine.execute = AsyncMock()
     first_loop.state.update_quote("AAPL", {"last": 100.0})
-    first_loop._portfolio_snapshot = AsyncMock(
-        return_value=SimpleNamespace(total_value=100_000.0)
-    )
+    first_loop._portfolio_snapshot = AsyncMock(return_value=_healthy_portfolio())
     first_loop.risk_engine.assess = AsyncMock(return_value=SimpleNamespace(
         symbol="AAPL", approved=True, position_size=5.0,
         stop_loss_price=98.0, take_profit_price=106.0,
@@ -694,7 +762,17 @@ async def test_pending_approvals_survive_loop_recreation_and_reject_removes_from
     first_loop.alerts.dispatch = AsyncMock()
     composite = CompositeSignal(
         symbol="AAPL", direction=SignalDirection.BUY, confidence=0.8,
-        contributing_signals=[], aggregation_mode="weighted_confidence",
+        contributing_signals=[
+            AgentSignal(
+                direction=SignalDirection.BUY,
+                confidence=0.8,
+                reasoning="persist this approval",
+                agent_name="strategy",
+                agent_type="strategy",
+                metadata={"stop_loss_price": 98.0, "take_profit_price": 106.0},
+            )
+        ],
+        aggregation_mode="weighted_confidence",
         reasoning="persist this approval", timestamp=datetime.now(UTC),
     )
 

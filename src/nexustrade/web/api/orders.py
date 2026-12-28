@@ -26,7 +26,12 @@ class ManualOrderPayload(BaseModel):
     side: str = Field(pattern="^(buy|sell|BUY|SELL)$")
     quantity: float = Field(gt=0)
     price: float | None = Field(default=None, gt=0)
+    stop_loss: float | None = Field(default=None, gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
     market: str = "us_equity"
+    plan_id: str | None = None
+    is_fno: bool | None = None
+    lot_size: float | None = Field(default=None, gt=0)
 
 
 @router.get("")
@@ -53,6 +58,11 @@ async def submit_order(payload: ManualOrderPayload) -> dict[str, Any]:
             quantity=payload.quantity,
             price=payload.price,
             market=payload.market,
+            stop_loss=payload.stop_loss,
+            take_profit=payload.take_profit,
+            plan_id=payload.plan_id,
+            is_fno=payload.is_fno,
+            lot_size=payload.lot_size,
         )
         return result
     except RuntimeError as exc:

@@ -50,12 +50,8 @@ def _extract_india_rules(loop: Any) -> IndiaRiskRules:
     return IndiaRiskRules()
 
 
-def _resolve_is_fno(loop: Any, plan: Any, explicit_is_fno: bool | None) -> bool:
-    if explicit_is_fno is not None:
-        return bool(explicit_is_fno)
-    if str(getattr(plan, "market", "")).strip().lower() == "india_fno":
-        return True
-    sym_u = str(getattr(plan, "symbol", "")).strip().upper()
+def _is_symbol_configured_fno(loop: Any, symbol: str) -> bool:
+    sym_u = str(symbol).strip().upper()
     base_sym = sym_u.split(".")[0]
     markets_cfg = getattr(getattr(loop, "config", None), "markets", None)
     if isinstance(markets_cfg, dict) and "india_fno" in markets_cfg:
@@ -67,6 +63,21 @@ def _resolve_is_fno(loop: Any, plan: Any, explicit_is_fno: bool | None) -> bool:
         fno_syms = {str(s).strip().upper() for s in engine_cfg.get("fno_symbols", [])}
         if sym_u in fno_syms or base_sym in fno_syms:
             return True
+    return False
+
+
+def _resolve_is_fno(loop: Any, plan: Any, explicit_is_fno: bool | None) -> bool:
+    market_is_fno = str(getattr(plan, "market", "")).strip().lower() == "india_fno"
+    symbol_is_fno = _is_symbol_configured_fno(loop, str(getattr(plan, "symbol", "")))
+    if (market_is_fno or symbol_is_fno) and explicit_is_fno is False:
+        raise HTTPException(
+            400,
+            f"Contradictory input: is_fno=false cannot override F&O validation for {getattr(plan, 'symbol', '')} ({getattr(plan, 'market', '')})",
+        )
+    if market_is_fno or symbol_is_fno:
+        return True
+    if explicit_is_fno is not None:
+        return bool(explicit_is_fno)
     return False
 
 
@@ -188,9 +199,15 @@ async def queue_risk_approved_plan(
             f"Only APPROVED or REDUCED risk decisions may be queued for approval (got {prior_decision.verdict.value})",
         )
 
-    plan = _validation_store().load(prior_decision.plan_id)
+    val_store = _validation_store()
+    plan = val_store.load(prior_decision.plan_id)
     if plan is None:
         raise HTTPException(404, f"Validated trade plan {prior_decision.plan_id!r} not found")
+
+    if getattr(loop, "_risk_decision_store", None) is None:
+        loop._risk_decision_store = dec_store
+    if getattr(loop, "_validation_store", None) is None:
+        loop._validation_store = val_store
 
     # Obtain fresh portfolio snapshot and re-run deterministic Phase 9 risk evaluation before queueing
     fresh_portfolio = await loop._portfolio_snapshot()

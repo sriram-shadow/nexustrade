@@ -689,3 +689,173 @@ def test_indian_fno_configured_lot_sizes_and_below_minimum_rejection(
     assert unk_resp.status_code == 200
     assert unk_resp.json()["verdict"] == "rejected"
     assert any("not configured" in r.lower() for r in unk_resp.json()["rejection_reasons"])
+
+    # 4. Bypass attempt via is_fno=false on india_fno plan or F&O symbol MUST be rejected cleanly!
+    bypass_api = client.post("/risk/evaluate-plan", json={"plan_id": nifty_plan.plan_id, "is_fno": False})
+    assert bypass_api.status_code == 400
+    assert "contradictory" in bypass_api.json()["detail"].lower()
+
+    # Smaller lot_size=1 override on configured NIFTY india_fno must also be rejected!
+    bypass_lot = client.post("/risk/evaluate-plan", json={"plan_id": nifty_plan.plan_id, "lot_size": 1.0})
+    assert bypass_lot.status_code == 200
+    assert bypass_lot.json()["verdict"] == "rejected"
+    assert any("violates configured f&o lot_size" in r.lower() for r in bypass_lot.json()["rejection_reasons"])
+
+    # Direct Python manager bypass with MarketConstraints(market="india_fno", is_fno=False) also rejects!
+    direct_bypass = PortfolioRiskManager().evaluate(
+        nifty_plan,
+        _portfolio(total_value=1_000_000.0, cash=1_000_000.0),
+        constraints=MarketConstraints(market="india_fno", is_fno=False),
+    )
+    assert direct_bypass.verdict == RiskVerdict.REJECTED
+    assert any("contradictory" in r.lower() for r in direct_bypass.rejection_reasons)
+
+
+@pytest.mark.asyncio
+async def test_final_approval_revalidates_phase9_and_protects_all_order_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from unittest.mock import AsyncMock
+    import httpx
+    from nexustrade.core.config import (
+        AgentConfig,
+        BrokerEntry,
+        ExecutionConfig,
+        LLMConfig,
+        LLMProviderConfig,
+        MarketConfig,
+        NexusTradeConfig,
+    )
+    from nexustrade.core.models import CompositeSignal, Quote, SignalDirection
+    from nexustrade.risk.india_rules import IndiaRiskRules
+    from nexustrade.runtime import paper_loop as paper_loop_mod
+    from nexustrade.runtime.paper_loop import PaperTradingLoop, submit_manual_order
+    from nexustrade.web.api import risk as risk_api
+    from nexustrade.web.app import app
+
+    val_store = SetupValidationStore(tmp_path / "vals.sqlite3")
+    dec_store = RiskDecisionStore(tmp_path / "decs.sqlite3")
+    monkeypatch.setattr(risk_api, "_validation_store", lambda: val_store)
+    monkeypatch.setattr(risk_api, "_decision_store", lambda: dec_store)
+
+    cfg = NexusTradeConfig(
+        llm=LLMConfig(
+            mode="local",
+            fast=LLMProviderConfig(provider="ollama", model="test"),
+            deep=LLMProviderConfig(provider="ollama", model="test"),
+        ),
+        agents=AgentConfig(enabled=[]),
+        execution=ExecutionConfig(
+            mode="python",
+            brokers=[BrokerEntry(name="paper", enabled=True, markets=["us_equity", "india_fno"])],
+        ),
+        markets={
+            "us_equity": MarketConfig(symbols=["AAPL", "MSFT"]),
+            "india_fno": MarketConfig(symbols=["NIFTY"]),
+        },
+    )
+    cfg.risk.max_position_pct = 0.05
+    cfg.risk.max_portfolio_risk = 0.20
+    cfg.risk.circuit_breaker.max_open_positions = 1
+
+    loop = PaperTradingLoop(cfg, config_path="phase9-approval-test.yaml")
+    loop._risk_decision_store = dec_store
+    loop._validation_store = val_store
+    loop.risk_engine.pre_trade.india_rules = IndiaRiskRules({"lot_sizes": {"NIFTY": 75}})
+
+    async def _get_quote(sym: str) -> Quote:
+        return Quote(symbol=sym, bid=99.9, ask=100.1, last=100.0, volume=1000, timestamp=datetime.now(UTC), source="test")
+
+    loop.data_provider = SimpleNamespace(get_quote=_get_quote)
+    current_port = [_portfolio(total_value=100_000.0, cash=100_000.0)]
+
+    async def _snap():
+        return current_port[0]
+
+    loop._portfolio_snapshot = _snap
+    loop.alerts.dispatch = AsyncMock()
+    monkeypatch.setattr(paper_loop_mod, "_LOOP", loop)
+
+    aapl_plan = _valid_plan(symbol="AAPL", entry=100.0, stop=95.0, target=115.0)
+    val_store.save(aapl_plan)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://nexustrade.test") as client:
+        # 1. Evaluate & queue 50 AAPL shares (max_position_pct=5% = $5,000)
+        eval_r = await client.post("/risk/evaluate-plan", json={"plan_id": aapl_plan.plan_id})
+        assert eval_r.status_code == 200
+        dec_id = eval_r.json()["decision_id"]
+        assert eval_r.json()["approved_quantity"] == 50.0
+
+        q_r = await client.post("/risk/queue-plan", json={"decision_id": dec_id})
+        assert q_r.status_code == 200
+        approval_id = q_r.json()["approval_id"]
+        assert q_r.json()["quantity"] == 50.0
+
+        # 2. Before final approval, cash shrinks to $2,000 -> safe qty drops to 20!
+        # Approving MUST NOT silently fill 20 or 50; must update ticket to 20 and ask user to re-approve!
+        current_port[0] = _portfolio(total_value=100_000.0, cash=2_000.0)
+        app_1 = await client.post(f"/orders/pending/{approval_id}/approve")
+        assert app_1.status_code == 409
+        assert "review the updated order" in app_1.json()["detail"].lower()
+        assert (await client.get("/orders/fills")).json() == []
+        assert loop.list_pending_approvals()[0]["quantity"] == 20.0
+        assert dec_store.load(dec_id).approved_quantity == 20.0  # type: ignore[union-attr]
+
+        # Second explicit approval at stable updated qty=20 executes paper fill once!
+        app_2 = await client.post(f"/orders/pending/{approval_id}/approve")
+        assert app_2.status_code == 200
+        assert app_2.json()["status"] == "filled"
+        assert app_2.json()["filled_qty"] == 20.0
+
+        # 3. Stale/INVALID plan at final approval blocks execution cleanly!
+        current_port[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+        eval_2 = (await client.post("/risk/evaluate-plan", json={"plan_id": aapl_plan.plan_id})).json()["decision_id"]
+        ap_2 = (await client.post("/risk/queue-plan", json={"decision_id": eval_2})).json()["approval_id"]
+        val_store.save(aapl_plan.model_copy(update={"status": SetupValidationStatus.INVALID, "warnings": ["Expired"]}))
+        app_stale = await client.post(f"/orders/pending/{ap_2}/approve")
+        assert app_stale.status_code == 409
+        assert len((await client.get("/orders/fills")).json()) == 1  # Still only the 1 fill from above
+        await client.post(f"/orders/pending/{ap_2}/reject")
+
+        # 4. Open-position limit breached at final approval blocks execution cleanly!
+        val_store.save(aapl_plan)  # restore valid plan
+        eval_3 = (await client.post("/risk/evaluate-plan", json={"plan_id": aapl_plan.plan_id})).json()["decision_id"]
+        ap_3 = (await client.post("/risk/queue-plan", json={"decision_id": eval_3})).json()["approval_id"]
+        current_port[0] = _portfolio(total_value=100_000.0, cash=90_000.0, positions=[_pos("MSFT", 100.0, 100.0)])
+        app_open = await client.post(f"/orders/pending/{ap_3}/approve")
+        assert app_open.status_code == 409
+        assert "open positions" in app_open.json()["detail"].lower()
+        await client.post(f"/orders/pending/{ap_3}/reject")
+
+        # 5. Manual order & _maybe_execute protections:
+        # 5a. Manual order without stop_loss or plan_id MUST fail closed (no invented ATR!)
+        with pytest.raises(ValueError, match="structural stop_loss or validated plan_id"):
+            await submit_manual_order("AAPL", "buy", 1, price=100.0)
+
+        # 5b. Manual order with contradictory is_fno=False on india_fno MUST fail!
+        with pytest.raises(ValueError, match="Contradictory"):
+            await submit_manual_order("NIFTY", "buy", 75, price=100.0, market="india_fno", stop_loss=95.0, is_fno=False)
+
+        # 5c. Manual order honoring open_position limit fails even with explicit stop_loss!
+        with pytest.raises(ValueError, match="Open positions"):
+            await submit_manual_order("AAPL", "buy", 1, price=100.0, stop_loss=95.0)
+
+        # 5d. Manual order works with valid plan_id when limits allow!
+        current_port[0] = _portfolio(total_value=100_000.0, cash=100_000.0)
+        man_ok = await submit_manual_order("AAPL", "buy", 10, price=100.0, plan_id=aapl_plan.plan_id)
+        assert man_ok["status"] == "pending"
+
+        # 5e. Automatic _maybe_execute without structural stop/plan MUST fail closed (no invented 2% ATR)!
+        loop.state.update_quote("AAPL", {"last": 100.0})
+        no_stop_sig = CompositeSignal(
+            symbol="AAPL",
+            direction=SignalDirection.BUY,
+            confidence=0.9,
+            contributing_signals=[],
+            aggregation_mode="test",
+            reasoning="no stop signal",
+            timestamp=datetime.now(UTC),
+        )
+        assert await loop._maybe_execute(no_stop_sig, "us_equity", "corr-nostop") is False
+        assert loop.state.risk_assessments[-1].approved is False

@@ -45,8 +45,19 @@ from nexustrade.execution.engine import ExecutionEngine
 from nexustrade.llm.router import LLMRouter
 from nexustrade.risk.circuit_breaker import CircuitBreaker
 from nexustrade.risk.engine import RiskEngine
+from nexustrade.risk.india_rules import IndiaRiskRules
+from nexustrade.risk.portfolio_risk import (
+    MarketConstraints,
+    PortfolioRiskConfig,
+    PortfolioRiskDecision,
+    PortfolioRiskManager,
+    RiskDecisionStore,
+    RiskVerdict,
+)
 from nexustrade.runtime.alerts import AlertDispatcher
 from nexustrade.runtime.state import RuntimeState, TickSummary, get_runtime_state
+from nexustrade.trade_validation.models import SetupValidationStatus, ValidatedTradePlan
+from nexustrade.trade_validation.validator import SetupValidationStore
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +135,8 @@ class PaperTradingLoop:
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._approval_lock = asyncio.Lock()
         self._approval_database_path = self._get_approval_database_path()
+        self._risk_decision_store: RiskDecisionStore | None = None
+        self._validation_store: SetupValidationStore | None = None
         self._initialize_approval_store()
 
         snapshot = config.model_dump(mode="json")
@@ -226,6 +239,125 @@ class PaperTradingLoop:
     @property
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def _get_decision_store(self) -> RiskDecisionStore:
+        if self._risk_decision_store is not None:
+            return self._risk_decision_store
+        base_dir = (
+            self._approval_database_path.parent
+            if self._approval_database_path is not None
+            else Path(".nexustrade")
+        )
+        self._risk_decision_store = RiskDecisionStore(base_dir / "risk_decisions.sqlite3")
+        return self._risk_decision_store
+
+    def _get_validation_store(self) -> SetupValidationStore:
+        if self._validation_store is not None:
+            return self._validation_store
+        base_dir = (
+            self._approval_database_path.parent
+            if self._approval_database_path is not None
+            else Path(".nexustrade")
+        )
+        self._validation_store = SetupValidationStore(base_dir / "trade_validations.sqlite3")
+        return self._validation_store
+
+    def _get_india_rules(self) -> IndiaRiskRules:
+        configured = getattr(self.pre_trade_validator, "india_rules", None)
+        if isinstance(configured, IndiaRiskRules):
+            return configured
+        cfg = getattr(self.risk_engine, "config", None)
+        if isinstance(cfg, dict):
+            lot_sizes = cfg.get("lot_sizes") or cfg.get("india_lot_sizes")
+            if isinstance(lot_sizes, dict):
+                return IndiaRiskRules({"lot_sizes": lot_sizes})
+        return IndiaRiskRules()
+
+    def _is_fno_instrument(
+        self, symbol: str, market: str, explicit_is_fno: bool | None = None
+    ) -> tuple[bool, str | None]:
+        market_norm = (market or "").strip().lower()
+        sym_u = (symbol or "").strip().upper()
+        base_sym = sym_u.split(".")[0]
+        configured_fno = market_norm == "india_fno"
+        if not configured_fno:
+            fno_mkt = (self.config.markets or {}).get("india_fno")
+            if fno_mkt is not None:
+                fno_syms = {str(s).strip().upper() for s in getattr(fno_mkt, "symbols", [])}
+                if sym_u in fno_syms or base_sym in fno_syms:
+                    configured_fno = True
+        if not configured_fno and isinstance(getattr(self.risk_engine, "config", None), dict):
+            fno_syms = {
+                str(s).strip().upper()
+                for s in self.risk_engine.config.get("fno_symbols", [])
+            }
+            if sym_u in fno_syms or base_sym in fno_syms:
+                configured_fno = True
+
+        if configured_fno and explicit_is_fno is False:
+            return (
+                False,
+                f"Contradictory constraint: is_fno=False cannot bypass F&O lot validation for {symbol} ({market})",
+            )
+        if configured_fno:
+            return True, None
+        return bool(explicit_is_fno), None
+
+    def _build_portfolio_risk_manager(
+        self, *, store: RiskDecisionStore | None = None
+    ) -> PortfolioRiskManager:
+        risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(self.config.risk)
+        return PortfolioRiskManager(
+            config=risk_cfg,
+            circuit_breaker=self.risk_engine.circuit_breaker,
+            india_rules=self._get_india_rules(),
+            store=store,
+        )
+
+    def _build_market_constraints(
+        self,
+        symbol: str,
+        market: str,
+        *,
+        is_fno: bool | None = None,
+        lot_size: float | None = None,
+        minimum_quantity: float | None = None,
+        tick_size: float | None = None,
+        shortable: bool | None = None,
+    ) -> MarketConstraints:
+        eff_shortable = shortable
+        if eff_shortable is None:
+            shortable_set = getattr(self.broker, "_shortable_markets", set())
+            eff_shortable = (market or "").strip().lower() in shortable_set if shortable_set else False
+        kwargs: dict[str, Any] = {
+            "market": market,
+            "shortable": bool(eff_shortable),
+            "is_fno": bool(is_fno) if is_fno is not None else ((market or "").strip().lower() == "india_fno"),
+        }
+        if lot_size is not None:
+            kwargs["lot_size"] = float(lot_size)
+        if minimum_quantity is not None:
+            kwargs["minimum_quantity"] = float(minimum_quantity)
+        if tick_size is not None:
+            kwargs["tick_size"] = float(tick_size)
+        return MarketConstraints(**kwargs)
+
+    @staticmethod
+    def _has_valid_portfolio_snapshot(portfolio: Any) -> bool:
+        if portfolio is None:
+            return False
+        for attr in ("total_value", "cash", "daily_pnl", "positions"):
+            if not hasattr(portfolio, attr):
+                return False
+        for num_attr in ("total_value", "cash", "daily_pnl"):
+            val = getattr(portfolio, num_attr)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                return False
+        if float(portfolio.total_value) <= 0.0 or float(portfolio.cash) < 0.0:
+            return False
+        if not isinstance(portfolio.positions, list):
+            return False
+        return True
 
     def _expire_pending_approvals(self) -> None:
         """Discard unapproved strategy orders after 30 minutes."""
@@ -426,14 +558,195 @@ class PaperTradingLoop:
             if latest_price != float(order.price):
                 order.price = latest_price
                 self.state.update_quote(order.symbol, quote.to_dict())
+                try:
+                    self._persist_pending_approval(approval_id, item)
+                except sqlite3.Error:
+                    pass
                 raise RuntimeError(
                     f"Quote changed to {latest_price:.8g}; review the updated order and approve again"
                 )
             self.state.update_quote(order.symbol, quote.to_dict())
-            market_data = {"current_price": latest_price, "atr": latest_price * 0.02}
 
             try:
                 portfolio = await self._portfolio_snapshot()
+            except Exception as exc:
+                logger.exception("Approval portfolio snapshot failed for %s", order.symbol)
+                raise RuntimeError("Approval blocked: could not fetch fresh portfolio snapshot") from exc
+            if not self._has_valid_portfolio_snapshot(portfolio):
+                raise RuntimeError(
+                    "Approval blocked: fresh portfolio snapshot lacks required risk fields"
+                )
+
+            meta = dict(order.metadata or {})
+            plan_id = meta.get("plan_id") or item.get("plan_id")
+            decision_id = meta.get("risk_decision_id") or meta.get("decision_id") or item.get("decision_id")
+            direction_str: str = "LONG" if order.side == OrderSide.BUY else "SHORT"
+            explicit_is_fno_meta = meta.get("is_fno") if isinstance(meta.get("is_fno"), bool) else None
+            eff_is_fno, fno_err = self._is_fno_instrument(order.symbol, market, explicit_is_fno_meta)
+            if fno_err:
+                raise RuntimeError(f"Approval blocked: {fno_err}")
+
+            dec_store = self._get_decision_store() if (plan_id or decision_id) else None
+            p9_manager = self._build_portfolio_risk_manager(store=None)
+            prior_decision: PortfolioRiskDecision | None = None
+            plan: ValidatedTradePlan | None = None
+
+            if plan_id:
+                plan = self._get_validation_store().load(str(plan_id))
+                if plan is None:
+                    raise RuntimeError(
+                        f"Approval blocked: validated trade plan {plan_id!r} is missing or stale"
+                    )
+                if plan.status != SetupValidationStatus.VALID:
+                    if decision_id and dec_store is not None:
+                        prior = dec_store.load(str(decision_id))
+                        if prior is not None:
+                            dec_store.save(
+                                prior.model_copy(
+                                    update={
+                                        "verdict": RiskVerdict.REJECTED,
+                                        "rejection_reasons": [f"Trade plan status is {plan.status.value}"],
+                                    }
+                                )
+                            )
+                    raise RuntimeError(
+                        f"Approval blocked: trade plan {plan_id!r} has status {plan.status.value}"
+                    )
+                if plan.symbol.strip().upper() != order.symbol.strip().upper() or plan.direction != direction_str:
+                    raise RuntimeError(
+                        f"Approval blocked: trade plan {plan_id!r} does not match order {direction_str} {order.symbol}"
+                    )
+
+            if decision_id and dec_store is not None:
+                prior_decision = dec_store.load(str(decision_id))
+                if prior_decision is None:
+                    raise RuntimeError(
+                        f"Approval blocked: risk decision {decision_id!r} is missing or stale"
+                    )
+                if prior_decision.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
+                    raise RuntimeError(
+                        f"Approval blocked: persisted risk decision {decision_id!r} has verdict {prior_decision.verdict.value}"
+                    )
+                if plan is not None and prior_decision.plan_id != plan.plan_id:
+                    raise RuntimeError(
+                        f"Approval blocked: risk decision {decision_id!r} does not match plan {plan.plan_id!r}"
+                    )
+
+            # Determine active constraints (always enforcing F&O for india_fno/configured symbols)
+            if prior_decision is not None and prior_decision.constraints is not None:
+                constraints = prior_decision.constraints
+                if eff_is_fno and not constraints.is_fno:
+                    constraints = constraints.model_copy(update={"is_fno": True})
+            else:
+                lot_meta = meta.get("lot_size")
+                explicit_lot_meta = (
+                    float(lot_meta)
+                    if isinstance(lot_meta, (int, float))
+                    and not isinstance(lot_meta, bool)
+                    and (not eff_is_fno or float(lot_meta) > 1.0)
+                    else None
+                )
+                constraints = self._build_market_constraints(
+                    order.symbol,
+                    market,
+                    is_fno=eff_is_fno,
+                    lot_size=explicit_lot_meta,
+                )
+
+            market_data: dict[str, Any] = {
+                "current_price": latest_price,
+                "is_fno": bool(constraints.is_fno),
+            }
+            if plan is not None:
+                if plan.stop_loss is not None:
+                    market_data["stop_loss_price"] = float(plan.stop_loss.stop_loss_price)
+                refreshed = p9_manager.evaluate(
+                    plan,
+                    portfolio,
+                    constraints=constraints,
+                    market_data=market_data,
+                    risk_per_trade_pct=(
+                        prior_decision.requested_risk_per_trade_pct
+                        if prior_decision is not None
+                        else None
+                    ),
+                )
+            else:
+                if (
+                    order.stop_loss is None
+                    or isinstance(order.stop_loss, bool)
+                    or not math.isfinite(float(order.stop_loss))
+                    or float(order.stop_loss) <= 0.0
+                ):
+                    raise RuntimeError(
+                        "Approval blocked: order lacks a valid structural stop_loss or validated trade plan"
+                    )
+                market_data["stop_loss_price"] = float(order.stop_loss)
+                refreshed = p9_manager.evaluate_order_proposal(
+                    symbol=order.symbol,
+                    market=market,
+                    direction=direction_str,  # type: ignore[arg-type]
+                    entry_price=latest_price,
+                    stop_loss_price=float(order.stop_loss),
+                    portfolio=portfolio,
+                    take_profit_price=order.take_profit,
+                    strategy_name=order.strategy_name or None,
+                    plan_id=str(plan_id) if plan_id else None,
+                    constraints=constraints,
+                    market_data=market_data,
+                    risk_per_trade_pct=(
+                        prior_decision.requested_risk_per_trade_pct
+                        if prior_decision is not None
+                        else None
+                    ),
+                )
+
+            if prior_decision is not None and dec_store is not None:
+                refreshed = refreshed.model_copy(update={"decision_id": prior_decision.decision_id})
+                dec_store.save(refreshed)
+
+            if refreshed.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
+                reasons = "; ".join(refreshed.rejection_reasons or refreshed.warnings or [refreshed.summary])
+                self.state.record_audit(
+                    "risk",
+                    "warn",
+                    f"Approval blocked for {order.symbol} ({refreshed.verdict.value}): {reasons}",
+                    metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+                )
+                raise RuntimeError(
+                    f"Approval blocked by fresh risk revalidation ({refreshed.verdict.value}): {reasons}"
+                )
+
+            eff_constraints = refreshed.constraints or constraints
+            eff_lot = float(eff_constraints.lot_size)
+            eff_min_qty = float(eff_constraints.minimum_quantity)
+            if refreshed.approved_quantity + 1e-9 < float(order.quantity):
+                prev_qty = float(order.quantity)
+                new_qty = float(refreshed.approved_quantity)
+                order.quantity = new_qty
+                try:
+                    self._persist_pending_approval(approval_id, item)
+                except sqlite3.Error:
+                    pass
+                self.state.record_audit(
+                    "order",
+                    "warn",
+                    f"Pending quantity updated for {order.symbol}: {prev_qty:g} -> {new_qty:g}; user must review and approve again",
+                    metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+                )
+                raise RuntimeError(
+                    f"Approved quantity decreased from {prev_qty:g} to {new_qty:g} under fresh risk evaluation; "
+                    "review the updated order and approve again"
+                )
+
+            if float(order.quantity) < eff_min_qty or (
+                eff_lot > 1.0 and not math.isclose(float(order.quantity) % eff_lot, 0.0, abs_tol=1e-6)
+            ):
+                raise RuntimeError(
+                    f"Approval blocked: order quantity {order.quantity} violates lot_size={eff_lot}, min={eff_min_qty}"
+                )
+
+            try:
                 assessment = await self.risk_engine.assess(composite, portfolio, market_data)
             except Exception as exc:
                 logger.exception("Approval risk recheck failed for %s", order.symbol)
@@ -767,6 +1080,8 @@ class PaperTradingLoop:
         correlation_id: str,
     ) -> bool | str:
         """Validate and queue a strategy order; never execute it automatically."""
+        from nexustrade.core.models import RiskAssessment
+
         try:
             portfolio = await self._portfolio_snapshot()
         except Exception:
@@ -785,11 +1100,244 @@ class PaperTradingLoop:
             )
             return False
 
+        if not self._has_valid_portfolio_snapshot(portfolio):
+            reason = "Portfolio snapshot is incomplete or invalid; refusing to size order"
+            self.state.record_risk(
+                RiskAssessment(
+                    symbol=composite.symbol,
+                    approved=False,
+                    position_size=0.0,
+                    stop_loss_price=current_price,
+                    take_profit_price=current_price,
+                    risk_reward_ratio=0.0,
+                    max_loss_amount=0.0,
+                    sizing_model=self.risk_engine.sizing_model.name,
+                    warnings=[reason],
+                ),
+                correlation_id=correlation_id,
+            )
+            self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+            return False
+
+        direction_str: str = (
+            "LONG"
+            if composite.direction in (SignalDirection.BUY, SignalDirection.STRONG_BUY)
+            else "SHORT"
+        )
+        # Merge metadata cleanly from CompositeSignal (if attached) and contributing AgentSignals
+        meta: dict[str, Any] = {}
+        sig_plan_ids: set[str] = set()
+        for sig in getattr(composite, "contributing_signals", []) or []:
+            s_meta = getattr(sig, "metadata", None)
+            if isinstance(s_meta, dict):
+                if s_meta.get("plan_id"):
+                    sig_plan_ids.add(str(s_meta["plan_id"]))
+                for k in (
+                    "stop_loss_price",
+                    "stop_loss",
+                    "take_profit_price",
+                    "take_profit",
+                    "atr",
+                    "is_fno",
+                    "lot_size",
+                ):
+                    if k in s_meta and s_meta[k] is not None and k not in meta:
+                        meta[k] = s_meta[k]
+        if len(sig_plan_ids) == 1:
+            meta["plan_id"] = next(iter(sig_plan_ids))
+        raw_comp_meta = getattr(composite, "metadata", None)
+        if isinstance(raw_comp_meta, dict):
+            meta.update(raw_comp_meta)
+        plan_id = meta.get("plan_id")
+        plan: ValidatedTradePlan | None = None
+        structural_stop: float | None = None
+        structural_tp: float | None = None
+
+        if plan_id:
+            plan = self._get_validation_store().load(str(plan_id))
+            if (
+                plan is None
+                or plan.status != SetupValidationStatus.VALID
+                or plan.stop_loss is None
+                or plan.symbol.strip().upper() != composite.symbol.strip().upper()
+                or plan.direction != direction_str
+            ):
+                reason = f"Strategy signal references missing or invalid trade plan {plan_id!r}"
+                self.state.record_risk(
+                    RiskAssessment(
+                        symbol=composite.symbol,
+                        approved=False,
+                        position_size=0.0,
+                        stop_loss_price=current_price,
+                        take_profit_price=current_price,
+                        risk_reward_ratio=0.0,
+                        max_loss_amount=0.0,
+                        sizing_model=self.risk_engine.sizing_model.name,
+                        warnings=[reason],
+                    ),
+                    correlation_id=correlation_id,
+                )
+                self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+                return False
+            structural_stop = float(plan.stop_loss.stop_loss_price)
+            structural_tp = plan.targets[0].price if plan.targets else None
+        else:
+            raw_stop = (
+                meta.get("stop_loss_price")
+                if meta.get("stop_loss_price") is not None
+                else meta.get("stop_loss")
+            )
+            if (
+                raw_stop is not None
+                and not isinstance(raw_stop, bool)
+                and isinstance(raw_stop, (int, float))
+                and math.isfinite(float(raw_stop))
+                and float(raw_stop) > 0.0
+            ):
+                cand_stop = float(raw_stop)
+                if (direction_str == "LONG" and cand_stop < current_price) or (
+                    direction_str == "SHORT" and cand_stop > current_price
+                ):
+                    structural_stop = cand_stop
+            raw_tp = (
+                meta.get("take_profit_price")
+                if meta.get("take_profit_price") is not None
+                else meta.get("take_profit")
+            )
+            if (
+                raw_tp is not None
+                and not isinstance(raw_tp, bool)
+                and isinstance(raw_tp, (int, float))
+                and math.isfinite(float(raw_tp))
+                and float(raw_tp) > 0.0
+            ):
+                structural_tp = float(raw_tp)
+
+        if structural_stop is None:
+            reason = (
+                f"Blocked {composite.symbol}: missing valid structural stop-loss or validated trade plan; "
+                "refusing to invent risk parameters"
+            )
+            self.state.record_risk(
+                RiskAssessment(
+                    symbol=composite.symbol,
+                    approved=False,
+                    position_size=0.0,
+                    stop_loss_price=current_price,
+                    take_profit_price=current_price,
+                    risk_reward_ratio=0.0,
+                    max_loss_amount=0.0,
+                    sizing_model=self.risk_engine.sizing_model.name,
+                    warnings=[reason],
+                ),
+                correlation_id=correlation_id,
+            )
+            self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+            await self.alerts.dispatch(
+                "risk_blocked", f"Risk blocked {composite.symbol}", reason, level="warning"
+            )
+            return False
+
+        eff_is_fno, fno_err = self._is_fno_instrument(
+            composite.symbol,
+            market,
+            explicit_is_fno=meta.get("is_fno") if isinstance(meta.get("is_fno"), bool) else None,
+        )
+        if fno_err:
+            self.state.record_audit("risk", "warn", fno_err, metadata={"correlation_id": correlation_id})
+            return False
+
+        lot_meta = meta.get("lot_size")
+        constraints = self._build_market_constraints(
+            composite.symbol,
+            market,
+            is_fno=eff_is_fno,
+            lot_size=float(lot_meta) if isinstance(lot_meta, (int, float)) and not isinstance(lot_meta, bool) else None,
+        )
+
+        # Do not invent synthetic ATR defaults (such as 2% of price).
         market_data: dict[str, Any] = {
             "current_price": current_price,
-            "atr": current_price * 0.02,
+            "stop_loss_price": structural_stop,
+            "is_fno": bool(constraints.is_fno),
         }
+        if (
+            meta.get("atr") is not None
+            and not isinstance(meta.get("atr"), bool)
+            and isinstance(meta.get("atr"), (int, float))
+            and math.isfinite(float(meta["atr"]))
+            and float(meta["atr"]) > 0.0
+        ):
+            market_data["atr"] = float(meta["atr"])
+
         assessment = await self.risk_engine.assess(composite, portfolio, market_data)
+
+        store = self._risk_decision_store
+        p9_manager = self._build_portfolio_risk_manager(store=store)
+        if plan is not None:
+            p9_decision = p9_manager.evaluate(
+                plan,
+                portfolio,
+                constraints=constraints,
+                market_data=market_data,
+            )
+        else:
+            p9_decision = p9_manager.evaluate_order_proposal(
+                symbol=composite.symbol,
+                market=market,
+                direction=direction_str,  # type: ignore[arg-type]
+                entry_price=current_price,
+                stop_loss_price=structural_stop,
+                portfolio=portfolio,
+                take_profit_price=structural_tp,
+                strategy_name="paper_loop",
+                constraints=constraints,
+                market_data=market_data,
+            )
+
+        p9_ok = p9_decision.verdict in {RiskVerdict.APPROVED, RiskVerdict.REDUCED}
+        final_qty = min(float(assessment.position_size), float(p9_decision.approved_quantity)) if (assessment.approved and p9_ok) else 0.0
+        eff_constraints = p9_decision.constraints or constraints
+        eff_lot = float(eff_constraints.lot_size)
+        if eff_lot > 1.0 and final_qty > 0.0:
+            final_qty = round(math.floor(final_qty / eff_lot) * eff_lot, 8)
+        if not p9_ok or final_qty < float(eff_constraints.minimum_quantity) or final_qty <= 0.0:
+            combined_warnings = list(getattr(assessment, "warnings", [])) + list(
+                p9_decision.rejection_reasons or p9_decision.warnings
+            )
+            blocked_assessment = RiskAssessment(
+                symbol=composite.symbol,
+                approved=False,
+                position_size=0.0,
+                stop_loss_price=structural_stop,
+                take_profit_price=structural_tp if structural_tp is not None else getattr(assessment, "take_profit_price", current_price),
+                risk_reward_ratio=getattr(assessment, "risk_reward_ratio", 0.0),
+                max_loss_amount=0.0,
+                sizing_model=getattr(assessment, "sizing_model", self.risk_engine.sizing_model.name),
+                risk_debate_summary=getattr(assessment, "risk_debate_summary", None),
+                warnings=combined_warnings,
+            )
+            self.state.record_risk(blocked_assessment, correlation_id=correlation_id)
+            cb = self.risk_engine.circuit_breaker
+            self.state.set_risk_status({
+                "circuit_breaker_active": cb.is_triggered,
+                "circuit_breaker_reason": getattr(cb, "_trigger_reason", None),
+                "consecutive_losses": cb._consecutive_losses,
+                "daily_loss_pct": (
+                    abs(min(0.0, cb._daily_pnl)) / portfolio.total_value
+                    if portfolio.total_value > 0 else 0.0
+                ),
+                "max_daily_loss_pct": cb.max_daily_loss_pct,
+            })
+            await self.alerts.dispatch(
+                "risk_blocked", f"Risk blocked {composite.symbol}",
+                f"{', '.join(combined_warnings) or 'Phase 9 risk limits blocked trade'} "
+                f"(direction={composite.direction.value}, "
+                f"confidence={composite.confidence:.2f})",
+                level="warning",
+            )
+            return False
+
         self.state.record_risk(assessment, correlation_id=correlation_id)
 
         cb = self.risk_engine.circuit_breaker
@@ -804,36 +1352,36 @@ class PaperTradingLoop:
             "max_daily_loss_pct": cb.max_daily_loss_pct,
         })
 
-        if not assessment.approved or assessment.position_size <= 0:
-            await self.alerts.dispatch(
-                "risk_blocked", f"Risk blocked {composite.symbol}",
-                f"{', '.join(assessment.warnings) or 'No warnings'} "
-                f"(direction={composite.direction.value}, "
-                f"confidence={composite.confidence:.2f})",
-                level="warning",
-            )
-            return False
-
         side = (
             OrderSide.BUY
             if composite.direction in (SignalDirection.BUY, SignalDirection.STRONG_BUY)
             else OrderSide.SELL
         )
+        order_meta: dict[str, Any] = {
+            "correlation_id": correlation_id,
+            "composite_direction": composite.direction.value,
+            "composite_confidence": composite.confidence,
+            "market": market,
+            "is_fno": bool(eff_constraints.is_fno),
+            "lot_size": eff_lot,
+            "paper_only": True,
+            "manual_approval_required": True,
+        }
+        if plan is not None:
+            order_meta["plan_id"] = plan.plan_id
+        if store is not None:
+            order_meta["risk_decision_id"] = p9_decision.decision_id
+
         order = Order(
             symbol=composite.symbol,
             side=side,
             order_type=OrderType.MARKET,
-            quantity=float(assessment.position_size),
+            quantity=float(final_qty),
             price=current_price,
-            stop_loss=assessment.stop_loss_price,
-            take_profit=assessment.take_profit_price,
+            stop_loss=structural_stop,
+            take_profit=structural_tp if structural_tp is not None else getattr(assessment, "take_profit_price", None),
             strategy_name="paper_loop",
-            metadata={
-                "correlation_id": correlation_id,
-                "composite_direction": composite.direction.value,
-                "composite_confidence": composite.confidence,
-                "market": market,
-            },
+            metadata=order_meta,
         )
 
         approved, warnings = await self._validate_order_before_execution(
@@ -1025,6 +1573,12 @@ async def submit_manual_order(
     quantity: float,
     price: float | None = None,
     market: str = "us_equity",
+    *,
+    stop_loss: float | None = None,
+    take_profit: float | None = None,
+    plan_id: str | None = None,
+    is_fno: bool | None = None,
+    lot_size: float | None = None,
 ) -> dict[str, Any]:
     """Queue a user-submitted paper order for explicit approval; never fill here."""
     loop = get_running_loop()
@@ -1043,6 +1597,10 @@ async def submit_manual_order(
     if not math.isfinite(requested_quantity) or requested_quantity <= 0:
         raise ValueError("Order quantity must be finite and positive.")
 
+    eff_is_fno, fno_err = loop._is_fno_instrument(symbol, market, explicit_is_fno=is_fno)
+    if fno_err:
+        raise ValueError(fno_err)
+
     quote_dict = loop.state.latest_quote.get(symbol)
     if price is None:
         quote = await loop.data_provider.get_quote(symbol)
@@ -1058,6 +1616,52 @@ async def submit_manual_order(
         raise ValueError("Could not determine a valid price for order.")
 
     direction = SignalDirection.BUY if normalized_side == "buy" else SignalDirection.SELL
+    direction_str: str = "LONG" if normalized_side == "buy" else "SHORT"
+
+    portfolio = await loop._portfolio_snapshot()
+    if not loop._has_valid_portfolio_snapshot(portfolio):
+        raise ValueError(
+            "Manual order rejected: portfolio snapshot lacks required risk fields"
+        )
+
+    plan: ValidatedTradePlan | None = None
+    structural_stop: float | None = None
+    eff_take_profit: float | None = take_profit
+
+    if plan_id:
+        plan = loop._get_validation_store().load(str(plan_id))
+        if plan is None:
+            raise ValueError(f"Manual order rejected: trade plan {plan_id!r} not found")
+        if plan.status != SetupValidationStatus.VALID:
+            raise ValueError(
+                f"Manual order rejected: trade plan {plan_id!r} has status {plan.status.value}"
+            )
+        if plan.symbol.strip().upper() != symbol.strip().upper() or plan.direction != direction_str:
+            raise ValueError(
+                f"Manual order rejected: trade plan {plan_id!r} does not match {direction_str} {symbol}"
+            )
+        if plan.stop_loss is None or not math.isfinite(float(plan.stop_loss.stop_loss_price)):
+            raise ValueError(f"Manual order rejected: trade plan {plan_id!r} lacks a valid structural stop")
+        structural_stop = float(plan.stop_loss.stop_loss_price)
+        if eff_take_profit is None and plan.targets:
+            eff_take_profit = float(plan.targets[0].price)
+    elif stop_loss is not None:
+        if isinstance(stop_loss, bool) or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0.0:
+            raise ValueError("Manual order rejected: stop_loss must be finite and positive")
+        cand_stop = float(stop_loss)
+        if (direction_str == "LONG" and cand_stop >= px) or (
+            direction_str == "SHORT" and cand_stop <= px
+        ):
+            raise ValueError(
+                f"Manual order rejected: structural stop_loss ({cand_stop}) is on the wrong side of price ({px}) for {direction_str}"
+            )
+        structural_stop = cand_stop
+    else:
+        raise ValueError(
+            "Manual order rejected: valid structural stop_loss or validated plan_id is required; "
+            "will not invent stop-loss risk"
+        )
+
     composite = CompositeSignal(
         symbol=symbol,
         direction=direction,
@@ -1068,10 +1672,19 @@ async def submit_manual_order(
         timestamp=datetime.now(UTC),
     )
     correlation_id = uuid.uuid4().hex[:8]
-    market_data: dict[str, Any] = {"current_price": px, "atr": px * 0.02}
+    constraints = loop._build_market_constraints(
+        symbol,
+        market,
+        is_fno=eff_is_fno,
+        lot_size=lot_size,
+    )
+    market_data: dict[str, Any] = {
+        "current_price": px,
+        "stop_loss_price": structural_stop,
+        "is_fno": bool(constraints.is_fno),
+    }
 
-    # Validate the exact requested quantity; never silently resize a manual ticket.
-    portfolio = await loop._portfolio_snapshot()
+    # Validate against existing RiskEngine AND deterministic Phase 9 PortfolioRiskManager.
     assessment = await loop.risk_engine.assess(composite, portfolio, market_data)
     if not assessment.approved:
         reason = "; ".join(assessment.warnings) or "Risk engine rejected manual order."
@@ -1083,18 +1696,75 @@ async def submit_manual_order(
     if float(getattr(assessment, "position_size", 0.0)) + 1e-9 < requested_quantity:
         raise ValueError("Manual order quantity exceeds the current risk-approved position size.")
 
+    store = loop._risk_decision_store
+    p9_manager = loop._build_portfolio_risk_manager(store=store)
+    if plan is not None:
+        p9_decision = p9_manager.evaluate(
+            plan,
+            portfolio,
+            constraints=constraints,
+            market_data=market_data,
+        )
+    else:
+        p9_decision = p9_manager.evaluate_order_proposal(
+            symbol=symbol,
+            market=market,
+            direction=direction_str,  # type: ignore[arg-type]
+            entry_price=px,
+            stop_loss_price=structural_stop,
+            portfolio=portfolio,
+            take_profit_price=eff_take_profit,
+            strategy_name="manual",
+            constraints=constraints,
+            market_data=market_data,
+        )
+
+    if p9_decision.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
+        reason = "; ".join(p9_decision.rejection_reasons or p9_decision.warnings) or p9_decision.summary
+        loop.state.record_audit(
+            "risk", "warn", f"Manual order blocked by Phase 9 risk controls for {symbol}: {reason}",
+            metadata={"correlation_id": correlation_id},
+        )
+        raise ValueError(f"Manual order rejected by portfolio risk controls: {reason}")
+
+    eff_constraints = p9_decision.constraints or constraints
+    eff_lot = float(eff_constraints.lot_size)
+    eff_min_qty = float(eff_constraints.minimum_quantity)
+    if requested_quantity < eff_min_qty or (
+        eff_lot > 1.0 and not math.isclose(requested_quantity % eff_lot, 0.0, abs_tol=1e-6)
+    ):
+        raise ValueError(
+            f"Manual order rejected: quantity {requested_quantity} violates lot_size={eff_lot}, minimum_quantity={eff_min_qty}"
+        )
+    if requested_quantity > p9_decision.approved_quantity + 1e-9:
+        raise ValueError(
+            f"Manual order quantity {requested_quantity} exceeds Phase 9 risk-approved quantity {p9_decision.approved_quantity}."
+        )
+
+    order_meta: dict[str, Any] = {
+        "correlation_id": correlation_id,
+        "manual": True,
+        "market": market,
+        "is_fno": bool(eff_constraints.is_fno),
+        "lot_size": eff_lot,
+        "paper_only": True,
+        "manual_approval_required": True,
+    }
+    if plan is not None:
+        order_meta["plan_id"] = plan.plan_id
+    if store is not None:
+        order_meta["risk_decision_id"] = p9_decision.decision_id
+
     order = Order(
         symbol=symbol,
         side=OrderSide.BUY if normalized_side == "buy" else OrderSide.SELL,
         order_type=OrderType.MARKET,
         quantity=requested_quantity,
         price=px,
+        stop_loss=structural_stop,
+        take_profit=eff_take_profit,
         strategy_name="manual",
-        metadata={
-            "correlation_id": correlation_id,
-            "manual": True,
-            "market": market,
-        },
+        metadata=order_meta,
     )
     approved, warnings = await loop._validate_order_before_execution(
         order, market_data, correlation_id
