@@ -55,6 +55,7 @@ from nexustrade.paper_trading import (
     initialize_shared_paper_engine,
     set_shared_paper_engine,
 )
+from nexustrade.paper_trading.engine import ExternalFillDiscrepancyError
 from nexustrade.risk.circuit_breaker import CircuitBreaker
 from nexustrade.risk.engine import RiskEngine
 from nexustrade.risk.india_rules import IndiaRiskRules
@@ -1275,6 +1276,7 @@ class PaperTradingLoop:
             "terminal_updates": 0,
             "unchanged": 0,
             "deferred_backoff": 0,
+            "deferred_discrepancies": 0,
             "errors": 0,
             "skipped_locked": False,
         }
@@ -1327,47 +1329,146 @@ class PaperTradingLoop:
                     )
                     continue
 
-                # Clear failure backoff on successful poll.
-                self._reconcile_failures.pop(track_key, None)
-                self._reconcile_next_attempt.pop(track_key, None)
-
                 resolved_ext_id = str(data.get("id") or ext_id)
                 raw_status = str(data.get("status") or "").strip().lower()
-                cum_filled = float(data.get("filled_qty") or 0.0)
-                raw_avg = data.get("filled_avg_price")
-                cum_avg = float(raw_avg) if raw_avg not in (None, "", "0", "0.0") else 0.0
+                is_terminal = raw_status in {"canceled", "cancelled", "expired", "rejected"}
                 prev_filled = float(order.filled_qty)
-                did_fill = False
+                req_qty = float(order.requested_qty)
 
-                if cum_filled > prev_filled + 1e-8 and cum_avg > 0.0:
-                    is_partial = (
-                        raw_status == "partially_filled"
-                        or cum_filled + 1e-8 < float(order.requested_qty)
-                    )
-                    if raw_status in {"canceled", "cancelled", "expired", "rejected"}:
-                        is_partial = False
-                    exec_rec = self.paper_engine.record_external_paper_fill(
+                def _defer_with_discrepancy(
+                    code: str,
+                    detail: str,
+                    *,
+                    rep_qty: float | None = None,
+                    rep_avg: float | None = None,
+                ) -> None:
+                    self.paper_engine.record_external_discrepancy(  # type: ignore[union-attr]
                         broker="alpaca",
                         external_order_id=resolved_ext_id,
-                        symbol=order.symbol,
-                        market=order.market,
-                        side=order.side,
-                        requested_qty=float(order.requested_qty),
-                        cumulative_filled_qty=cum_filled,
-                        cumulative_avg_price=cum_avg,
-                        stop_loss=order.stop_loss,
-                        take_profit=order.take_profit,
-                        is_partial=is_partial,
-                        approval_id=(order.metadata or {}).get("approval_id"),
-                        approved_by=(order.metadata or {}).get("approved_by"),
-                        client_order_id=cid or None,
-                        external_status=raw_status,
+                        code=code,
+                        detail=detail,
+                        reported_status=raw_status or None,
+                        reported_cumulative_qty=rep_qty,
+                        reported_avg_price=rep_avg,
                     )
+                    fails = self._reconcile_failures.get(track_key, 0) + 1
+                    self._reconcile_failures[track_key] = fails
+                    delay = min(
+                        self._reconcile_max_backoff_seconds,
+                        self._reconcile_backoff_seconds * (2 ** (fails - 1)),
+                    )
+                    self._reconcile_next_attempt[track_key] = now_m + delay
+                    summary["deferred_discrepancies"] += 1
+
+                # Parse & validate cumulative filled quantity strictly (no NaN/inf/negative/bool).
+                raw_filled = data.get("filled_qty")
+                try:
+                    if isinstance(raw_filled, bool):
+                        raise ValueError("boolean filled_qty")
+                    cum_filled = float(raw_filled) if raw_filled not in (None, "") else 0.0
+                    if not math.isfinite(cum_filled) or cum_filled < 0.0:
+                        raise ValueError("non-finite or negative filled_qty")
+                except (TypeError, ValueError):
+                    _defer_with_discrepancy(
+                        "invalid_cumulative_qty",
+                        f"Invalid filled_qty={raw_filled!r} reported for Alpaca order {resolved_ext_id}; retaining pending order.",
+                    )
+                    continue
+
+                # Parse & validate optional cumulative average fill price strictly.
+                raw_avg = data.get("filled_avg_price")
+                cum_avg: float | None = None
+                if raw_avg not in (None, ""):
+                    try:
+                        if isinstance(raw_avg, bool):
+                            raise ValueError("boolean price")
+                        parsed_avg = float(raw_avg)
+                        if math.isfinite(parsed_avg) and parsed_avg > 0.0:
+                            cum_avg = parsed_avg
+                    except (TypeError, ValueError):
+                        cum_avg = None
+
+                # Guard 1: Never expand approved quantity on broker overfill!
+                if cum_filled > req_qty + 1e-8:
+                    _defer_with_discrepancy(
+                        "overfill",
+                        (
+                            f"Broker overfill discrepancy on Alpaca order {resolved_ext_id}: "
+                            f"approved_qty={req_qty}, broker_reported_cumulative_qty={cum_filled}. "
+                            "Excess fill NOT applied; operator investigation required."
+                        ),
+                        rep_qty=cum_filled,
+                        rep_avg=cum_avg,
+                    )
+                    continue
+
+                # Guard 2: Reject impossible cumulative quantity regression!
+                if cum_filled < prev_filled - 1e-8:
+                    _defer_with_discrepancy(
+                        "cumulative_qty_regression",
+                        (
+                            f"Cumulative quantity regression on Alpaca order {resolved_ext_id}: "
+                            f"reconciled_filled_qty={prev_filled}, broker_reported_cumulative_qty={cum_filled}."
+                        ),
+                        rep_qty=cum_filled,
+                        rep_avg=cum_avg,
+                    )
+                    continue
+
+                did_fill = False
+                if cum_filled > prev_filled + 1e-8:
+                    # Guard 3: Never drop confirmed fills on terminal/open orders when price is missing!
+                    if cum_avg is None:
+                        _defer_with_discrepancy(
+                            "missing_fill_price",
+                            (
+                                f"Unreconciled fill on Alpaca order {resolved_ext_id} "
+                                f"(status={raw_status}, reconciled={prev_filled}, reported={cum_filled}) "
+                                "deferred because filled_avg_price is missing or invalid."
+                            ),
+                            rep_qty=cum_filled,
+                            rep_avg=None,
+                        )
+                        continue
+
+                    # Keep status PARTIALLY_FILLED until terminal status update commits safely.
+                    is_partial = cum_filled + 1e-8 < req_qty
+                    try:
+                        exec_rec = self.paper_engine.record_external_paper_fill(
+                            broker="alpaca",
+                            external_order_id=resolved_ext_id,
+                            symbol=order.symbol,
+                            market=order.market,
+                            side=order.side,
+                            requested_qty=req_qty,
+                            cumulative_filled_qty=cum_filled,
+                            cumulative_avg_price=cum_avg,
+                            stop_loss=order.stop_loss,
+                            take_profit=order.take_profit,
+                            is_partial=is_partial,
+                            approval_id=(order.metadata or {}).get("approval_id"),
+                            approved_by=(order.metadata or {}).get("approved_by"),
+                            client_order_id=cid or None,
+                            external_status=raw_status,
+                        )
+                    except ExternalFillDiscrepancyError as exc:
+                        _defer_with_discrepancy(
+                            exc.code,
+                            str(exc),
+                            rep_qty=cum_filled,
+                            rep_avg=cum_avg,
+                        )
+                        continue
+
                     if exec_rec is not None:
                         summary["reconciled_fills"] += 1
                         did_fill = True
 
-                if raw_status in {"canceled", "cancelled", "expired", "rejected"}:
+                # Clear failure backoff on clean reconciliation progress.
+                self._reconcile_failures.pop(track_key, None)
+                self._reconcile_next_attempt.pop(track_key, None)
+
+                if is_terminal:
                     term_map = {
                         "canceled": "cancelled",
                         "cancelled": "cancelled",
@@ -1379,6 +1480,7 @@ class PaperTradingLoop:
                         external_order_id=resolved_ext_id,
                         terminal_status=term_map[raw_status],  # type: ignore[arg-type]
                         reason=f"External Alpaca order status: {raw_status}",
+                        broker_reported_filled_qty=cum_filled,
                     )
                     summary["terminal_updates"] += 1
                 elif not did_fill:
@@ -1389,16 +1491,23 @@ class PaperTradingLoop:
         return summary
 
     async def _run(self) -> None:
-        """Periodic tick loop until stop_event fires."""
+        """Periodic tick loop until stop_event fires.
+
+        Outstanding external orders continue bounded reconciliation even while
+        new trading is paused or the kill switch is engaged.
+        """
         try:
             while not self._stop_event.is_set():
-                if self.state.kill_switch_engaged or self.state.is_paused:
-                    await asyncio.sleep(1)
-                    continue
                 try:
                     await self.reconcile_pending_external_orders()
                 except Exception as exc:
                     logger.warning("Pending external order reconciliation failed: %s", exc)
+                if self.state.kill_switch_engaged or self.state.is_paused:
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
                 try:
                     await self.tick_once()
                 except Exception as exc:

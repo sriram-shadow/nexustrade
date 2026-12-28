@@ -90,6 +90,25 @@ class _DuplicateIdempotencyError(Exception):
     """Internal control-flow sentinel when SQLite rejects a duplicate idempotency key."""
 
 
+class ExternalFillDiscrepancyError(ValueError):
+    """Raised when broker-reported fill data conflicts with approved order or accounting invariants."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        external_order_id: str,
+        approved_qty: float | None = None,
+        reported_qty: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.external_order_id = external_order_id
+        self.approved_qty = approved_qty
+        self.reported_qty = reported_qty
+
+
 class RealisticPaperTradingEngine:
     """Deterministic, auditable, SQLite-recoverable realistic paper-trading engine."""
 
@@ -1844,6 +1863,78 @@ class RealisticPaperTradingEngine:
             out.sort(key=lambda o: o.created_at)
             return out
 
+    def record_external_discrepancy(
+        self,
+        *,
+        broker: str,
+        external_order_id: str,
+        code: str,
+        detail: str,
+        reported_status: str | None = None,
+        reported_cumulative_qty: float | None = None,
+        reported_avg_price: float | None = None,
+        dedup_signature: str | None = None,
+    ) -> bool:
+        """Persist a visible, deduplicated reconciliation discrepancy on a pending external order.
+
+        Returns ``True`` if a new discrepancy record/audit event was persisted,
+        or ``False`` if the identical discrepancy signature was already recorded.
+        Never discards the pending order or mutates cash/positions/filled_qty.
+        """
+        with self._exec_lock:
+            internal_oid = f"ext_{external_order_id}"
+            order = self._orders.get(internal_oid)
+            if order is None:
+                return False
+
+            meta = dict(order.metadata or {})
+            sig = dedup_signature or f"{code}:{reported_status}:{reported_cumulative_qty}:{reported_avg_price}"
+            if meta.get("last_discrepancy_signature") == sig:
+                return False
+
+            now = datetime.now(UTC)
+            meta["reconciliation_discrepancy"] = detail
+            meta["discrepancy_code"] = code
+            meta["last_discrepancy_signature"] = sig
+            meta["discrepancy_recorded_at"] = now.isoformat()
+            meta["pending_external_reconciliation"] = True
+            if reported_status:
+                meta["pending_external_status"] = reported_status
+                meta["external_status"] = reported_status
+            if reported_cumulative_qty is not None:
+                meta["reported_cumulative_qty"] = reported_cumulative_qty
+            if reported_avg_price is not None:
+                meta["reported_avg_price"] = reported_avg_price
+            meta["approved_qty"] = float(order.requested_qty)
+
+            updated_order = order.model_copy(update={"metadata": meta, "updated_at": now})
+            audit_ev = PaperAuditEvent(
+                event_id=uuid.uuid4().hex[:16],
+                event_type="external_reconciliation_discrepancy",
+                level="error",
+                symbol=updated_order.symbol,
+                order_id=internal_oid,
+                detail=detail,
+                metadata={
+                    "execution_broker": broker,
+                    "external_order_id": str(external_order_id),
+                    "discrepancy_code": code,
+                    "approved_qty": float(order.requested_qty),
+                    "reconciled_filled_qty": float(order.filled_qty),
+                    "reported_status": reported_status,
+                    "reported_cumulative_qty": reported_cumulative_qty,
+                    "reported_avg_price": reported_avg_price,
+                },
+                timestamp=now,
+            )
+            if self._store is not None:
+                self._store.save_external_order_with_audit_atomically(
+                    order=updated_order, audit_event=audit_ev
+                )
+            self._orders[internal_oid] = updated_order
+            self._audit.append(audit_ev)
+            return True
+
     def update_external_order_terminal_status(
         self,
         *,
@@ -1851,9 +1942,10 @@ class RealisticPaperTradingEngine:
         external_order_id: str,
         terminal_status: Literal["cancelled", "rejected", "expired"],
         reason: str = "",
+        broker_reported_filled_qty: float | None = None,
         updated_at: datetime | None = None,
     ) -> PaperOrderRecord | None:
-        """Close a pending external order cleanly without fabricating any fill."""
+        """Close a pending external order cleanly without fabricating or losing any fill."""
         with self._exec_lock:
             internal_oid = f"ext_{external_order_id}"
             order = self._orders.get(internal_oid)
@@ -1861,6 +1953,30 @@ class RealisticPaperTradingEngine:
                 return None
             if order.status in _TERMINAL_ORDER_STATUSES:
                 return order
+
+            if broker_reported_filled_qty is not None:
+                if (
+                    isinstance(broker_reported_filled_qty, bool)
+                    or not math.isfinite(float(broker_reported_filled_qty))
+                    or float(broker_reported_filled_qty) < 0.0
+                ):
+                    raise ExternalFillDiscrepancyError(
+                        f"Cannot finalize terminal status '{terminal_status}' for {external_order_id}: "
+                        f"invalid broker_reported_filled_qty={broker_reported_filled_qty!r}",
+                        code="invalid_cumulative_qty",
+                        external_order_id=str(external_order_id),
+                        approved_qty=float(order.requested_qty),
+                    )
+                if float(broker_reported_filled_qty) > float(order.filled_qty) + 1e-8:
+                    raise ExternalFillDiscrepancyError(
+                        f"Refusing to finalize '{terminal_status}' for {external_order_id}: "
+                        f"broker reports {float(broker_reported_filled_qty)} filled shares but only "
+                        f"{float(order.filled_qty)} are reconciled internally.",
+                        code="unreconciled_terminal_fill",
+                        external_order_id=str(external_order_id),
+                        approved_qty=float(order.requested_qty),
+                        reported_qty=float(broker_reported_filled_qty),
+                    )
 
             now = _to_utc(updated_at or datetime.now(UTC))
             status_map = {
@@ -1956,30 +2072,81 @@ class RealisticPaperTradingEngine:
                 if (existing_order is not None and existing_order.avg_fill_price is not None)
                 else 0.0
             )
-            req_q = round(
-                max(
-                    float(requested_qty),
-                    float(existing_order.requested_qty) if existing_order is not None else 0.0,
-                    float(cumulative_filled_qty) if cumulative_filled_qty is not None else 0.0,
-                ),
-                8,
+            # Preserve the original approved/requested quantity as IMMUTABLE.
+            # Never expand requested_qty to match an unexpected broker overfill.
+            req_q = (
+                round(float(existing_order.requested_qty), 8)
+                if existing_order is not None
+                else round(float(requested_qty), 8)
             )
 
-            # Determine incremental quantity and fill price.
+            # Determine incremental quantity and strictly validated fill price.
             if cumulative_filled_qty is not None:
+                if (
+                    isinstance(cumulative_filled_qty, bool)
+                    or not math.isfinite(float(cumulative_filled_qty))
+                    or float(cumulative_filled_qty) < 0.0
+                ):
+                    raise ExternalFillDiscrepancyError(
+                        f"Invalid cumulative_filled_qty for {external_order_id}: {cumulative_filled_qty!r}",
+                        code="invalid_cumulative_qty",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                    )
                 cum_q = round(float(cumulative_filled_qty), 8)
-                if not math.isfinite(cum_q) or cum_q < 0.0:
-                    raise ValueError(f"Invalid cumulative_filled_qty: {cumulative_filled_qty!r}")
+                if cum_q > req_q + 1e-8:
+                    raise ExternalFillDiscrepancyError(
+                        f"Broker overfill detected for {external_order_id}: "
+                        f"reported cumulative_filled_qty={cum_q} exceeds approved_qty={req_q}. "
+                        "Refusing to expand approved quantity or apply excess fill.",
+                        code="overfill",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                        reported_qty=cum_q,
+                    )
+                if cum_q < prev_filled - 1e-8:
+                    raise ExternalFillDiscrepancyError(
+                        f"Cumulative quantity regression detected for {external_order_id}: "
+                        f"reported cumulative_filled_qty={cum_q} is below reconciled filled_qty={prev_filled}.",
+                        code="cumulative_qty_regression",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                        reported_qty=cum_q,
+                    )
                 inc_q = round(cum_q - prev_filled, 8)
                 if inc_q <= 1e-8:
                     return None  # Already reconciled up to this cumulative quantity.
                 cum_px = cumulative_avg_price if cumulative_avg_price is not None else avg_price
                 if not _is_pos_finite(cum_px):
-                    raise ValueError("External fill requires a finite positive average fill price")
+                    raise ExternalFillDiscrepancyError(
+                        f"Missing or invalid average fill price for {external_order_id}: {cum_px!r}",
+                        code="missing_fill_price",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                        reported_qty=cum_q,
+                    )
                 cum_px_f = float(cum_px)
                 if prev_filled > 1e-8 and prev_avg > 0.0:
                     inc_notional = (cum_q * cum_px_f) - (prev_filled * prev_avg)
-                    inc_px = round(inc_notional / inc_q, 8) if inc_notional > 0.0 else cum_px_f
+                    if not math.isfinite(inc_notional) or inc_notional <= 1e-8:
+                        raise ExternalFillDiscrepancyError(
+                            f"Inconsistent cumulative average price for {external_order_id}: "
+                            f"computed incremental_notional={inc_notional!r} for delta_qty={inc_q} "
+                            f"(prev={prev_filled}@{prev_avg}, new={cum_q}@{cum_px_f}).",
+                            code="invalid_incremental_notional",
+                            external_order_id=str(external_order_id),
+                            approved_qty=req_q,
+                            reported_qty=cum_q,
+                        )
+                    inc_px = round(inc_notional / inc_q, 8)
+                    if not _is_pos_finite(inc_px):
+                        raise ExternalFillDiscrepancyError(
+                            f"Derived incremental fill price is invalid for {external_order_id}: {inc_px!r}",
+                            code="invalid_incremental_notional",
+                            external_order_id=str(external_order_id),
+                            approved_qty=req_q,
+                            reported_qty=cum_q,
+                        )
                 else:
                     inc_px = cum_px_f
                 new_filled = cum_q
@@ -1992,10 +2159,25 @@ class RealisticPaperTradingEngine:
                 )
             else:
                 if not _is_pos_finite(filled_qty) or not _is_pos_finite(avg_price):
-                    raise ValueError("External fill requires finite positive filled_qty and avg_price")
+                    raise ExternalFillDiscrepancyError(
+                        f"External fill requires finite positive filled_qty and avg_price for {external_order_id}",
+                        code="invalid_fill_data",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                    )
                 inc_q = round(float(filled_qty), 8)
                 inc_px = float(avg_price)
                 new_filled = round(prev_filled + inc_q, 8)
+                if new_filled > req_q + 1e-8:
+                    raise ExternalFillDiscrepancyError(
+                        f"Broker overfill detected for {external_order_id}: "
+                        f"new cumulative filled_qty={new_filled} exceeds approved_qty={req_q}. "
+                        "Refusing to expand approved quantity or apply excess fill.",
+                        code="overfill",
+                        external_order_id=str(external_order_id),
+                        approved_qty=req_q,
+                        reported_qty=new_filled,
+                    )
                 if prev_filled > 1e-8 and prev_avg > 0.0:
                     new_avg = ((prev_avg * prev_filled) + (inc_px * inc_q)) / new_filled
                 else:
