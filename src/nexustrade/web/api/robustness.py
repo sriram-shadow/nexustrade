@@ -7,8 +7,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+
+from nexustrade.web.auth import require_api_auth
 
 from nexustrade.core.models import OHLCV
 from nexustrade.evaluation.models import (
@@ -34,7 +36,7 @@ from nexustrade.web.api.evaluations import (
     _to_ohlcv_list,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 def _robustness_store() -> RobustnessStore:

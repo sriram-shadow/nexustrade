@@ -533,3 +533,64 @@ async def test_data_router_from_config_wires_request_timeout() -> None:
     end = datetime.now(UTC)
     bars = await router.get_ohlcv("AAPL", "1d", end - timedelta(days=2), end)
     assert bars[0].source == "fast_backup"
+
+
+def test_five_remaining_routers_enforce_auth_and_preserve_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify signals, markets, backtest, evaluations, and robustness all require auth."""
+    client = TestClient(app)
+
+    # 1. Fail closed (401) when neither token nor explicit local opt-in is set
+    monkeypatch.delenv("NEXUSTRADE_API_TOKEN", raising=False)
+    monkeypatch.delenv("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL", raising=False)
+
+    assert client.get("/").status_code == 200
+    assert client.get("/runtime/readiness").status_code == 200
+
+    for path in (
+        "/signals",
+        "/signals/AAPL",
+        "/markets/AAPL/quote",
+        "/markets/AAPL/bars",
+        "/backtest",
+        "/backtest/sample",
+        "/evaluations",
+        "/evaluations/comparisons",
+        "/robustness",
+        "/robustness/comparisons",
+    ):
+        assert client.get(path).status_code == 401, f"Expected 401 for GET {path}"
+
+    for path, body in (
+        ("/backtest/run", {}),
+        ("/evaluations/run", {}),
+        ("/evaluations/compare", {}),
+        ("/robustness/evaluate", {}),
+        ("/robustness/walk-forward", {}),
+        ("/robustness/parameter-sensitivity", {}),
+        ("/robustness/cost-stress", {}),
+        ("/robustness/compare", {}),
+    ):
+        assert client.post(path, json=body).status_code == 401, f"Expected 401 for POST {path}"
+
+    # 2. Valid API token permits access and preserves functionality
+    monkeypatch.setenv("NEXUSTRADE_API_TOKEN", "final-sec-token")
+    headers = {"Authorization": "Bearer final-sec-token"}
+    assert client.get("/signals", headers=headers).status_code == 200
+    assert client.get("/signals/AAPL", headers=headers).status_code == 200
+    assert client.get("/backtest", headers=headers).status_code == 200
+    assert client.get("/evaluations", headers=headers).status_code == 200
+    assert client.get("/robustness", headers=headers).status_code == 200
+    # markets returns 503 (runtime not initialized) once past auth, not 401
+    assert client.get("/markets/AAPL/quote", headers=headers).status_code != 401
+    assert client.get("/markets/AAPL/bars", headers=headers).status_code != 401
+
+    # 3. Explicit loopback-only local development opt-in works
+    monkeypatch.delenv("NEXUSTRADE_API_TOKEN", raising=False)
+    monkeypatch.setenv("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL", "1")
+    assert client.get("/signals").status_code == 200
+    assert client.get("/backtest").status_code == 200
+    assert client.get("/evaluations").status_code == 200
+    assert client.get("/robustness").status_code == 200
+    assert client.get("/markets/AAPL/quote").status_code != 401

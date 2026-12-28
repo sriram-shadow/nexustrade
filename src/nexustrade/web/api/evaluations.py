@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.core.models import OHLCV
@@ -17,8 +17,9 @@ from nexustrade.evaluation import (
     StrategyEvaluationEngine,
     StrategySpec,
 )
+from nexustrade.web.auth import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 def _evaluation_store() -> EvaluationStore:
