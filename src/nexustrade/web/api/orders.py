@@ -18,7 +18,7 @@ from nexustrade.paper_trading import PaperOrderStatus
 from nexustrade.runtime.paper_loop import get_running_loop, submit_manual_order
 from nexustrade.runtime.state import get_runtime_state
 from nexustrade.web.api.paper_trading import _paper_engine
-from nexustrade.web.auth import require_api_auth
+from nexustrade.web.auth import get_authenticated_identity, require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
 logger = logging.getLogger(__name__)
@@ -95,13 +95,16 @@ async def list_pending_approvals() -> list[dict[str, Any]]:
 
 
 @router.post("/pending/{approval_id}/approve", dependencies=[Depends(require_api_auth)])
-async def approve_pending_order(approval_id: str) -> dict[str, Any]:
+async def approve_pending_order(
+    approval_id: str,
+    approver: str = Depends(get_authenticated_identity),
+) -> dict[str, Any]:
     """Approve one queued paper order after a fresh risk and quote recheck."""
     loop = get_running_loop()
     if loop is None:
         raise HTTPException(409, "Paper trading loop is not running")
     try:
-        return await loop.approve_pending_approval(approval_id)
+        return await loop.approve_pending_approval(approval_id, approved_by=approver)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
     except RuntimeError as exc:

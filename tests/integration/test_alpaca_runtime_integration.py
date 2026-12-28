@@ -128,8 +128,9 @@ def test_runtime_registers_alpaca_broker_without_replacing_authoritative_ledger(
     assert loop.execution_engine.brokers["alpaca"] is loop.alpaca_broker
     assert loop.alpaca_broker.is_paper is True
     assert loop.alpaca_broker.approval_registry is loop.approval_registry
-    # Single authoritative internal ledger remains "paper"!
-    assert loop.execution_engine.get_broker("us_equity").name == "paper"
+    # When Alpaca is explicitly enabled & configured for us_equity, us_equity routes to alpaca
+    # while RealisticPaperTradingEngine remains the single authoritative internal ledger!
+    assert loop.execution_engine.get_broker("us_equity").name == "alpaca"
     assert loop.paper_engine is not None
 
     monkeypatch.setattr(paper_loop_mod, "_LOOP", loop)

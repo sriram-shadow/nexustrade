@@ -112,6 +112,7 @@ class PaperTradingLoop:
         self.external_brokers: dict[str, BrokerBackendInterface] = {}
         self.alpaca_broker: Any | None = None
         self._broker_status: dict[str, dict[str, Any]] = {}
+        self._unavailable_external_markets: dict[str, str] = {}
         self.broker: BrokerBackendInterface = self._build_broker()
         self.external_brokers = self._build_external_brokers()
         self.executor = AgentExecutor(mode=config.agents.execution_mode)
@@ -126,16 +127,37 @@ class PaperTradingLoop:
         # This project is intentionally paper-only. Never route through
         # TradingView or any live execution mode from runtime configuration.
         # RealisticPaperTradingEngine remains the single authoritative internal
-        # ledger; optional external paper adapters (e.g. Alpaca paper) are
-        # registered on ExecutionEngine without replacing internal accounting.
+        # ledger. When Alpaca paper is explicitly enabled and configured for a
+        # market it supports (e.g. us_equity), market_broker_map routes approved
+        # orders for that market to AlpacaBackend and reconciles confirmed fills
+        # back into RealisticPaperTradingEngine. If Alpaca is enabled but
+        # unconfigured, its markets are intentionally omitted so execution fails
+        # visibly rather than silently falling back to another broker.
         registered_brokers: dict[str, BrokerBackendInterface] = {
             self.broker.name: self.broker,
             **self.external_brokers,
         }
+        market_broker_map = {m: self.broker.name for m in self._market_names()}
+        for entry in config.execution.brokers:
+            if entry.name == "alpaca" and entry.enabled:
+                if self.alpaca_broker is not None:
+                    supported = set(self.alpaca_broker.supported_markets)
+                    for mkt in entry.markets:
+                        if mkt in supported:
+                            market_broker_map[mkt] = "alpaca"
+                else:
+                    reason = (
+                        self._broker_status.get("alpaca", {}).get("last_error")
+                        or "Alpaca broker enabled but unconfigured"
+                    )
+                    for mkt in entry.markets:
+                        if mkt == "us_equity":
+                            market_broker_map.pop(mkt, None)
+                            self._unavailable_external_markets[mkt] = reason
         self.execution_engine = ExecutionEngine(
             mode="python",
             brokers=registered_brokers,
-            market_broker_map={m: self.broker.name for m in self._market_names()},
+            market_broker_map=market_broker_map,
         )
 
         self.llm_router = LLMRouter(config.llm)
@@ -665,8 +687,16 @@ class PaperTradingLoop:
         )
         return {"approval_id": approval_id, "status": "rejected"}
 
-    async def approve_pending_approval(self, approval_id: str) -> dict[str, Any]:
-        """Revalidate a queued strategy order, then simulate its fill once."""
+    async def approve_pending_approval(
+        self,
+        approval_id: str,
+        *,
+        approved_by: str | None = None,
+    ) -> dict[str, Any]:
+        """Revalidate a queued strategy order, then execute through the routed paper broker once."""
+        from nexustrade.core.models import OrderStatus as CoreOrderStatus
+
+        approver = (approved_by or "").strip() or "unspecified_server_caller"
         async with self._approval_lock:
             self._expire_pending_approvals()
             item = self._pending_approvals.get(approval_id)
@@ -679,6 +709,12 @@ class PaperTradingLoop:
             composite: CompositeSignal = item["composite"]
             market = item["market"]
             correlation_id = item["correlation_id"]
+
+            if market in self._unavailable_external_markets:
+                raise RuntimeError(
+                    f"Approval blocked: configured external broker for '{market}' is unavailable: "
+                    f"{self._unavailable_external_markets[market]}"
+                )
 
             set_symbol_market = getattr(self.data_provider, "set_symbol_market", None)
             if callable(set_symbol_market):
@@ -897,7 +933,8 @@ class PaperTradingLoop:
                     "Approval blocked by pre-trade validation: " + "; ".join(warnings)
                 )
 
-            # Attach the verified quote provenance for the authoritative paper engine.
+            # Attach deterministic idempotency key and verified quote provenance.
+            order.metadata.setdefault("client_order_id", f"nexus:{approval_id}")
             order.metadata.update({
                 "quote_timestamp": quote.timestamp.isoformat(),
                 "quote_source": quote.source,
@@ -919,11 +956,13 @@ class PaperTradingLoop:
                     self.paper_engine._validation_store = self._validation_store
                 if self._risk_decision_store is not None:
                     self.paper_engine._decision_store = self._risk_decision_store
+            selected_broker = self.execution_engine.get_broker(market)
+            is_external = selected_broker.name != self.broker.name
             try:
                 approval_token = self.approval_registry.issue_approval(
                     order,
                     approval_id=approval_id,
-                    approved_by="authenticated_api_user",
+                    approved_by=approver,
                 )
                 order.metadata["_approval_token"] = approval_token
                 fill = await self.execution_engine.execute(order, market=market)
@@ -936,12 +975,145 @@ class PaperTradingLoop:
                 self.state.record_audit(
                     "error", "error",
                     f"Approval {approval_id} consumed; execution outcome requires inspection: {exc}",
-                    metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+                    metadata={
+                        "approval_id": approval_id,
+                        "correlation_id": correlation_id,
+                        "approved_by": approver,
+                        "broker": selected_broker.name,
+                    },
                 )
                 raise RuntimeError(
-                    "Approval consumed because execution outcome may be uncertain; inspect paper account before retrying"
+                    f"Approval consumed because {selected_broker.name} execution outcome may be uncertain; "
+                    "inspect account before retrying"
                 ) from exc
             order.metadata.pop("_approval_token", None)
+
+            if is_external:
+                if fill.status == CoreOrderStatus.REJECTED:
+                    self.state.record_audit(
+                        "order", "error",
+                        f"External {fill.broker} paper order rejected (no internal fill created)",
+                        metadata={
+                            "approval_id": approval_id,
+                            "external_order_id": fill.order_id,
+                            "approved_by": approver,
+                            "broker": fill.broker,
+                        },
+                    )
+                    raise RuntimeError(
+                        f"External {fill.broker} paper order {fill.order_id} was rejected; no internal fill recorded."
+                    )
+                if fill.status == CoreOrderStatus.CANCELLED:
+                    self.state.record_audit(
+                        "order", "warn",
+                        f"External {fill.broker} paper order cancelled (no internal fill created)",
+                        metadata={
+                            "approval_id": approval_id,
+                            "external_order_id": fill.order_id,
+                            "approved_by": approver,
+                            "broker": fill.broker,
+                        },
+                    )
+                    return {
+                        "approval_id": approval_id,
+                        "status": "cancelled",
+                        "broker": fill.broker,
+                        "order_id": fill.order_id,
+                        "external_order_id": fill.order_id,
+                        "symbol": fill.symbol,
+                        "side": fill.side.value,
+                        "filled_qty": 0.0,
+                        "avg_price": 0.0,
+                        "approved_by": approver,
+                        "execution_target": f"external_{fill.broker}_paper",
+                        "authoritative_ledger": "realistic_paper_engine",
+                    }
+                if fill.status == CoreOrderStatus.PENDING or fill.filled_qty <= 0.0 or fill.avg_price <= 0.0:
+                    self.state.record_order(
+                        order, order_id=fill.order_id, broker=fill.broker,
+                        correlation_id=correlation_id,
+                    )
+                    self.state.record_audit(
+                        "order", "info",
+                        f"External {fill.broker} paper order submitted (pending fill; no internal fill fabricated)",
+                        metadata={
+                            "approval_id": approval_id,
+                            "external_order_id": fill.order_id,
+                            "approved_by": approver,
+                            "broker": fill.broker,
+                        },
+                    )
+                    return {
+                        "approval_id": approval_id,
+                        "status": "submitted_pending_external_fill",
+                        "broker": fill.broker,
+                        "order_id": fill.order_id,
+                        "external_order_id": fill.order_id,
+                        "symbol": fill.symbol,
+                        "side": fill.side.value,
+                        "filled_qty": 0.0,
+                        "avg_price": 0.0,
+                        "approved_by": approver,
+                        "execution_target": f"external_{fill.broker}_paper",
+                        "authoritative_ledger": "realistic_paper_engine",
+                    }
+                # Reconcile confirmed external fill (full or partial) into authoritative internal ledger.
+                is_partial = fill.status == CoreOrderStatus.PARTIAL or fill.filled_qty + 1e-8 < float(order.quantity)
+                if self.paper_engine is not None:
+                    self.paper_engine.record_external_paper_fill(
+                        broker=fill.broker,
+                        external_order_id=fill.order_id,
+                        symbol=fill.symbol,
+                        market=market,
+                        side=fill.side.value,  # type: ignore[arg-type]
+                        requested_qty=float(order.quantity),
+                        filled_qty=float(fill.filled_qty),
+                        avg_price=float(fill.avg_price),
+                        stop_loss=order.stop_loss,
+                        take_profit=order.take_profit,
+                        is_partial=is_partial,
+                        fees=float(fill.fees or 0.0),
+                        approval_id=approval_id,
+                        approved_by=approver,
+                        client_order_id=str(order.metadata.get("client_order_id") or ""),
+                        executed_at=fill.timestamp,
+                    )
+                self.state.record_order(
+                    order, order_id=fill.order_id, broker=fill.broker,
+                    correlation_id=correlation_id,
+                )
+                self.state.record_fill(fill, correlation_id=correlation_id)
+                await self._refresh_portfolio_snapshot()
+                self.state.record_audit(
+                    "order", "info",
+                    f"External {fill.broker} paper {'partial fill' if is_partial else 'fill'} reconciled: "
+                    f"{fill.side.value} {fill.filled_qty} {fill.symbol}",
+                    metadata={
+                        "approval_id": approval_id,
+                        "external_order_id": fill.order_id,
+                        "correlation_id": correlation_id,
+                        "approved_by": approver,
+                        "broker": fill.broker,
+                        "is_partial": is_partial,
+                    },
+                )
+                return {
+                    "approval_id": approval_id,
+                    "status": "partial" if is_partial else "filled",
+                    "broker": fill.broker,
+                    "order_id": fill.order_id,
+                    "external_order_id": fill.order_id,
+                    "symbol": fill.symbol,
+                    "side": fill.side.value,
+                    "filled_qty": fill.filled_qty,
+                    "avg_price": fill.avg_price,
+                    "fees": fill.fees,
+                    "slippage": fill.slippage,
+                    "correlation_id": correlation_id,
+                    "approved_by": approver,
+                    "execution_target": f"external_{fill.broker}_paper",
+                    "authoritative_ledger": "realistic_paper_engine",
+                }
 
             self.state.record_order(
                 order, order_id=fill.order_id, broker=fill.broker,
@@ -952,11 +1124,17 @@ class PaperTradingLoop:
             self.state.record_audit(
                 "order", "info", f"Paper order approved and filled: {fill.side.value} "
                 f"{fill.filled_qty} {fill.symbol}",
-                metadata={"approval_id": approval_id, "correlation_id": correlation_id},
+                metadata={
+                    "approval_id": approval_id,
+                    "correlation_id": correlation_id,
+                    "approved_by": approver,
+                    "broker": fill.broker,
+                },
             )
             return {
                 "approval_id": approval_id,
                 "status": "filled",
+                "broker": fill.broker,
                 "order_id": fill.order_id,
                 "symbol": fill.symbol,
                 "side": fill.side.value,
@@ -965,6 +1143,9 @@ class PaperTradingLoop:
                 "fees": fill.fees,
                 "slippage": fill.slippage,
                 "correlation_id": correlation_id,
+                "approved_by": approver,
+                "execution_target": "internal_paper_ledger",
+                "authoritative_ledger": "realistic_paper_engine",
             }
 
     async def run_strategy_pipeline(

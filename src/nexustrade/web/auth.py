@@ -15,6 +15,7 @@ Security model:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 
@@ -88,6 +89,37 @@ async def require_api_auth(
             "Authorization: Bearer <token> or X-API-Key: <token>, or explicitly set "
             "NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL=1 for local loopback development."
         ),
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def get_authenticated_identity(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+) -> str:
+    """Resolve a non-secret, server-verified approver identity from API auth.
+
+    Never reads caller-supplied body metadata or untrusted user-name headers.
+    """
+    expected = os.environ.get("NEXUSTRADE_API_TOKEN", "").strip()
+    if expected:
+        presented = _extract_presented_token(authorization, x_api_key)
+        if not _tokens_match(presented, expected):
+            raise HTTPException(
+                status_code=401,
+                detail="Missing or invalid API authentication token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        digest = hashlib.sha256((presented or "").encode("utf-8")).hexdigest()[:12]
+        return f"api_token:{digest}"
+
+    if _is_truthy_env("NEXUSTRADE_ALLOW_UNAUTHENTICATED_LOCAL") and _is_loopback_request(request):
+        return "local_loopback"
+
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required to resolve approver identity.",
         headers={"WWW-Authenticate": "Bearer"},
     )
 

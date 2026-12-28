@@ -382,7 +382,9 @@ def test_pending_approval_endpoint_calls_runtime_gate(client, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["status"] == "filled"
-    runtime.approve_pending_approval.assert_awaited_once_with("approval-1")
+    runtime.approve_pending_approval.assert_awaited_once_with(
+        "approval-1", approved_by="local_loopback"
+    )
 
 
 @pytest.mark.unit

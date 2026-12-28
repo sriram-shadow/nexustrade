@@ -19,7 +19,7 @@ from nexustrade.paper_trading import (
     RealisticPaperTradingEngine,
     get_shared_paper_engine,
 )
-from nexustrade.web.auth import require_api_auth
+from nexustrade.web.auth import get_authenticated_identity, require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
 
@@ -123,8 +123,13 @@ async def submit_paper_order(payload: SubmitPaperOrderRequest) -> dict[str, Any]
 async def approve_paper_order(
     order_id: str,
     payload: ApprovePaperOrderRequest | None = None,
+    approver: str = Depends(get_authenticated_identity),
 ) -> dict[str, Any]:
-    """Explicitly approve a pending paper order using trusted provider data and fresh Phase 9 risk checks."""
+    """Explicitly approve a pending INTERNAL paper order using trusted provider data and fresh Phase 9 risk checks.
+
+    This route settles exclusively on the internal SQLite paper ledger and never
+    submits orders to an external broker adapter (e.g. Alpaca paper).
+    """
     engine = _paper_engine()
     provider = _trusted_data_provider(engine)
     req = payload or ApprovePaperOrderRequest()
@@ -145,10 +150,19 @@ async def approve_paper_order(
         code = 502 if "provider failure" in msg.lower() else 409
         raise HTTPException(code, msg) from exc
 
+    engine._audit_event(
+        "internal_approval_attribution",
+        f"Internal paper order {order.order_id} approved by {approver}",
+        symbol=order.symbol,
+        order_id=order.order_id,
+        metadata={"approved_by": approver, "execution_target": "internal_paper_ledger"},
+    )
     return {
         "order": order.model_dump(mode="json"),
         "execution": execution.model_dump(mode="json") if execution is not None else None,
         "paper_only": True,
+        "execution_target": "internal_paper_ledger",
+        "approved_by": approver,
     }
 
 

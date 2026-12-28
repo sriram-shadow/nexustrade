@@ -1726,6 +1726,193 @@ class RealisticPaperTradingEngine:
         )
         return execution
 
+    def record_external_paper_fill(
+        self,
+        *,
+        broker: str,
+        external_order_id: str,
+        symbol: str,
+        market: str,
+        side: Literal["buy", "sell"],
+        requested_qty: float,
+        filled_qty: float,
+        avg_price: float,
+        stop_loss: float | None,
+        take_profit: float | None = None,
+        is_partial: bool = False,
+        fees: float = 0.0,
+        approval_id: str | None = None,
+        approved_by: str | None = None,
+        client_order_id: str | None = None,
+        executed_at: datetime | None = None,
+    ) -> PaperExecutionRecord:
+        """Reconcile a confirmed external paper-broker fill into the authoritative internal ledger.
+
+        Never fabricates fills for unconfirmed/pending/rejected orders. Uses the
+        exact same position, cash, realized-PnL, and SQLite persistence helpers
+        as internal paper fills so NexusTrade retains one authoritative ledger.
+        """
+        if not _is_pos_finite(filled_qty) or not _is_pos_finite(avg_price):
+            raise ValueError("External fill requires finite positive filled_qty and avg_price")
+        if not _is_pos_finite(requested_qty):
+            raise ValueError("External fill requires finite positive requested_qty")
+        if not external_order_id or not str(external_order_id).strip():
+            raise ValueError("External fill requires a non-empty external_order_id")
+
+        with self._exec_lock:
+            idem_key = f"ext_fill:{broker}:{external_order_id}:{round(float(filled_qty), 8)}"
+            if idem_key in self._idempotency_keys or (
+                self._store is not None and self._store.lookup_idempotency_key(idem_key)
+            ):
+                for existing_ex in reversed(self._executions):
+                    if existing_ex.provider_source == f"{broker}_paper" and (
+                        existing_ex.order_id == f"ext_{external_order_id}"
+                    ):
+                        return existing_ex
+
+            sym_u = symbol.strip().upper()
+            now = _to_utc(executed_at or datetime.now(UTC))
+            fill_q = round(float(filled_qty), 8)
+            req_q = round(max(float(requested_qty), fill_q), 8)
+            rem_q = round(max(0.0, req_q - fill_q), 8)
+            eff_partial = bool(is_partial or rem_q > 1e-8)
+            px = float(avg_price)
+            cash_fees = max(0.0, float(fees))
+            notional = fill_q * px
+            internal_oid = f"ext_{external_order_id}"
+
+            order = self._orders.get(internal_oid)
+            if order is None:
+                order = PaperOrderRecord(
+                    order_id=internal_oid,
+                    client_order_id=client_order_id,
+                    symbol=sym_u,
+                    market=market,
+                    side=side,
+                    order_type="market",
+                    requested_qty=req_q,
+                    filled_qty=0.0,
+                    remaining_qty=req_q,
+                    reference_price=px,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                    status=PaperOrderStatus.OPEN,
+                    provider_source=f"{broker}_paper",
+                    quote_timestamp=now.isoformat(),
+                    created_at=now,
+                    updated_at=now,
+                    approved_at=now,
+                    metadata={
+                        "execution_broker": broker,
+                        "external_order_id": str(external_order_id),
+                        "external_paper": True,
+                        "approval_id": approval_id,
+                        "approved_by": approved_by,
+                        "reconciled_into_internal_ledger": True,
+                    },
+                )
+                self._orders[internal_oid] = order
+                self._counters["orders_submitted"] += 1
+                self._counters["orders_approved"] += 1
+
+            if side == "buy":
+                self._cash -= notional + cash_fees
+            else:
+                self._cash += notional - cash_fees
+
+            self._total_fees_paid += cash_fees
+            self._total_brokerage_fees += cash_fees
+
+            exec_id = f"ex_{uuid.uuid4().hex[:14]}"
+            realized_gross, realized_net = self._apply_position_fill(
+                symbol=sym_u,
+                market=market,
+                side=side,
+                qty=fill_q,
+                fill_price=px,
+                cash_fees=cash_fees,
+                total_cost=cash_fees,
+                order=order,
+                execution_id=exec_id,
+                provider_source=f"{broker}_paper",
+                quote_timestamp=now.isoformat(),
+                exit_reason=None,
+                now=now,
+            )
+            self._realized_pnl_gross += realized_gross
+            self._realized_pnl_net += realized_net
+            self._roll_daily_pnl_date(now)
+            self._daily_pnl += realized_gross - cash_fees
+
+            order.filled_qty = round(order.filled_qty + fill_q, 8)
+            order.remaining_qty = round(max(0.0, order.requested_qty - order.filled_qty), 8)
+            order.avg_fill_price = px
+            order.total_fees += cash_fees
+            order.status = (
+                PaperOrderStatus.PARTIALLY_FILLED if eff_partial else PaperOrderStatus.FILLED
+            )
+            order.updated_at = now
+
+            execution = PaperExecutionRecord(
+                execution_id=exec_id,
+                order_id=internal_oid,
+                symbol=sym_u,
+                market=market,
+                side=side,
+                filled_qty=fill_q,
+                remaining_qty_after=order.remaining_qty,
+                fill_price=px,
+                reference_price=px,
+                spread_cost=0.0,
+                slippage_cost=0.0,
+                brokerage_fee=cash_fees,
+                exchange_fee=0.0,
+                tax_fee=0.0,
+                total_cost=cash_fees,
+                latency_ms=0.0,
+                provider_source=f"{broker}_paper",
+                quote_timestamp=now.isoformat(),
+                executed_at=now,
+                realized_pnl_gross=realized_gross,
+                realized_pnl_net=realized_net,
+                is_partial=eff_partial,
+                simulation_note=(
+                    f"Reconciled external {broker} paper fill "
+                    f"(external_order_id={external_order_id}, approved_by={approved_by or 'unknown'})."
+                ),
+            )
+            self._executions.append(execution)
+            self._counters["fills_total"] += 1
+            if eff_partial:
+                self._counters["partial_fills_count"] += 1
+
+            self._idempotency_keys.add(idem_key)
+            if self._store is not None:
+                self._store.register_idempotency_key(idem_key, internal_oid)
+            self._save_order(order)
+            if self._store is not None:
+                self._store.save_execution(execution)
+            self._persist_account()
+            self._audit_event(
+                "external_partial_fill_reconciled" if eff_partial else "external_fill_reconciled",
+                (
+                    f"Reconciled {broker} paper {'partial fill' if eff_partial else 'fill'}: "
+                    f"{side.upper()} {fill_q} {sym_u} @ {px:.4f} "
+                    f"(external_order_id={external_order_id}, approved_by={approved_by or 'unknown'})"
+                ),
+                symbol=sym_u,
+                order_id=internal_oid,
+                metadata={
+                    "execution_broker": broker,
+                    "external_order_id": str(external_order_id),
+                    "approval_id": approval_id,
+                    "approved_by": approved_by,
+                    "client_order_id": client_order_id,
+                    "is_partial": eff_partial,
+                },
+            )
+            return execution
+
     def _apply_position_fill(
         self,
         *,
