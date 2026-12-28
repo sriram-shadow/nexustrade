@@ -29,6 +29,16 @@ import httpx
 import pandas as pd
 import streamlit as st
 
+from nexustrade.web.trading_views import (
+    render_ai_committee,
+    render_audit_and_status,
+    render_market_overview,
+    render_opportunity_scanner,
+    render_paper_trading,
+    render_performance_and_risk,
+    render_trade_setup,
+)
+
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
@@ -36,7 +46,7 @@ import streamlit as st
 API_URL = os.environ.get("NEXUSTRADE_API_URL", "http://localhost:8085")
 DEMO_MODE = os.environ.get("NEXUSTRADE_DEMO_MODE", "").lower() in {"1", "true", "yes"}
 DEFAULT_CONFIG_PATH = os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
-REFRESH_OPTIONS = {"Off": 0, "5s": 5, "15s": 15, "30s": 30, "60s": 60}
+REFRESH_OPTIONS = {"Off": 0, "15s": 15, "30s": 30, "60s": 60, "120s": 120}
 
 st.set_page_config(
     page_title="NexusTrade",
@@ -162,34 +172,23 @@ def _sidebar() -> tuple[str, int]:
 
     page = st.sidebar.radio(
         "Navigate",
-        [
-            "🏠 Live Monitor",
-            "💼 Portfolio",
-            "🤖 Agents & Reasoning",
-            "📜 Orders & Trades",
-            "📊 Backtest",
-            "🛡 Risk & Kill Switch",
-            "⚙ Configuration",
-            "🪵 Audit Log",
-            "❤ Health",
-            "❓ About / Demo Guide",
-        ],
+        list(PAGES.keys()),
         label_visibility="collapsed",
     )
 
     st.sidebar.divider()
     st.sidebar.subheader("Runtime")
     cols = st.sidebar.columns(2)
-    if cols[0].button("Start", use_container_width=True, type="primary"):
+    if cols[0].button("Start", width="stretch", type="primary"):
         with st.spinner("Starting…"):
             r = _api_post("/runtime/start", {"config_path": DEFAULT_CONFIG_PATH})
             if not _show_error(r):
                 st.toast(f"Loop started ({DEFAULT_CONFIG_PATH})")
-    if cols[1].button("Stop", use_container_width=True):
+    if cols[1].button("Stop", width="stretch"):
         r = _api_post("/runtime/stop")
         if not _show_error(r):
             st.toast("Loop stopped")
-    if st.sidebar.button("⚡ Run one tick", use_container_width=True):
+    if st.sidebar.button("⚡ Run one tick", width="stretch"):
         with st.spinner("Running one paper-analysis tick…"):
             r = _api_post(
                 "/runtime/tick",
@@ -204,7 +203,7 @@ def _sidebar() -> tuple[str, int]:
 
     st.sidebar.divider()
     refresh_label = st.sidebar.selectbox(
-        "Auto-refresh", list(REFRESH_OPTIONS), index=2
+        "Auto-refresh", list(REFRESH_OPTIONS), index=0
     )
     refresh_secs = REFRESH_OPTIONS[refresh_label]
 
@@ -1019,7 +1018,42 @@ GitHub: <https://github.com/shubhvisputek/nexustrade>
 # ---------------------------------------------------------------------------
 
 
+def page_market_overview() -> None:
+    render_market_overview(_api_get, _api_post)
+
+
+def page_opportunity_scanner() -> None:
+    render_opportunity_scanner(_api_get, _api_post)
+
+
+def page_ai_committee() -> None:
+    render_ai_committee(_api_get, _api_post)
+
+
+def page_trade_setup() -> None:
+    render_trade_setup(_api_get, _api_post)
+
+
+def page_paper_trading() -> None:
+    render_paper_trading(_api_get, _api_post)
+
+
+def page_performance_risk() -> None:
+    render_performance_and_risk(_api_get, _api_post)
+
+
+def page_audit_status() -> None:
+    render_audit_and_status(_api_get, _api_post)
+
+
 PAGES = {
+    "📈 Market Overview": page_market_overview,
+    "🎯 Opportunity Scanner": page_opportunity_scanner,
+    "🧠 AI Committee": page_ai_committee,
+    "🧾 Trade Setup": page_trade_setup,
+    "📝 Paper Trading": page_paper_trading,
+    "📉 Performance & Risk": page_performance_risk,
+    "🩺 Audit & System Status": page_audit_status,
     "🏠 Live Monitor": page_live,
     "💼 Portfolio": page_portfolio,
     "🤖 Agents & Reasoning": page_agents,
@@ -1035,10 +1069,14 @@ PAGES = {
 
 def main() -> None:
     page, refresh = _sidebar()
-    PAGES[page]()
-    if refresh > 0:
-        time.sleep(refresh)
-        st.rerun()
+    if refresh > 0 and hasattr(st, "fragment"):
+        @st.fragment(run_every=f"{refresh}s")
+        def _auto_view() -> None:
+            PAGES[page]()
+
+        _auto_view()
+    else:
+        PAGES[page]()
 
 
 # Streamlit runs scripts with __name__ == "__main__" via its bootstrap.
