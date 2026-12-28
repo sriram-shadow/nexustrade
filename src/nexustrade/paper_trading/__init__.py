@@ -1,5 +1,6 @@
 """Phase 12 Realistic Paper Trading package."""
 
+from nexustrade.paper_trading.broker_adapter import RealisticPaperBrokerAdapter
 from nexustrade.paper_trading.engine import RealisticPaperTradingEngine
 from nexustrade.paper_trading.models import (
     OHLCV_FILL_LIMITATION_NOTE,
@@ -13,6 +14,11 @@ from nexustrade.paper_trading.models import (
     PaperPositionRecord,
     PaperReconciliationReport,
     PaperTargetLeg,
+)
+from nexustrade.paper_trading.singleton import (
+    get_shared_paper_engine,
+    reset_shared_paper_engine,
+    set_shared_paper_engine,
 )
 from nexustrade.paper_trading.store import PaperTradingStore
 
@@ -29,5 +35,9 @@ __all__ = [
     "PaperReconciliationReport",
     "PaperTargetLeg",
     "PaperTradingStore",
+    "RealisticPaperBrokerAdapter",
     "RealisticPaperTradingEngine",
+    "get_shared_paper_engine",
+    "reset_shared_paper_engine",
+    "set_shared_paper_engine",
 ]

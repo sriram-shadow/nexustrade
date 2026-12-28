@@ -738,6 +738,48 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
             title="Phase 9 deterministic risk decision",
         )
 
+    # Task 5: Direct Trade Setup -> Pending Paper Order handoff (NEVER approves or executes!)
+    if status == "VALID":
+        if st.button(
+            ":material/playlist_add_check: Stage pending paper order (requires manual approval)",
+            type="primary",
+            key=f"p13_stage_plan_{plan.get('plan_id')}",
+        ):
+            side = "buy" if str(plan.get("direction") or "LONG").upper() == "LONG" else "sell"
+            stage_payload: dict[str, Any] = {
+                "symbol": str(plan.get("symbol") or "").strip().upper(),
+                "side": side,
+                "order_type": "market",
+                "market": str(plan.get("market") or "us_equity"),
+                "timeframe": str(plan.get("timeframe") or "1d"),
+                "plan_id": str(plan.get("plan_id")),
+                "client_order_id": f"plan:{plan.get('plan_id')}",
+            }
+            if safe_float(plan.get("entry_price")) is not None:
+                stage_payload["reference_price"] = float(plan["entry_price"])
+            if safe_float(stop_info.get("stop_loss_price")) is not None:
+                stage_payload["stop_loss"] = float(stop_info["stop_loss_price"])
+            staged_order = api_post("/paper-trading/orders", stage_payload)
+            if not _render_api_error(staged_order, title="Could not stage pending paper order"):
+                o_status = str(staged_order.get("status") or "unknown")
+                o_id = staged_order.get("order_id")
+                if o_status == "pending_approval":
+                    st.success(
+                        f"Staged order `{o_id}` with status **{o_status}**. "
+                        "Open **Paper Trading** to explicitly review and approve.",
+                        title="Pending manual approval created",
+                    )
+                else:
+                    st.warning(
+                        f"Order `{o_id}` status: **{o_status}** — "
+                        f"{staged_order.get('rejection_reason') or 'Blocked by risk controls.'}",
+                        title="Order not queued for approval",
+                    )
+    else:
+        st.caption(
+            "Only setups with status VALID can be staged as pending paper orders."
+        )
+
 
 # ---------------------------------------------------------------------------
 # 5. Paper Trading (Phase 12)
@@ -1233,3 +1275,154 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
         )
     else:
         st.info("No audit entries match the current filters.")
+
+
+# ---------------------------------------------------------------------------
+# 8. Strategy Lab (Task 4)
+# ---------------------------------------------------------------------------
+
+
+def render_strategy_lab(
+    api_get: ApiGet,
+    api_post: ApiPost,
+    api_delete: Callable[..., Any] | None = None,
+) -> None:
+    """Browse, configure, validate, import/export YAML, and save Phase 4 strategies."""
+    st.title(":material/science: Strategy lab")
+    st.caption(
+        "Backed directly by Phase 4 StrategyRegistry. Configure parameters, "
+        "validate constraints, import/export YAML, and enable/disable saved configurations."
+    )
+
+    strategies = api_get("/strategies")
+    if _render_api_error(strategies, title="Strategy registry unavailable"):
+        return
+    if not isinstance(strategies, list) or not strategies:
+        st.info("No registered strategies returned by backend.")
+        return
+
+    by_type = {str(s.get("strategy_type")): s for s in strategies}
+    selected_type = st.selectbox(
+        "Built-in strategy",
+        options=sorted(by_type.keys()),
+        format_func=lambda k: f"{k} — {by_type[k].get('description') or by_type[k].get('class_name')}",
+        key="p16_strat_select",
+    )
+    meta = by_type[selected_type]
+    defaults = dict(meta.get("default_params") or {})
+    schema = dict(meta.get("parameter_schema") or {})
+
+    with st.container(border=True):
+        st.markdown(f"**{meta.get('class_name')}** (`{selected_type}`)")
+        st.write(meta.get("description") or "No description provided.")
+
+    st.subheader("Configure parameters")
+    edited_params: dict[str, Any] = {}
+    with st.form("p16_strat_form", border=True):
+        c1, c2, c3 = st.columns([2, 1, 1])
+        cfg_name = c1.text_input("Configuration name", value=f"{selected_type}_custom")
+        cfg_tf = c2.selectbox("Timeframe", ["15m", "1h", "4h", "1d"], index=3)
+        cfg_htf = c3.selectbox("Higher timeframe (optional)", ["", "1h", "4h", "1d", "1w"], index=0)
+        c4, c5, c6 = st.columns(3)
+        allow_long = c4.checkbox("Allow long", value=True)
+        allow_short = c5.checkbox("Allow short", value=True)
+        cfg_enabled = c6.checkbox("Enabled", value=True)
+
+        p_cols = st.columns(3)
+        for idx, (pname, default_val) in enumerate(defaults.items()):
+            col = p_cols[idx % 3]
+            ptype = (schema.get(pname) or {}).get("type", "string")
+            if ptype == "boolean":
+                edited_params[pname] = col.checkbox(pname, value=bool(default_val), key=f"p16_p_{selected_type}_{pname}")
+            elif ptype == "integer":
+                edited_params[pname] = int(
+                    col.number_input(pname, value=int(default_val), step=1, key=f"p16_p_{selected_type}_{pname}")
+                )
+            elif ptype == "number":
+                edited_params[pname] = float(
+                    col.number_input(pname, value=float(default_val), step=0.1, format="%.4f", key=f"p16_p_{selected_type}_{pname}")
+                )
+            else:
+                edited_params[pname] = col.text_input(pname, value=str(default_val), key=f"p16_p_{selected_type}_{pname}")
+
+        b1, b2, b3 = st.columns(3)
+        btn_validate = b1.form_submit_button(":material/check: Validate parameters")
+        btn_export = b2.form_submit_button(":material/download: Export YAML")
+        btn_save = b3.form_submit_button(":material/save: Save configuration", type="primary")
+
+    if btn_validate:
+        v = api_post("/strategies/validate", {"strategy_type": selected_type, "params": edited_params})
+        if not _render_api_error(v, title="Validation failed"):
+            if v.get("valid"):
+                st.success("Configuration is valid.", title="Valid")
+            else:
+                st.error("; ".join(str(e) for e in (v.get("errors") or [])), title="Invalid parameters")
+
+    if btn_export:
+        exp = api_post(
+            "/strategies/yaml/export",
+            {
+                "name": cfg_name,
+                "strategy_type": selected_type,
+                "timeframe": cfg_tf,
+                "higher_timeframe": cfg_htf or None,
+                "allow_long": allow_long,
+                "allow_short": allow_short,
+                "params": edited_params,
+            },
+        )
+        if not _render_api_error(exp, title="YAML export failed"):
+            st.code(str(exp.get("yaml") or ""), language="yaml")
+
+    if btn_save:
+        saved = api_post(
+            "/strategies/configs",
+            {
+                "name": cfg_name,
+                "strategy_type": selected_type,
+                "timeframe": cfg_tf,
+                "higher_timeframe": cfg_htf or None,
+                "allow_long": allow_long,
+                "allow_short": allow_short,
+                "params": edited_params,
+                "enabled": cfg_enabled,
+            },
+        )
+        if not _render_api_error(saved, title="Could not save configuration"):
+            st.success(f"Saved strategy config `{saved.get('config_id')}` ({saved.get('name')}).")
+
+    st.divider()
+    st.subheader("Import & validate custom YAML")
+    yaml_text = st.text_area("Paste strategy YAML", height=160, key="p16_yaml_in")
+    if st.button(":material/upload: Validate YAML", key="p16_yaml_btn"):
+        res = api_post("/strategies/yaml/import", {"yaml_content": yaml_text})
+        if not _render_api_error(res, title="YAML validation failed"):
+            st.success(f"Valid YAML strategy: {res.get('name')} ({res.get('strategy_type')})")
+            st.json(res)
+
+    st.divider()
+    st.subheader("Saved configurations")
+    configs = api_get("/strategies/configs")
+    if not _render_api_error(configs) and isinstance(configs, list) and configs:
+        for rec in configs:
+            cid = str(rec.get("config_id"))
+            with st.container(border=True):
+                c1, c2, c3 = st.columns([4, 1, 1])
+                c1.markdown(
+                    f"**{rec.get('name')}** · `{rec.get('strategy_type')}` · "
+                    f"`{rec.get('timeframe')}` · "
+                    f"{'ENABLED' if rec.get('enabled') else 'DISABLED'}"
+                )
+                c1.caption(f"ID: `{cid}` · Params: `{rec.get('params')}`")
+                next_state = not bool(rec.get("enabled"))
+                label = "Disable" if rec.get("enabled") else "Enable"
+                if c2.button(label, key=f"p16_tog_{cid}"):
+                    r_tog = api_post(f"/strategies/configs/{cid}/toggle", {"enabled": next_state})
+                    if not _render_api_error(r_tog):
+                        st.info(f"Updated `{cid}` enabled={next_state}.")
+                if api_delete is not None and c3.button("Delete", key=f"p16_del_{cid}"):
+                    r_del = api_delete(f"/strategies/configs/{cid}")
+                    if not _render_api_error(r_del):
+                        st.warning(f"Deleted `{cid}`.")
+    elif isinstance(configs, list):
+        st.info("No saved strategy configurations yet.")

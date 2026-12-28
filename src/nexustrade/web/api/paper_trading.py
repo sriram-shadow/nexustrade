@@ -16,29 +16,24 @@ from pydantic import BaseModel, ConfigDict, Field
 from nexustrade.paper_trading import (
     PaperOrderStatus,
     PaperTargetLeg,
-    PaperTradingStore,
     RealisticPaperTradingEngine,
+    get_shared_paper_engine,
 )
-from nexustrade.risk.portfolio_risk import RiskDecisionStore
-from nexustrade.trade_validation.validator import SetupValidationStore
 from nexustrade.web.auth import require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
 
-_ENGINE: RealisticPaperTradingEngine | None = None
-
 
 def _paper_engine() -> RealisticPaperTradingEngine:
-    """Return the process-scoped realistic paper engine backed by SQLite."""
-    global _ENGINE
-    if _ENGINE is None:
-        base_dir = Path(".nexustrade")
-        _ENGINE = RealisticPaperTradingEngine(
-            store=PaperTradingStore(base_dir / "paper_trading.sqlite3"),
-            validation_store=SetupValidationStore(base_dir / "trade_validations.sqlite3"),
-            decision_store=RiskDecisionStore(base_dir / "risk_decisions.sqlite3"),
-        )
-    return _ENGINE
+    """Return the single authoritative SQLite-backed RealisticPaperTradingEngine."""
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is not None and isinstance(
+        getattr(loop, "paper_engine", None), RealisticPaperTradingEngine
+    ):
+        return loop.paper_engine
+    return get_shared_paper_engine()
 
 
 def _trusted_data_provider(engine: RealisticPaperTradingEngine) -> Any:

@@ -37,6 +37,7 @@ from nexustrade.web.api.risk import router as risk_router
 from nexustrade.web.api.robustness import router as robustness_router
 from nexustrade.web.api.runtime import router as runtime_router
 from nexustrade.web.api.signals import router as signals_router
+from nexustrade.web.api.strategies import router as strategies_router
 from nexustrade.web.api.trade_plans import router as trade_plans_router
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ app.include_router(robustness_router, prefix="/robustness", tags=["robustness"])
 app.include_router(markets_router, prefix="/markets", tags=["markets"])
 app.include_router(opportunities_router, prefix="/opportunities", tags=["opportunities"])
 app.include_router(trade_plans_router, prefix="/trade-plans", tags=["trade_plans"])
+app.include_router(strategies_router, prefix="/strategies", tags=["strategies"])
 
 
 @app.get("/", tags=["meta"])

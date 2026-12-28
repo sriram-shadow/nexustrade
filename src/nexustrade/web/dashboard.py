@@ -36,6 +36,7 @@ from nexustrade.web.trading_views import (
     render_opportunity_scanner,
     render_paper_trading,
     render_performance_and_risk,
+    render_strategy_lab,
     render_trade_setup,
 )
 
@@ -95,6 +96,17 @@ def _api_put(path: str, payload: Any) -> Any:
     try:
         with httpx.Client(timeout=10.0) as client:
             resp = client.put(f"{API_URL}{path}", json=payload, headers=_auth_headers())
+            if resp.status_code >= 400:
+                return {"_error": f"{resp.status_code} {resp.text[:240]}"}
+            return resp.json()
+    except httpx.HTTPError as exc:
+        return {"_error": f"backend unreachable at {API_URL}: {exc}"}
+
+
+def _api_delete(path: str) -> Any:
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.delete(f"{API_URL}{path}", headers=_auth_headers())
             if resp.status_code >= 400:
                 return {"_error": f"{resp.status_code} {resp.text[:240]}"}
             return resp.json()
@@ -1049,6 +1061,10 @@ def page_performance_risk() -> None:
     render_performance_and_risk(_api_get, _api_post)
 
 
+def page_strategy_lab() -> None:
+    render_strategy_lab(_api_get, _api_post, _api_delete)
+
+
 def page_audit_status() -> None:
     render_audit_and_status(_api_get, _api_post)
 
@@ -1056,6 +1072,7 @@ def page_audit_status() -> None:
 PAGES = {
     "📈 Market Overview": page_market_overview,
     "🎯 Opportunity Scanner": page_opportunity_scanner,
+    "🧪 Strategy Lab": page_strategy_lab,
     "🧠 AI Committee": page_ai_committee,
     "🧾 Trade Setup": page_trade_setup,
     "📝 Paper Trading": page_paper_trading,

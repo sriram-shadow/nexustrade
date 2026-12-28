@@ -41,7 +41,13 @@ def test_root_returns_metadata(client):
 def test_portfolio_empty_when_no_loop(client):
     r = client.get("/portfolio")
     assert r.status_code == 200
-    assert r.json()["cash"] == 0.0
+    body = r.json()
+    assert body["source"] == "realistic_paper_engine"
+    assert body["paper_only"] is True
+    assert body["num_positions"] == 0
+    assert body["num_trades"] == 0
+    assert body["positions"] == []
+    assert body["cash"] == pytest.approx(body["initial_cash"])
 
 
 def test_signals_empty_then_populated(client):
@@ -118,23 +124,37 @@ def test_agents_reasoning_filter(client):
 
 
 def test_orders_endpoints(client):
+    # Legacy RuntimeState traces must NOT shadow the authoritative paper engine.
     state = get_runtime_state()
     state.orders.append(OrderTrace(
-        timestamp="t", order_id="o1", symbol="AAPL", side="buy",
+        timestamp="t", order_id="legacy-o1", symbol="AAPL", side="buy",
         order_type="market", quantity=10, price=100.0,
         status="pending", broker="paper",
     ))
     state.fills.append(FillTrace(
-        timestamp="t", order_id="o1", symbol="AAPL", side="buy",
+        timestamp="t", order_id="legacy-o1", symbol="AAPL", side="buy",
         filled_qty=10, avg_price=100.0, broker="paper", fees=0.1, slippage=0.1,
     ))
+    assert client.get("/orders").json() == []
+    assert client.get("/orders/fills").json() == []
+
+    # Orders submitted through the authoritative engine appear in /orders.
+    sub = client.post(
+        "/paper-trading/orders",
+        json={"symbol": "AAPL", "side": "buy", "quantity": 5, "reference_price": 100.0, "stop_loss": 95.0},
+    )
+    assert sub.status_code == 200
+    oid = sub.json()["order_id"]
+
     r = client.get("/orders")
     assert r.status_code == 200
     assert len(r.json()) == 1
+    assert r.json()[0]["order_id"] == oid
+    assert r.json()[0]["status"] == "pending_approval"
 
-    r = client.get("/orders/fills")
-    assert r.status_code == 200
-    assert r.json()[0]["order_id"] == "o1"
+    r_fills = client.get("/orders/fills")
+    assert r_fills.status_code == 200
+    assert r_fills.json() == []
 
 
 def test_manual_order_endpoint_returns_pending_not_filled(client, monkeypatch):

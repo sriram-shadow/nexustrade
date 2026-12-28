@@ -227,3 +227,59 @@ async def scan_strategy_opportunities(
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, f"Strategy opportunity scan failed: {exc}") from exc
+
+
+class RunPipelineRequest(BaseModel):
+    """Run the unified Phase 4–12 strategy-to-pending-approval pipeline."""
+
+    symbols: list[str] = Field(default_factory=list)
+    timeframes: list[str] = Field(default_factory=lambda: ["1h", "4h", "1d"])
+    strategies: list[str] = Field(default_factory=list)
+    min_quality_score: float = Field(default=40.0, ge=0.0, le=100.0)
+    run_committee: bool = True
+    max_stage: int = Field(default=5, ge=1, le=20)
+
+
+@router.post("/run-pipeline")
+async def run_intelligence_pipeline(
+    payload: RunPipelineRequest,
+) -> dict[str, Any]:
+    """Execute Strategy -> Scanner -> Context -> AI Committee -> Validation -> Risk -> PENDING_APPROVAL.
+
+    Never auto-approves or executes orders.
+    """
+    from nexustrade.runtime.paper_loop import get_running_loop
+    from nexustrade.scanner import ScannerConfig, watchlist_from_config
+
+    loop = get_running_loop()
+    if loop is None:
+        raise HTTPException(
+            503,
+            "Paper runtime is not initialized. Initialize it before running the intelligence pipeline.",
+        )
+
+    all_wl = watchlist_from_config(loop.config)
+    if payload.symbols:
+        by_sym = {item.symbol.upper(): item for item in all_wl}
+        selected = []
+        for sym in payload.symbols:
+            clean = sym.strip().upper()
+            if clean not in by_sym:
+                raise HTTPException(400, f"Symbol '{sym}' is not in the configured watchlist.")
+            selected.append(by_sym[clean])
+    else:
+        selected = all_wl
+
+    cfg = ScannerConfig(
+        timeframes=payload.timeframes,
+        strategies=payload.strategies,
+        min_quality_score=payload.min_quality_score,
+        max_candidates=payload.max_stage,
+    )
+    result = await loop.run_strategy_pipeline(
+        watchlist=selected,
+        scanner_config=cfg,
+        run_committee=payload.run_committee,
+        max_stage=payload.max_stage,
+    )
+    return result.model_dump(mode="json")

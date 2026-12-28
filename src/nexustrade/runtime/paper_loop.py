@@ -43,6 +43,14 @@ from nexustrade.data.router import DataRouter
 from nexustrade.execution.backends.paper import PaperBackend
 from nexustrade.execution.engine import ExecutionEngine
 from nexustrade.llm.router import LLMRouter
+from nexustrade.paper_trading import (
+    PaperCostModel,
+    PaperTradingStore,
+    RealisticPaperBrokerAdapter,
+    RealisticPaperTradingEngine,
+    get_shared_paper_engine,
+    set_shared_paper_engine,
+)
 from nexustrade.risk.circuit_breaker import CircuitBreaker
 from nexustrade.risk.engine import RiskEngine
 from nexustrade.risk.india_rules import IndiaRiskRules
@@ -94,6 +102,7 @@ class PaperTradingLoop:
         self.config_path = config_path
         self.state = state or get_runtime_state()
 
+        self.paper_engine: RealisticPaperTradingEngine | None = None
         self.data_provider: DataProviderInterface = self._build_data_provider()
         self.broker: BrokerBackendInterface = self._build_broker()
         self.executor = AgentExecutor(mode=config.agents.execution_mode)
@@ -182,12 +191,16 @@ class PaperTradingLoop:
         return router
 
     def _build_broker(self) -> BrokerBackendInterface:
-        """Default to PaperBackend; honor first enabled paper broker if specified."""
+        """Use the single authoritative RealisticPaperTradingEngine via adapter.
+
+        Legacy ``PaperBackend`` is used only if explicitly opted in via
+        ``name: legacy_paper`` in execution broker config.
+        """
         for entry in self.config.execution.brokers:
             if not entry.enabled:
                 continue
-            if entry.name in {"paper", "paper_broker"}:
-                cfg = entry.config or {}
+            cfg = entry.config or {}
+            if entry.name == "legacy_paper":
                 return PaperBackend(
                     initial_cash=float(cfg.get("initial_cash", 100_000.0)),
                     slippage_pct=float(cfg.get("slippage_pct", 0.001)),
@@ -196,7 +209,43 @@ class PaperTradingLoop:
                     shortable_markets=list(cfg.get("shortable_markets", [])),
                     short_margin_pct=float(cfg.get("short_margin_pct", 1.5)),
                 )
-        return PaperBackend()
+            if entry.name in {"paper", "paper_broker"}:
+                cost_model = PaperCostModel(
+                    commission_pct=float(cfg.get("commission_pct", 0.0005)),
+                    exchange_fee_pct=float(cfg.get("exchange_fee_pct", 0.0)),
+                    tax_pct=float(cfg.get("tax_pct", 0.0)),
+                    spread_pct=float(cfg.get("spread_pct", 0.0)),
+                    slippage_pct=float(cfg.get("slippage_pct", 0.001)),
+                    latency_ms=float(cfg.get("latency_ms", 0.0)),
+                    short_margin_pct=float(cfg.get("short_margin_pct", 1.5)),
+                )
+                risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(self.config.risk)
+                db_path = cfg.get("database_path")
+                if db_path:
+                    engine = RealisticPaperTradingEngine(
+                        initial_cash=float(cfg.get("initial_cash", 100_000.0)),
+                        cost_model=cost_model,
+                        risk_config=risk_cfg,
+                        shortable_markets=list(cfg.get("shortable_markets", [])),
+                        store=PaperTradingStore(db_path),
+                        validation_store=self._get_validation_store(),
+                        decision_store=self._get_decision_store(),
+                        data_provider=self.data_provider,
+                    )
+                    set_shared_paper_engine(engine)
+                else:
+                    engine = get_shared_paper_engine(
+                        initial_cash=float(cfg.get("initial_cash", 100_000.0)),
+                        cost_model=cost_model,
+                        risk_config=risk_cfg,
+                        shortable_markets=list(cfg.get("shortable_markets", [])),
+                        data_provider=self.data_provider,
+                    )
+                self.paper_engine = engine
+                return RealisticPaperBrokerAdapter(engine)
+        engine = get_shared_paper_engine(data_provider=self.data_provider)
+        self.paper_engine = engine
+        return RealisticPaperBrokerAdapter(engine)
 
     def _build_risk_engine(self) -> RiskEngine:
         cfg = {
@@ -764,6 +813,14 @@ class PaperTradingLoop:
                     "Approval blocked by pre-trade validation: " + "; ".join(warnings)
                 )
 
+            # Attach the verified quote provenance for the authoritative paper engine.
+            order.metadata.update({
+                "quote_timestamp": quote.timestamp.isoformat(),
+                "quote_source": quote.source,
+                "quote_bid": float(quote.bid or 0.0),
+                "quote_ask": float(quote.ask or 0.0),
+                "quote_volume": float(quote.volume or 0.0),
+            })
             # Consume the durable ticket before calling the broker. If a backend
             # fails after a partial side effect, retrying could duplicate a fill.
             try:
@@ -771,6 +828,13 @@ class PaperTradingLoop:
             except sqlite3.Error as exc:
                 raise RuntimeError("Approval blocked: could not safely consume pending ticket") from exc
             self._pending_approvals.pop(approval_id, None)
+            # Keep the authoritative paper engine pointed at the loop's active
+            # validation/decision stores so plan-backed approvals stay consistent.
+            if self.paper_engine is not None:
+                if self._validation_store is not None:
+                    self.paper_engine._validation_store = self._validation_store
+                if self._risk_decision_store is not None:
+                    self.paper_engine._decision_store = self._risk_decision_store
             try:
                 fill = await self.execution_engine.execute(order, market=market)
             except Exception as exc:
@@ -806,6 +870,50 @@ class PaperTradingLoop:
                 "slippage": fill.slippage,
                 "correlation_id": correlation_id,
             }
+
+    async def run_strategy_pipeline(
+        self,
+        *,
+        watchlist: list[Any],
+        scanner_config: Any | None = None,
+        run_committee: bool = True,
+        max_stage: int = 5,
+    ) -> Any:
+        """Execute Strategy -> Scanner -> Context -> Committee -> Validator -> Risk -> PENDING_APPROVAL."""
+        from nexustrade.runtime.pipeline import IntelligencePipeline
+        from nexustrade.strategy.base import timeframe_duration
+
+        if self.paper_engine is None:
+            raise RuntimeError("Authoritative RealisticPaperTradingEngine is not configured on this loop.")
+
+        as_of = datetime.now(UTC)
+        bars_by_key: dict[tuple[str, str], list[Any]] = {}
+        tfs = list(getattr(scanner_config, "timeframes", None) or ["1h", "4h", "1d"])
+        for item in watchlist:
+            for tf in tfs:
+                try:
+                    start = as_of - timeframe_duration(tf) * 160
+                    set_mkt = getattr(self.data_provider, "set_symbol_market", None)
+                    if callable(set_mkt):
+                        set_mkt(item.symbol, item.market)
+                    bars = await self.data_provider.get_ohlcv(item.symbol, tf, start, as_of)
+                    if bars:
+                        bars_by_key[(item.symbol.upper(), tf)] = bars
+                except Exception as exc:
+                    logger.warning("Pipeline OHLCV fetch failed for %s (%s): %s", item.symbol, tf, exc)
+
+        pipeline = IntelligencePipeline(
+            paper_engine=self.paper_engine,
+            llm_router=self.llm_router,
+        )
+        return await pipeline.run_on_bars(
+            bars_by_key,
+            watchlist=watchlist,
+            scanner_config=scanner_config,
+            run_committee=run_committee,
+            as_of=as_of,
+            max_stage=max_stage,
+        )
 
     async def start(self) -> None:
         """Spin up the periodic background tick loop without duplicate tasks."""

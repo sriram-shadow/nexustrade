@@ -14,8 +14,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from nexustrade.paper_trading import PaperOrderStatus
 from nexustrade.runtime.paper_loop import get_running_loop, submit_manual_order
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.api.paper_trading import _paper_engine
 from nexustrade.web.auth import require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
@@ -37,16 +39,17 @@ class ManualOrderPayload(BaseModel):
 
 @router.get("")
 async def list_orders(limit: int = 200) -> list[dict[str, Any]]:
-    state = get_runtime_state()
-    items = list(state.orders)[-limit:]
-    return [asdict(o) for o in items]
+    """Return authoritative paper orders (delegates to RealisticPaperTradingEngine)."""
+    engine = _paper_engine()
+    items = [o.model_dump(mode="json") for o in engine.list_orders(limit=limit)]
+    return items
 
 
 @router.get("/fills")
 async def list_fills(limit: int = 200) -> list[dict[str, Any]]:
-    state = get_runtime_state()
-    items = list(state.fills)[-limit:]
-    return [asdict(f) for f in items]
+    """Return authoritative paper executions (delegates to RealisticPaperTradingEngine)."""
+    engine = _paper_engine()
+    return [e.model_dump(mode="json") for e in engine.list_executions(limit=limit)]
 
 
 @router.post("/manual", dependencies=[Depends(require_api_auth)])
@@ -75,9 +78,20 @@ async def submit_order(payload: ManualOrderPayload) -> dict[str, Any]:
 
 @router.get("/pending")
 async def list_pending_approvals() -> list[dict[str, Any]]:
-    """List strategy-generated paper orders waiting for explicit approval."""
+    """List pending manual approvals from both the authoritative engine and active loop."""
+    engine = _paper_engine()
+    results = [
+        o.model_dump(mode="json")
+        for o in engine.list_orders(status=PaperOrderStatus.PENDING_APPROVAL)
+    ]
+    seen_ids = {str(r.get("order_id") or "") for r in results}
     loop = get_running_loop()
-    return loop.list_pending_approvals() if loop is not None else []
+    if loop is not None:
+        for ticket in loop.list_pending_approvals():
+            tid = str(ticket.get("approval_id") or ticket.get("order_id") or "")
+            if tid and tid not in seen_ids:
+                results.append(ticket)
+    return results
 
 
 @router.post("/pending/{approval_id}/approve", dependencies=[Depends(require_api_auth)])
