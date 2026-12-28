@@ -703,14 +703,31 @@ async def test_paper_backend_optional_cost_fields_preserve_defaults() -> None:
 
 
 # ----------------------------------------------------------------------
-# 7. FastAPI Endpoints End-to-End
+# 7. FastAPI Endpoints End-to-End (Trusted Provider Only)
 # ----------------------------------------------------------------------
+
+
+class _StubTrustedProvider:
+    def __init__(self, quotes: dict[str, Quote] | None = None, error: Exception | None = None) -> None:
+        self._quotes = dict(quotes or {})
+        self._error = error
+
+    async def get_quote(self, symbol: str) -> Quote:
+        if self._error is not None:
+            raise self._error
+        q = self._quotes.get(symbol.strip().upper())
+        if q is None:
+            raise LookupError(f"No quote for {symbol}")
+        return q
 
 
 def test_paper_trading_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import nexustrade.web.api.paper_trading as pt_api
 
-    eng = _engine(tmp_path / "api")
+    provider = _StubTrustedProvider(
+        {"AAPL": _fresh_quote("AAPL", 100.0, bid=99.95, ask=100.05, source="yahoo")}
+    )
+    eng = _engine(tmp_path / "api", data_provider=provider)
     monkeypatch.setattr(pt_api, "_paper_engine", lambda: eng)
 
     client = TestClient(app)
@@ -729,21 +746,10 @@ def test_paper_trading_api_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     oid = r_sub.json()["order_id"]
     assert r_sub.json()["status"] == "pending_approval"
 
-    r_app = client.post(
-        f"/paper-trading/orders/{oid}/approve",
-        json={
-            "quote": {
-                "symbol": "AAPL",
-                "bid": 99.95,
-                "ask": 100.05,
-                "last": 100.0,
-                "volume": 50000,
-                "source": "yahoo",
-            }
-        },
-    )
+    r_app = client.post(f"/paper-trading/orders/{oid}/approve", json={})
     assert r_app.status_code == 200
     assert r_app.json()["order"]["status"] == "filled"
+    assert r_app.json()["order"]["provider_source"] == "yahoo"
     assert r_app.json()["paper_only"] is True
 
     assert client.get("/paper-trading/orders").status_code == 200
@@ -754,24 +760,318 @@ def test_paper_trading_api_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert client.get("/paper-trading/performance").json()["fills_total"] == 1
     assert client.get("/paper-trading/audit").status_code == 200
 
-    # Trigger take-profit via process-quote
-    r_tp = client.post(
-        "/paper-trading/process-quote",
-        json={
-            "quote": {
-                "symbol": "AAPL",
-                "bid": 110.0,
-                "ask": 110.1,
-                "last": 110.05,
-                "volume": 50000,
-                "source": "yahoo",
-            }
-        },
-    )
+    # Update trusted provider quote -> trigger take-profit via symbol-only process-quote
+    provider._quotes["AAPL"] = _fresh_quote("AAPL", 110.05, bid=110.0, ask=110.1, source="yahoo")
+    r_tp = client.post("/paper-trading/process-quote", json={"symbol": "AAPL"})
     assert r_tp.status_code == 200
+    assert r_tp.json()["source"] == "yahoo"
     assert len(r_tp.json()["executions"]) == 1
     assert len(client.get("/paper-trading/trades").json()) == 1
 
     r_rec = client.post("/paper-trading/reconcile")
     assert r_rec.status_code == 200
     assert r_rec.json()["reconciled"] is True
+
+
+# ----------------------------------------------------------------------
+# 8. Independent Review Regression Tests
+# ----------------------------------------------------------------------
+
+
+def test_api_rejects_caller_supplied_quotes_and_requires_trusted_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexustrade.runtime.paper_loop as pl_mod
+    import nexustrade.web.api.paper_trading as pt_api
+
+    # Ensure no background runtime loop supplies a fallback provider
+    monkeypatch.setattr(pl_mod, "get_running_loop", lambda: None)
+
+    eng_no_prov = _engine(tmp_path / "no_prov", data_provider=None)
+    monkeypatch.setattr(pt_api, "_paper_engine", lambda: eng_no_prov)
+    client = TestClient(app)
+
+    r_sub = client.post(
+        "/paper-trading/orders",
+        json={
+            "symbol": "AAPL",
+            "side": "buy",
+            "quantity": 10,
+            "reference_price": 100.0,
+            "stop_loss": 95.0,
+        },
+    )
+    assert r_sub.status_code == 200
+    oid = r_sub.json()["order_id"]
+
+    # Fabricated quote injected into /approve MUST be rejected with 422
+    r_bad_approve = client.post(
+        f"/paper-trading/orders/{oid}/approve",
+        json={
+            "quote": {
+                "symbol": "AAPL",
+                "bid": 1.0,
+                "ask": 1.0,
+                "last": 1.0,
+                "volume": 999999,
+                "source": "fake_source",
+            }
+        },
+    )
+    assert r_bad_approve.status_code == 422
+    assert eng_no_prov.get_order(oid).status == PaperOrderStatus.PENDING_APPROVAL  # type: ignore[union-attr]
+    assert eng_no_prov.list_executions() == []
+
+    # Fabricated quote injected into /process-quote MUST be rejected with 422
+    r_bad_proc = client.post(
+        "/paper-trading/process-quote",
+        json={
+            "quote": {
+                "symbol": "AAPL",
+                "bid": 1.0,
+                "ask": 1.0,
+                "last": 1.0,
+                "volume": 999999,
+                "source": "fake_source",
+            }
+        },
+    )
+    assert r_bad_proc.status_code == 422
+
+    # Missing provider MUST fail closed with 503 (no execution)
+    r_no_prov = client.post(f"/paper-trading/orders/{oid}/approve", json={})
+    assert r_no_prov.status_code == 503
+    r_no_prov_proc = client.post("/paper-trading/process-quote", json={"symbol": "AAPL"})
+    assert r_no_prov_proc.status_code == 503
+    assert eng_no_prov.list_executions() == []
+
+    # Unavailable/failing provider MUST fail closed with 502 (no execution)
+    eng_fail = _engine(
+        tmp_path / "fail_prov",
+        data_provider=_StubTrustedProvider(error=ConnectionError("upstream down")),
+    )
+    monkeypatch.setattr(pt_api, "_paper_engine", lambda: eng_fail)
+    o_fail = eng_fail.submit_order_for_approval(
+        symbol="AAPL", side="buy", quantity=10, reference_price=100.0, stop_loss=95.0
+    )
+    r_fail = client.post(f"/paper-trading/orders/{o_fail.order_id}/approve", json={})
+    assert r_fail.status_code == 502
+    assert eng_fail.list_executions() == []
+    assert eng_fail.get_order(o_fail.order_id).status == PaperOrderStatus.PENDING_APPROVAL  # type: ignore[union-attr]
+
+
+def test_resting_order_revalidated_and_reduced_qty_requires_reapproval(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.02,
+            max_position_pct=0.40,
+            max_symbol_exposure_pct=0.40,
+            max_portfolio_risk_pct=0.03,
+            max_total_exposure_pct=0.80,
+            max_open_positions=5,
+        ),
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.0,
+        ),
+    )
+    # Resting limit order wants 200 MSFT @ 100, SL=90 -> risk 2000 (2% of 100k)
+    o_rest = eng.submit_order_for_approval(
+        symbol="MSFT",
+        side="buy",
+        quantity=200,
+        order_type="limit",
+        limit_price=100.0,
+        stop_loss=90.0,
+    )
+    o_open, ex_none = eng.approve_and_execute(o_rest.order_id, quote=_fresh_quote("MSFT", 105.0))
+    assert o_open.status == PaperOrderStatus.OPEN and ex_none is None
+
+    # Separate order consumes 2% of the 3% portfolio risk budget (leaves 1% = 100 MSFT)
+    o_other = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=200,
+        reference_price=100.0,
+        stop_loss=90.0,
+    )
+    eng.approve_and_execute(o_other.order_id, quote=_fresh_quote("AAPL", 100.0))
+
+    # Now resting MSFT order becomes marketable -> must NOT silently fill 200 or 100; requires re-approval!
+    execs = eng.process_quote("MSFT", _fresh_quote("MSFT", 100.0))
+    assert execs == []
+    o_after = eng.get_order(o_rest.order_id)
+    assert o_after is not None
+    assert o_after.status == PaperOrderStatus.PENDING_APPROVAL
+    assert o_after.reapproval_required is True
+    assert o_after.remaining_qty == pytest.approx(100.0)
+    assert o_after.filled_qty == 0.0
+
+    # Explicit re-approval at reduced qty executes cleanly
+    o_done, ex_done = eng.approve_and_execute(o_rest.order_id, quote=_fresh_quote("MSFT", 100.0))
+    assert o_done.status == PaperOrderStatus.FILLED
+    assert ex_done is not None and ex_done.filled_qty == pytest.approx(100.0)
+
+
+def test_partial_fill_revalidated_before_next_fill_and_rejection_blocks(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        initial_cash=100_000.0,
+        risk_config=PortfolioRiskConfig(
+            risk_per_trade_pct=0.02,
+            max_position_pct=0.40,
+            max_symbol_exposure_pct=0.40,
+            max_portfolio_risk_pct=0.03,
+            max_total_exposure_pct=0.80,
+            max_open_positions=5,
+        ),
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.0,
+        ),
+    )
+    o_part = eng.submit_order_for_approval(
+        symbol="MSFT",
+        side="buy",
+        quantity=200,
+        order_type="limit",
+        limit_price=100.0,
+        stop_loss=90.0,
+    )
+    o_open, _ = eng.approve_and_execute(o_part.order_id, quote=_fresh_quote("MSFT", 105.0))
+    assert o_open.status == PaperOrderStatus.OPEN
+
+    # First partial fill executes 100 shares (1% stop-risk used)
+    ex1 = eng.process_quote("MSFT", _fresh_quote("MSFT", 100.0), max_fill_qty=100.0)
+    assert len(ex1) == 1 and ex1[0].filled_qty == pytest.approx(100.0)
+    assert eng.get_order(o_part.order_id).status == PaperOrderStatus.PARTIALLY_FILLED  # type: ignore[union-attr]
+
+    # Another symbol exhausts the remaining 2% portfolio stop-risk budget (total open risk = 3%)
+    o_other = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=200,
+        reference_price=100.0,
+        stop_loss=90.0,
+    )
+    eng.approve_and_execute(o_other.order_id, quote=_fresh_quote("AAPL", 100.0))
+
+    # Next fill on the partially filled MSFT order MUST be rejected by fresh risk check!
+    ex2 = eng.process_quote("MSFT", _fresh_quote("MSFT", 99.5))
+    assert ex2 == []
+    o_rejected = eng.get_order(o_part.order_id)
+    assert o_rejected is not None
+    assert o_rejected.status == PaperOrderStatus.REJECTED
+    assert o_rejected.filled_qty == pytest.approx(100.0)
+    assert "revalidation rejected" in (o_rejected.rejection_reason or "").lower()
+
+
+def test_circuit_breaker_blocks_resting_entries_but_allows_protective_exits(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.0,
+        ),
+    )
+    # Open a protected long position on AAPL
+    o_entry = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=50,
+        reference_price=100.0,
+        stop_loss=95.0,
+        take_profit=110.0,
+    )
+    eng.approve_and_execute(o_entry.order_id, quote=_fresh_quote("AAPL", 100.0))
+
+    # Approve a resting stop entry on MSFT before circuit breaker trips
+    o_rest = eng.submit_order_for_approval(
+        symbol="MSFT",
+        side="buy",
+        quantity=10,
+        order_type="stop",
+        stop_price=200.0,
+        stop_loss=190.0,
+    )
+    eng.approve_and_execute(o_rest.order_id, quote=_fresh_quote("MSFT", 195.0))
+    assert eng.get_order(o_rest.order_id).status == PaperOrderStatus.OPEN  # type: ignore[union-attr]
+
+    # Trip circuit breaker
+    eng.risk_manager.circuit_breaker._trigger("Daily loss limit hit")
+    assert eng.get_portfolio_state().circuit_breaker_active is True
+
+    # Resting MSFT stop order triggers via quote AND via bar -> MUST be rejected (blocked)
+    ex_msft = eng.process_quote("MSFT", _fresh_quote("MSFT", 205.0))
+    assert ex_msft == []
+    assert eng.get_order(o_rest.order_id).status == PaperOrderStatus.REJECTED  # type: ignore[union-attr]
+
+    # Protective AAPL stop-loss MUST STILL execute despite active circuit breaker!
+    ex_aapl = eng.process_quote("AAPL", _fresh_quote("AAPL", 94.0))
+    assert len(ex_aapl) == 1
+    assert ex_aapl[0].exit_reason == "stop_loss"
+    assert eng.list_positions() == []
+    assert eng.reconcile_portfolio().reconciled is True
+
+
+def test_bar_resting_entry_blocked_by_circuit_breaker_while_stop_exits_work(tmp_path: Path) -> None:
+    eng = _engine(
+        tmp_path,
+        cost_model=PaperCostModel(
+            commission_pct=0.0,
+            exchange_fee_pct=0.0,
+            tax_pct=0.0,
+            spread_pct=0.0,
+            slippage_pct=0.0,
+        ),
+    )
+    o_pos = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=50,
+        reference_price=100.0,
+        stop_loss=95.0,
+        take_profit=110.0,
+    )
+    eng.approve_and_execute(o_pos.order_id, quote=_fresh_quote("AAPL", 100.0))
+
+    o_lim = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=20,
+        order_type="limit",
+        limit_price=98.0,
+        stop_loss=92.0,
+    )
+    eng.approve_and_execute(o_lim.order_id, quote=_fresh_quote("AAPL", 100.0))
+
+    eng.risk_manager.circuit_breaker._trigger("Manual halt")
+
+    bar = OHLCV(
+        timestamp=_utc_now(),
+        open=99.0,
+        high=100.0,
+        low=94.0,
+        close=94.5,
+        volume=10_000.0,
+        symbol="AAPL",
+        timeframe="1d",
+        source="yahoo",
+    )
+    execs = eng.process_bar(bar)
+    # Only the protective stop-loss exit should execute; resting limit entry is rejected!
+    assert len(execs) == 1
+    assert execs[0].exit_reason == "stop_loss"
+    assert eng.get_order(o_lim.order_id).status == PaperOrderStatus.REJECTED  # type: ignore[union-attr]
+    assert eng.list_positions() == []

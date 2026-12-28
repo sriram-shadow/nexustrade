@@ -6,14 +6,13 @@ and deterministic Phase 9 risk revalidation. No live broker orders are ever plac
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from nexustrade.core.models import Quote
 from nexustrade.paper_trading import (
     PaperOrderStatus,
     PaperTargetLeg,
@@ -39,6 +38,25 @@ def _paper_engine() -> RealisticPaperTradingEngine:
             decision_store=RiskDecisionStore(base_dir / "risk_decisions.sqlite3"),
         )
     return _ENGINE
+
+
+def _trusted_data_provider(engine: RealisticPaperTradingEngine) -> Any:
+    """Resolve the trusted market-data provider from the active runtime DataRouter.
+
+    Never accepts caller-supplied prices, timestamps, or provider names.
+    Fails closed (HTTP 503) if no trusted provider is configured.
+    """
+    from nexustrade.runtime.paper_loop import get_running_loop
+
+    loop = get_running_loop()
+    if loop is not None and getattr(loop, "data_provider", None) is not None:
+        return loop.data_provider
+    if engine.data_provider is not None:
+        return engine.data_provider
+    raise HTTPException(
+        503,
+        "No trusted market-data provider is configured; initialize the market-data runtime before executing orders.",
+    )
 
 
 class SubmitPaperOrderRequest(BaseModel):
@@ -67,34 +85,11 @@ class SubmitPaperOrderRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class QuotePayload(BaseModel):
-    symbol: str
-    bid: float = 0.0
-    ask: float = 0.0
-    last: float
-    volume: float = 0.0
-    timestamp: datetime | None = None
-    source: str
-
-    def to_quote(self) -> Quote:
-        ts = self.timestamp or datetime.now(UTC)
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=UTC)
-        else:
-            ts = ts.astimezone(UTC)
-        return Quote(
-            symbol=self.symbol.strip().upper(),
-            bid=self.bid,
-            ask=self.ask,
-            last=self.last,
-            volume=self.volume,
-            timestamp=ts,
-            source=self.source,
-        )
-
-
 class ApprovePaperOrderRequest(BaseModel):
-    quote: QuotePayload | None = None
+    """Approval request body — strictly forbids caller-supplied market quote data."""
+
+    model_config = ConfigDict(extra="forbid")
+
     max_fill_qty: float | None = Field(default=None, gt=0)
     idempotency_key: str | None = None
 
@@ -104,7 +99,11 @@ class CancelPaperOrderRequest(BaseModel):
 
 
 class ProcessQuoteRequest(BaseModel):
-    quote: QuotePayload
+    """Trigger quote processing using the trusted provider for *symbol* only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str
     max_fill_qty: float | None = Field(default=None, gt=0)
 
 
@@ -124,14 +123,15 @@ async def approve_paper_order(
     order_id: str,
     payload: ApprovePaperOrderRequest | None = None,
 ) -> dict[str, Any]:
-    """Explicitly approve a pending paper order after fresh Phase 9 risk revalidation."""
+    """Explicitly approve a pending paper order using trusted provider data and fresh Phase 9 risk checks."""
     engine = _paper_engine()
+    provider = _trusted_data_provider(engine)
     req = payload or ApprovePaperOrderRequest()
-    quote = req.quote.to_quote() if req.quote is not None else None
     try:
         order, execution = await engine.approve_and_execute_async(
             order_id,
-            quote=quote,
+            quote=None,
+            data_provider=provider,
             max_fill_qty=req.max_fill_qty,
             idempotency_key=req.idempotency_key,
         )
@@ -140,7 +140,9 @@ async def approve_paper_order(
         code = 404 if "not found" in msg.lower() else 400
         raise HTTPException(code, msg) from exc
     except RuntimeError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        msg = str(exc)
+        code = 502 if "provider failure" in msg.lower() else 409
+        raise HTTPException(code, msg) from exc
 
     return {
         "order": order.model_dump(mode="json"),
@@ -267,15 +269,26 @@ async def list_paper_audit(
 
 @router.post("/process-quote")
 async def process_paper_quote(payload: ProcessQuoteRequest) -> dict[str, Any]:
+    """Fetch a fresh quote from the trusted market-data provider and process orders/exits."""
     engine = _paper_engine()
-    q = payload.quote.to_quote()
+    provider = _trusted_data_provider(engine)
+    sym = payload.symbol.strip().upper()
+    if not sym:
+        raise HTTPException(400, "symbol must not be empty")
     try:
-        executions = engine.process_quote(q.symbol, q, max_fill_qty=payload.max_fill_qty)
+        quote, executions = await engine.process_symbol_from_provider_async(
+            sym,
+            data_provider=provider,
+            max_fill_qty=payload.max_fill_qty,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return {
-        "symbol": q.symbol,
-        "source": q.source,
+        "symbol": quote.symbol,
+        "source": quote.source,
+        "quote_timestamp": quote.timestamp.isoformat(),
         "executions": [e.model_dump(mode="json") for e in executions],
     }
 

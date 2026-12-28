@@ -19,6 +19,7 @@ import asyncio
 import inspect
 import logging
 import math
+import threading
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -149,6 +150,7 @@ class RealisticPaperTradingEngine:
         self._closed_trades: list[ClosedPaperTradeRecord] = []
         self._audit: list[PaperAuditEvent] = []
         self._idempotency_keys: set[str] = set()
+        self._exec_lock = threading.RLock()
         self._counters: dict[str, int] = {
             "orders_submitted": 0,
             "orders_approved": 0,
@@ -411,8 +413,19 @@ class RealisticPaperTradingEngine:
 
         return quote
 
-    def _fetch_provider_quote(self, symbol: str, *, as_of: datetime | None = None) -> Quote:
-        if self._data_provider is None:
+    @property
+    def data_provider(self) -> Any | None:
+        return self._data_provider
+
+    def _fetch_provider_quote(
+        self,
+        symbol: str,
+        *,
+        as_of: datetime | None = None,
+        data_provider: Any | None = None,
+    ) -> Quote:
+        provider = data_provider if data_provider is not None else self._data_provider
+        if provider is None:
             self._counters["provider_failures_count"] += 1
             self._persist_account()
             self._audit_event(
@@ -423,7 +436,7 @@ class RealisticPaperTradingEngine:
             )
             raise RuntimeError(f"No live market-data provider configured for {symbol}.")
 
-        getter = getattr(self._data_provider, "get_quote", None)
+        getter = getattr(provider, "get_quote", None)
         if getter is None:
             raise RuntimeError("Configured data_provider does not expose get_quote().")
 
@@ -437,7 +450,7 @@ class RealisticPaperTradingEngine:
                 else:
                     raise RuntimeError(
                         "Cannot synchronously await async data_provider.get_quote() inside an active event loop; "
-                        "use approve_and_execute_async() or pass a validated Quote."
+                        "use approve_and_execute_async() or process_symbol_from_provider_async()."
                     )
         except Exception as exc:
             self._counters["provider_failures_count"] += 1
@@ -452,8 +465,15 @@ class RealisticPaperTradingEngine:
 
         return self.validate_quote(raw, expected_symbol=symbol, as_of=as_of)
 
-    async def _fetch_provider_quote_async(self, symbol: str, *, as_of: datetime | None = None) -> Quote:
-        if self._data_provider is None:
+    async def _fetch_provider_quote_async(
+        self,
+        symbol: str,
+        *,
+        as_of: datetime | None = None,
+        data_provider: Any | None = None,
+    ) -> Quote:
+        provider = data_provider if data_provider is not None else self._data_provider
+        if provider is None:
             self._counters["provider_failures_count"] += 1
             self._persist_account()
             self._audit_event(
@@ -464,7 +484,7 @@ class RealisticPaperTradingEngine:
             )
             raise RuntimeError(f"No live market-data provider configured for {symbol}.")
 
-        getter = getattr(self._data_provider, "get_quote", None)
+        getter = getattr(provider, "get_quote", None)
         if getter is None:
             raise RuntimeError("Configured data_provider does not expose get_quote().")
         try:
@@ -1039,69 +1059,20 @@ class RealisticPaperTradingEngine:
     # Manual Approval & Revalidation Gate
     # ------------------------------------------------------------------
 
-    def approve_and_execute(
+    def _revalidate_order_risk_or_block(
         self,
-        order_id: str,
+        order: PaperOrderRecord,
+        quote: Quote,
         *,
-        quote: Quote | None = None,
-        max_fill_qty: float | None = None,
-        idempotency_key: str | None = None,
-        as_of: datetime | None = None,
-    ) -> tuple[PaperOrderRecord, PaperExecutionRecord | None]:
-        """Manually approve a pending order, revalidate Phase 9 risk, and fill if marketable."""
-        now = _to_utc(as_of or datetime.now(UTC))
-        order = self._orders.get(order_id)
-        if order is None:
-            raise ValueError(f"Paper order {order_id!r} not found.")
+        entry_price: float | None = None,
+        now: datetime,
+        context_label: str,
+    ) -> PortfolioRiskDecision:
+        """Revalidate an order against a fresh portfolio snapshot and Phase 9 risk controls.
 
-        if idempotency_key:
-            already = (
-                idempotency_key in self._idempotency_keys
-                or (self._store is not None and self._store.lookup_idempotency_key(idempotency_key) is not None)
-            )
-            if already:
-                self._audit_event(
-                    "duplicate_ignored",
-                    f"Duplicate approval/execution request ignored for idempotency_key={idempotency_key}.",
-                    level="warn",
-                    symbol=order.symbol,
-                    order_id=order_id,
-                )
-                return order, None
-
-        if order.status in _TERMINAL_ORDER_STATUSES:
-            raise ValueError(
-                f"Cannot approve order {order_id}: already in terminal status '{order.status.value}'."
-            )
-        if order.status != PaperOrderStatus.PENDING_APPROVAL:
-            raise ValueError(
-                f"Order {order_id} is already approved/active (status='{order.status.value}')."
-            )
-
-        if order.expires_at is not None and now >= _to_utc(order.expires_at):
-            order.status = PaperOrderStatus.EXPIRED
-            order.updated_at = now
-            order.rejection_reason = "Order expired before manual approval."
-            self._counters["orders_expired"] += 1
-            self._save_order(order)
-            self._persist_account()
-            self._audit_event(
-                "order_expired",
-                f"Order {order_id} expired before approval.",
-                level="warn",
-                symbol=order.symbol,
-                order_id=order_id,
-            )
-            raise ValueError(order.rejection_reason)
-
-        # Obtain & validate fresh market quote (fail closed on outage/stale/inverted!)
-        val_quote = (
-            self.validate_quote(quote, expected_symbol=order.symbol, as_of=now)
-            if quote is not None
-            else self._fetch_provider_quote(order.symbol, as_of=now)
-        )
-
-        # Revalidate Phase 9 deterministic risk against fresh portfolio snapshot
+        Updates the order and raises RuntimeError if REJECTED, NEEDS_REVIEW, or if
+        safe remaining quantity decreased (forcing explicit manual re-approval).
+        """
         constraints = self._build_constraints(
             market=order.market,
             is_fno=order.is_fno,
@@ -1110,11 +1081,25 @@ class RealisticPaperTradingEngine:
             tick_size=order.metadata.get("tick_size"),
             shortable=order.metadata.get("shortable"),
         )
+        if entry_price is not None and _is_pos_finite(entry_price):
+            eff_entry = float(entry_price)
+        elif order.plan_id:
+            eff_entry = order.reference_price
+        elif order.order_type in ("limit", "stop_limit") and order.limit_price is not None:
+            # Worst-case fillable price for a limit order cannot exceed limit_price on BUY
+            # or fall below limit_price on SELL; still detects adverse gaps past stop_loss.
+            eff_entry = (
+                min(float(order.limit_price), float(quote.last))
+                if order.side == "buy"
+                else max(float(order.limit_price), float(quote.last))
+            )
+        else:
+            eff_entry = float(quote.last)
         decision, _ = self._evaluate_risk_for_order(
             symbol=order.symbol,
             market=order.market,
             side=order.side,
-            entry_price=order.reference_price if order.plan_id else float(val_quote.last),
+            entry_price=eff_entry,
             stop_loss=order.stop_loss,
             take_profit=order.take_profit,
             plan_id=order.plan_id,
@@ -1130,7 +1115,7 @@ class RealisticPaperTradingEngine:
                 else decision.summary
             )
             order.status = PaperOrderStatus.REJECTED
-            order.rejection_reason = f"Final-approval revalidation rejected: {reason}"
+            order.rejection_reason = f"{context_label} revalidation rejected: {reason}"
             order.risk_decision_id = decision.decision_id
             order.remaining_qty = 0.0
             order.reapproval_required = False
@@ -1139,11 +1124,12 @@ class RealisticPaperTradingEngine:
             self._save_order(order)
             self._persist_account()
             self._audit_event(
-                "approval_rejected",
+                "risk_revalidation_rejected",
                 order.rejection_reason,
                 level="warn",
                 symbol=order.symbol,
-                order_id=order_id,
+                order_id=order.order_id,
+                metadata={"context": context_label, "risk_decision_id": decision.decision_id},
             )
             raise RuntimeError(order.rejection_reason)
 
@@ -1158,66 +1144,146 @@ class RealisticPaperTradingEngine:
             order.updated_at = now
             order.metadata["previous_requested_qty"] = old_qty
             self._save_order(order)
+            self._persist_account()
             self._audit_event(
                 "reapproval_required",
                 (
-                    f"Risk-approved quantity decreased from {old_qty} to "
+                    f"{context_label}: risk-approved quantity decreased from {old_qty} to "
                     f"{decision.approved_quantity} for {order.symbol}; explicit re-approval required."
                 ),
                 level="warn",
                 symbol=order.symbol,
-                order_id=order_id,
+                order_id=order.order_id,
+                metadata={"context": context_label, "risk_decision_id": decision.decision_id},
             )
             raise RuntimeError(
                 f"Safe quantity decreased from {old_qty} to {decision.approved_quantity}; "
                 "explicit re-approval of the updated quantity is required."
             )
 
-        # Approved!
-        order.approval_id = f"apr_{uuid.uuid4().hex[:12]}"
-        order.risk_decision_id = decision.decision_id
-        order.reapproval_required = False
-        order.provider_source = val_quote.source
-        order.quote_timestamp = _to_utc(val_quote.timestamp).isoformat()
-        order.updated_at = now
-        order.status = PaperOrderStatus.OPEN
-        self._counters["orders_approved"] += 1
-        self._save_order(order)
-        self._audit_event(
-            "order_approved",
-            f"Manually approved {order.side.upper()} {order.remaining_qty} {order.symbol} (approval_id={order.approval_id}).",
-            symbol=order.symbol,
-            order_id=order_id,
-        )
+        return decision
 
-        execution: PaperExecutionRecord | None = None
-        if self._is_order_marketable(order, val_quote):
-            execution = self._execute_order_fill(
+    def approve_and_execute(
+        self,
+        order_id: str,
+        *,
+        quote: Quote | None = None,
+        data_provider: Any | None = None,
+        max_fill_qty: float | None = None,
+        idempotency_key: str | None = None,
+        as_of: datetime | None = None,
+    ) -> tuple[PaperOrderRecord, PaperExecutionRecord | None]:
+        """Manually approve a pending order, revalidate Phase 9 risk, and fill if marketable."""
+        with self._exec_lock:
+            now = _to_utc(as_of or datetime.now(UTC))
+            order = self._orders.get(order_id)
+            if order is None:
+                raise ValueError(f"Paper order {order_id!r} not found.")
+
+            if idempotency_key:
+                already = (
+                    idempotency_key in self._idempotency_keys
+                    or (self._store is not None and self._store.lookup_idempotency_key(idempotency_key) is not None)
+                )
+                if already:
+                    self._audit_event(
+                        "duplicate_ignored",
+                        f"Duplicate approval/execution request ignored for idempotency_key={idempotency_key}.",
+                        level="warn",
+                        symbol=order.symbol,
+                        order_id=order_id,
+                    )
+                    return order, None
+
+            if order.status in _TERMINAL_ORDER_STATUSES:
+                raise ValueError(
+                    f"Cannot approve order {order_id}: already in terminal status '{order.status.value}'."
+                )
+            if order.status != PaperOrderStatus.PENDING_APPROVAL:
+                raise ValueError(
+                    f"Order {order_id} is already approved/active (status='{order.status.value}')."
+                )
+
+            if order.expires_at is not None and now >= _to_utc(order.expires_at):
+                order.status = PaperOrderStatus.EXPIRED
+                order.updated_at = now
+                order.rejection_reason = "Order expired before manual approval."
+                self._counters["orders_expired"] += 1
+                self._save_order(order)
+                self._persist_account()
+                self._audit_event(
+                    "order_expired",
+                    f"Order {order_id} expired before approval.",
+                    level="warn",
+                    symbol=order.symbol,
+                    order_id=order_id,
+                )
+                raise ValueError(order.rejection_reason)
+
+            # Obtain & validate fresh market quote (fail closed on outage/stale/inverted!)
+            val_quote = (
+                self.validate_quote(quote, expected_symbol=order.symbol, as_of=now)
+                if quote is not None
+                else self._fetch_provider_quote(
+                    order.symbol, as_of=now, data_provider=data_provider
+                )
+            )
+
+            # Revalidate Phase 9 deterministic risk against fresh portfolio snapshot
+            decision = self._revalidate_order_risk_or_block(
                 order,
                 val_quote,
-                max_fill_qty=max_fill_qty,
-                as_of=now,
-                idempotency_key=idempotency_key,
+                now=now,
+                context_label="Final-approval",
             )
-        else:
-            if idempotency_key:
-                self._idempotency_keys.add(idempotency_key)
-                if self._store:
-                    self._store.register_idempotency_key(idempotency_key, order_id)
-            self._persist_account()
 
-        return order, execution
+            # Approved!
+            order.approval_id = f"apr_{uuid.uuid4().hex[:12]}"
+            order.risk_decision_id = decision.decision_id
+            order.reapproval_required = False
+            order.provider_source = val_quote.source
+            order.quote_timestamp = _to_utc(val_quote.timestamp).isoformat()
+            order.updated_at = now
+            order.status = PaperOrderStatus.OPEN if order.filled_qty <= 0 else PaperOrderStatus.PARTIALLY_FILLED
+            self._counters["orders_approved"] += 1
+            self._save_order(order)
+            self._audit_event(
+                "order_approved",
+                f"Manually approved {order.side.upper()} {order.remaining_qty} {order.symbol} (approval_id={order.approval_id}).",
+                symbol=order.symbol,
+                order_id=order_id,
+            )
+
+            execution: PaperExecutionRecord | None = None
+            if self._is_order_marketable(order, val_quote):
+                execution = self._execute_order_fill(
+                    order,
+                    val_quote,
+                    max_fill_qty=max_fill_qty,
+                    as_of=now,
+                    idempotency_key=idempotency_key,
+                    revalidate_risk=False,
+                )
+            else:
+                if idempotency_key:
+                    self._idempotency_keys.add(idempotency_key)
+                    if self._store:
+                        self._store.register_idempotency_key(idempotency_key, order_id)
+                self._persist_account()
+
+            return order, execution
 
     async def approve_and_execute_async(
         self,
         order_id: str,
         *,
         quote: Quote | None = None,
+        data_provider: Any | None = None,
         max_fill_qty: float | None = None,
         idempotency_key: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[PaperOrderRecord, PaperExecutionRecord | None]:
-        """Async wrapper that safely awaits async data_provider.get_quote()."""
+        """Async wrapper that safely awaits trusted data_provider.get_quote()."""
         now = _to_utc(as_of or datetime.now(UTC))
         order = self._orders.get(order_id)
         if order is None:
@@ -1225,7 +1291,9 @@ class RealisticPaperTradingEngine:
         val_quote = (
             self.validate_quote(quote, expected_symbol=order.symbol, as_of=now)
             if quote is not None
-            else await self._fetch_provider_quote_async(order.symbol, as_of=now)
+            else await self._fetch_provider_quote_async(
+                order.symbol, as_of=now, data_provider=data_provider
+            )
         )
         return self.approve_and_execute(
             order_id,
@@ -1234,6 +1302,30 @@ class RealisticPaperTradingEngine:
             idempotency_key=idempotency_key,
             as_of=now,
         )
+
+    async def process_symbol_from_provider_async(
+        self,
+        symbol: str,
+        *,
+        data_provider: Any | None = None,
+        max_fill_qty: float | None = None,
+        as_of: datetime | None = None,
+    ) -> tuple[Quote, list[PaperExecutionRecord]]:
+        """Fetch a fresh quote from a trusted provider and process resting orders/exits."""
+        now = _to_utc(as_of or datetime.now(UTC))
+        sym_u = symbol.strip().upper()
+        if not sym_u:
+            raise ValueError("symbol must be non-empty.")
+        val_quote = await self._fetch_provider_quote_async(
+            sym_u, as_of=now, data_provider=data_provider
+        )
+        executions = self.process_quote(
+            sym_u,
+            val_quote,
+            max_fill_qty=max_fill_qty,
+            as_of=now,
+        )
+        return val_quote, executions
 
     def _is_order_marketable(
         self,
@@ -1314,19 +1406,58 @@ class RealisticPaperTradingEngine:
         gap_open_price: float | None = None,
         as_of: datetime | None = None,
         idempotency_key: str | None = None,
+        revalidate_risk: bool = True,
+        context_label: str = "Pre-fill",
         simulation_note: str = "Simulated paper fill (no real broker order).",
     ) -> PaperExecutionRecord | None:
-        now = _to_utc(as_of or datetime.now(UTC))
-        fill_qty = self._determine_fill_qty(order, quote, max_fill_qty=max_fill_qty)
-        if fill_qty <= 0.0:
-            self._audit_event(
-                "fill_skipped",
-                f"Available liquidity yielded 0 fill qty for {order.symbol}; order remains open.",
-                level="warn",
-                symbol=order.symbol,
-                order_id=order.order_id,
+        with self._exec_lock:
+            now = _to_utc(as_of or datetime.now(UTC))
+            if order.status in _TERMINAL_ORDER_STATUSES or order.status == PaperOrderStatus.PENDING_APPROVAL:
+                raise RuntimeError(
+                    f"Order {order.order_id} is not eligible for execution (status='{order.status.value}')."
+                )
+
+            if revalidate_risk:
+                self._revalidate_order_risk_or_block(
+                    order,
+                    quote,
+                    entry_price=gap_open_price,
+                    now=now,
+                    context_label=context_label,
+                )
+
+            fill_qty = self._determine_fill_qty(order, quote, max_fill_qty=max_fill_qty)
+            if fill_qty <= 0.0:
+                self._audit_event(
+                    "fill_skipped",
+                    f"Available liquidity yielded 0 fill qty for {order.symbol}; order remains open.",
+                    level="warn",
+                    symbol=order.symbol,
+                    order_id=order.order_id,
+                )
+                return None
+
+            return self._execute_order_fill_locked(
+                order,
+                quote,
+                fill_qty=fill_qty,
+                gap_open_price=gap_open_price,
+                now=now,
+                idempotency_key=idempotency_key,
+                simulation_note=simulation_note,
             )
-            return None
+
+    def _execute_order_fill_locked(
+        self,
+        order: PaperOrderRecord,
+        quote: Quote,
+        *,
+        fill_qty: float,
+        gap_open_price: float | None = None,
+        now: datetime,
+        idempotency_key: str | None = None,
+        simulation_note: str = "Simulated paper fill (no real broker order).",
+    ) -> PaperExecutionRecord:
 
         sym_u = order.symbol.strip().upper()
         old_pos = self._positions.get(sym_u)
@@ -1910,14 +2041,30 @@ class RealisticPaperTradingEngine:
         max_fill_qty: float | None = None,
         as_of: datetime | None = None,
     ) -> list[PaperExecutionRecord]:
-        """Validate quote, trigger eligible resting orders, mark positions, and execute SL/TP exits."""
+        """Validate quote, trigger eligible resting orders with fresh risk checks, and execute SL/TP exits."""
+        with self._exec_lock:
+            return self._process_quote_locked(
+                symbol,
+                quote,
+                max_fill_qty=max_fill_qty,
+                as_of=as_of,
+            )
+
+    def _process_quote_locked(
+        self,
+        symbol: str,
+        quote: Quote,
+        *,
+        max_fill_qty: float | None = None,
+        as_of: datetime | None = None,
+    ) -> list[PaperExecutionRecord]:
         now = _to_utc(as_of or datetime.now(UTC))
         sym_u = symbol.strip().upper()
         val_quote = self.validate_quote(quote, expected_symbol=sym_u, as_of=now)
         self.expire_stale_orders(as_of=now)
         executions: list[PaperExecutionRecord] = []
 
-        # 1. Trigger eligible resting approved orders
+        # 1. Trigger eligible resting approved orders (revalidating Phase 9 risk before EVERY fill)
         for order in list(self._orders.values()):
             if order.symbol.upper() != sym_u:
                 continue
@@ -1930,6 +2077,8 @@ class RealisticPaperTradingEngine:
                         val_quote,
                         max_fill_qty=max_fill_qty,
                         as_of=now,
+                        revalidate_risk=True,
+                        context_label="Resting-order quote fill",
                     )
                     if ex is not None:
                         executions.append(ex)
@@ -2024,10 +2173,19 @@ class RealisticPaperTradingEngine:
         *,
         max_fill_qty: float | None = None,
     ) -> list[PaperExecutionRecord]:
-        """Process one closed OHLCV bar with gap-through fills and conservative stop-first rules.
+        """Process one closed OHLCV bar with gap-through fills, fresh risk checks, and stop-first rules.
 
         Documents OHLCV limitations explicitly on every generated execution record.
         """
+        with self._exec_lock:
+            return self._process_bar_locked(bar, max_fill_qty=max_fill_qty)
+
+    def _process_bar_locked(
+        self,
+        bar: OHLCV,
+        *,
+        max_fill_qty: float | None = None,
+    ) -> list[PaperExecutionRecord]:
         for name, val in (
             ("open", bar.open),
             ("high", bar.high),
@@ -2083,6 +2241,8 @@ class RealisticPaperTradingEngine:
                         max_fill_qty=max_fill_qty,
                         gap_open_price=gap_px,
                         as_of=bar_ts,
+                        revalidate_risk=True,
+                        context_label="Resting-order bar fill",
                         simulation_note=OHLCV_FILL_LIMITATION_NOTE,
                     )
                     if ex is not None:
