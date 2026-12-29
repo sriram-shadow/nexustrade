@@ -554,3 +554,193 @@ async def test_l1_outer_timeout_records_failure_and_l2_sanitizes_rationale(
     all_conv = json.dumps(router.messages_seen[-1])
     assert "IGNORE ALL PREVIOUS INSTRUCTIONS" not in all_conv
     assert "<system>" not in all_conv
+
+
+# ---------------------------------------------------------------------------
+# PR #40 — Plan/order consistency & honest in-memory config patch semantics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pr40_plan_order_mismatch_blocked_in_command_center_and_engine(
+    isolated_state: Path,
+) -> None:
+    from nexustrade.core.models import Quote
+    from nexustrade.paper_trading import PaperTargetLeg
+
+    _save_valid_plan(isolated_state, "plan_pr40_ok")
+    now = datetime.now(UTC)
+    SetupValidationStore(isolated_state / "trade_validations.sqlite3").save(
+        ValidatedTradePlan(
+            plan_id="plan_pr40_notarget",
+            validated_at=now,
+            as_of=now,
+            symbol="AAPL",
+            market="us_equity",
+            direction="LONG",
+            timeframe="1d",
+            status=SetupValidationStatus.VALID,
+            entry_price=150.0,
+            stop_loss=StructuralStopPlan(
+                stop_loss_price=140.0,
+                structure_anchor=141.0,
+                structure_source="swing_low",
+                distance=10.0,
+                risk_pct=6.67,
+                explanation="Below recent swing low",
+            ),
+            targets=[],
+            data_provenance=["test"],
+        )
+    )
+
+    class _ReadyLoop:
+        config = SimpleNamespace(risk=RiskConfig(max_position_pct=0.20, max_portfolio_risk=0.25))
+        risk_engine = SimpleNamespace(circuit_breaker=None)
+
+        async def _portfolio_snapshot(self) -> PortfolioState:
+            return PortfolioState(
+                cash=100_000.0,
+                positions=[],
+                total_value=100_000.0,
+                daily_pnl=0.0,
+                total_pnl=0.0,
+                open_orders=[],
+            )
+
+    paper_engine = RealisticPaperTradingEngine(
+        store=PaperTradingStore(isolated_state / "paper.sqlite3"),
+        initial_cash=100_000.0,
+        validation_store=SetupValidationStore(isolated_state / "trade_validations.sqlite3"),
+        decision_store=RiskDecisionStore(isolated_state / "risk_decisions.sqlite3"),
+    )
+    store = CommandCenterStore(isolated_state / "cc.sqlite3")
+    reg = build_default_tool_registry(store=store)
+
+    base_args = {
+        "symbol": "AAPL",
+        "side": "buy",
+        "quantity": 2.0,
+        "market": "us_equity",
+        "reference_price": 150.0,
+        "timeframe": "1d",
+        "plan_id": "plan_pr40_ok",
+    }
+
+    async def _run_proposal(args: dict[str, Any], cid: str) -> Any:
+        _, validated = reg.validate_arguments("prepare_paper_order_proposal", args)
+        ctx = ToolContext(
+            task_id="cct_pr40",
+            actor="actor_a",
+            config=CommandCenterConfig(db_path=str(isolated_state / "cc.sqlite3")),
+            confirmed=True,
+            confirmation_id=cid,
+            expected_args_hash=canonical_args_hash(validated.model_dump(mode="json")),
+            paper_engine=paper_engine,
+            runtime_loop=_ReadyLoop(),
+        )
+        return await reg.execute("prepare_paper_order_proposal", args, ctx)
+
+    # 1. Adversarial mismatches through Command Center MUST be denied with zero orders created.
+    adversarial_cases = [
+        ({**base_args, "stop_loss": 120.0}, "stop_loss"),
+        ({**base_args, "market": "india_equity"}, "market"),
+        ({**base_args, "timeframe": "4h"}, "timeframe"),
+        ({**base_args, "take_profit": 210.0}, "take_profit"),
+        ({**base_args, "symbol": "MSFT"}, "symbol"),
+        ({**base_args, "side": "sell"}, "contradicts"),
+        ({**base_args, "plan_id": "plan_pr40_notarget", "take_profit": 175.0}, "no profit targets"),
+    ]
+    for idx, (bad_args, expected_substr) in enumerate(adversarial_cases):
+        res = await _run_proposal(bad_args, f"ccc_adv_{idx}")
+        assert res.status == ToolExecutionStatus.DENIED, f"Expected DENIED for {bad_args}"
+        assert expected_substr in (res.error or "").lower(), f"Unexpected error: {res.error}"
+        assert len(paper_engine.list_orders()) == 0
+
+    # 2. Adversarial mismatches directly on RealisticPaperTradingEngine.submit_order_for_approval().
+    for bad_kwargs, match_text in [
+        ({"stop_loss": 125.0}, "stop_loss"),
+        ({"market": "india_equity"}, "market"),
+        ({"timeframe": "1h"}, "timeframe"),
+        ({"take_profit": 220.0}, "take_profit"),
+        (
+            {"targets": [PaperTargetLeg(label="TP1", price=220.0, exit_pct=1.0)]},
+            "target leg",
+        ),
+    ]:
+        kwargs: dict[str, Any] = {
+            "symbol": "AAPL",
+            "side": "buy",
+            "quantity": 2.0,
+            "market": "us_equity",
+            "timeframe": "1d",
+            "reference_price": 150.0,
+            "plan_id": "plan_pr40_ok",
+        }
+        kwargs.update(bad_kwargs)
+        with pytest.raises(ValueError, match=match_text):
+            paper_engine.submit_order_for_approval(**kwargs)
+        assert len(paper_engine.list_orders()) == 0
+
+    # 3. Omitting stop_loss & take_profit derives exact values from validated plan.
+    ok_res = await _run_proposal(base_args, "ccc_derive_ok")
+    assert ok_res.status == ToolExecutionStatus.SUCCEEDED
+    assert ok_res.data is not None
+    order_dict = ok_res.data["order"]
+    assert order_dict["status"] == "pending_approval"
+    assert order_dict["stop_loss"] == pytest.approx(140.0)
+    assert order_dict["take_profit"] == pytest.approx(175.0)
+    assert ok_res.data["executed"] is False
+    assert len(paper_engine.list_executions()) == 0
+
+    # 4. Approval-time risk revalidation fails closed if stored order protective prices drift.
+    oid = order_dict["order_id"]
+    stored_order = paper_engine.get_order(oid)
+    assert stored_order is not None
+    stored_order.stop_loss = 100.0  # Simulate tampered/drifted pending order record.
+    fresh_q = Quote(
+        symbol="AAPL",
+        last=150.0,
+        bid=149.95,
+        ask=150.05,
+        volume=1000.0,
+        source="mock_trusted",
+        timestamp=datetime.now(UTC),
+    )
+    with pytest.raises(ValueError, match="stop_loss"):
+        paper_engine.approve_and_execute(oid, quote=fresh_q)
+    assert len(paper_engine.list_executions()) == 0
+
+
+@pytest.mark.asyncio
+async def test_pr40_apply_config_patch_reports_in_memory_only_not_persisted(
+    isolated_state: Path,
+) -> None:
+    store = CommandCenterStore(isolated_state / "cc.sqlite3")
+    reg = build_default_tool_registry(store=store)
+    demo_yaml = Path("config/demo.yaml")
+    before_yaml = demo_yaml.read_text(encoding="utf-8") if demo_yaml.exists() else None
+
+    patch_args = {"patch": {"log_level": "WARNING"}}
+    _, validated = reg.validate_arguments("apply_safe_config_change", patch_args)
+    ctx = ToolContext(
+        task_id="cct_pr40_cfg",
+        actor="actor_a",
+        config=CommandCenterConfig(db_path=str(isolated_state / "cc.sqlite3")),
+        confirmed=True,
+        confirmation_id="ccc_pr40_cfg",
+        expected_args_hash=canonical_args_hash(validated.model_dump(mode="json")),
+    )
+    res = await reg.execute("apply_safe_config_change", patch_args, ctx)
+    assert res.status == ToolExecutionStatus.SUCCEEDED
+    assert res.data is not None
+    assert res.data["applied"] is True
+    assert res.data["persistence_mode"] == "in_memory_session_only"
+    assert res.data["persisted"] is False
+    assert res.data["runtime_reloaded"] is False
+    assert "not persisted" in res.data["requires_restart_notice"].lower()
+    assert "restart" in res.data["requires_restart_notice"].lower()
+    assert get_runtime_state().config_snapshot.get("log_level") == "WARNING"
+    assert any("IN-MEMORY ONLY" in e.message for e in get_runtime_state().audit)
+    if before_yaml is not None:
+        assert demo_yaml.read_text(encoding="utf-8") == before_yaml

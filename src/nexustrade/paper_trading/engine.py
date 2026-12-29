@@ -752,6 +752,109 @@ class RealisticPaperTradingEngine:
             kwargs["tick_size"] = float(tick_size)
         return MarketConstraints(**kwargs)
 
+    def _validate_plan_order_consistency(
+        self,
+        plan: ValidatedTradePlan,
+        *,
+        symbol: str,
+        market: str,
+        side: Literal["buy", "sell"],
+        timeframe: str,
+        stop_loss: float | None,
+        take_profit: float | None,
+        targets: list[PaperTargetLeg] | None = None,
+    ) -> tuple[float | None, float | None, list[PaperTargetLeg]]:
+        """Enforce strict consistency between a validated plan and order parameters.
+
+        Returns authoritative ``(stop_loss, take_profit, targets)`` derived directly
+        from the validated plan. Raises ``ValueError`` on any mismatch.
+        """
+        if plan.symbol.strip().upper() != symbol.strip().upper():
+            raise ValueError(
+                f"Trade plan symbol ({plan.symbol}) does not match order symbol ({symbol})."
+            )
+        if plan.market.strip().lower() != market.strip().lower():
+            raise ValueError(
+                f"Trade plan market ({plan.market}) does not match order market ({market})."
+            )
+        expected_side = "buy" if plan.direction == "LONG" else "sell"
+        if side != expected_side:
+            raise ValueError(
+                f"Order side ({side}) contradicts trade plan direction ({plan.direction})."
+            )
+        if plan.timeframe.strip().lower() != timeframe.strip().lower():
+            raise ValueError(
+                f"Trade plan timeframe ({plan.timeframe}) does not match order timeframe ({timeframe})."
+            )
+
+        plan_sl: float | None = None
+        if plan.stop_loss is not None:
+            plan_sl = float(plan.stop_loss.stop_loss_price)
+            if stop_loss is not None and not math.isclose(
+                float(stop_loss), plan_sl, rel_tol=1e-9, abs_tol=1e-6
+            ):
+                raise ValueError(
+                    f"Order stop_loss ({stop_loss}) does not match validated trade plan "
+                    f"stop_loss ({plan_sl})."
+                )
+        else:
+            plan_sl = stop_loss
+
+        plan_target_legs = [
+            PaperTargetLeg(
+                label=t.label,
+                price=float(t.price),
+                exit_pct=float(t.partial_exit_pct),
+            )
+            for t in (plan.targets or [])
+            if _is_pos_finite(t.price) and 0.0 < float(t.partial_exit_pct) <= 1.0
+        ]
+        if targets:
+            if len(targets) != len(plan_target_legs):
+                raise ValueError(
+                    f"Order targets count ({len(targets)}) does not match validated trade plan "
+                    f"targets count ({len(plan_target_legs)})."
+                )
+            for supplied, expected in zip(targets, plan_target_legs, strict=True):
+                if (
+                    supplied.label != expected.label
+                    or not math.isclose(
+                        float(supplied.price), expected.price, rel_tol=1e-9, abs_tol=1e-6
+                    )
+                    or not math.isclose(
+                        float(supplied.exit_pct),
+                        expected.exit_pct,
+                        rel_tol=1e-9,
+                        abs_tol=1e-6,
+                    )
+                ):
+                    raise ValueError(
+                        f"Order target leg ({supplied.label}@{supplied.price}) does not match "
+                        f"validated trade plan target ({expected.label}@{expected.price})."
+                    )
+
+        plan_tp: float | None = (
+            float(plan_target_legs[0].price)
+            if plan_target_legs
+            else (
+                float(plan.targets[0].price)
+                if plan.targets and _is_pos_finite(plan.targets[0].price)
+                else None
+            )
+        )
+        if take_profit is not None:
+            if plan_tp is None:
+                raise ValueError(
+                    "Order take_profit was supplied, but validated trade plan defines no profit targets."
+                )
+            if not math.isclose(float(take_profit), plan_tp, rel_tol=1e-9, abs_tol=1e-6):
+                raise ValueError(
+                    f"Order take_profit ({take_profit}) does not match validated trade plan "
+                    f"primary target ({plan_tp})."
+                )
+
+        return plan_sl, plan_tp, plan_target_legs
+
     def _evaluate_risk_for_order(
         self,
         *,
@@ -761,6 +864,7 @@ class RealisticPaperTradingEngine:
         entry_price: float | None,
         stop_loss: float | None,
         take_profit: float | None,
+        targets: list[PaperTargetLeg] | None = None,
         plan_id: str | None,
         constraints: MarketConstraints,
         timeframe: str = "1d",
@@ -778,31 +882,32 @@ class RealisticPaperTradingEngine:
             plan = self._validation_store.load(plan_id)
             if plan is None:
                 raise ValueError(f"Validated trade plan {plan_id!r} not found.")
-            if plan.symbol.strip().upper() != symbol.strip().upper():
-                raise ValueError(
-                    f"Trade plan symbol ({plan.symbol}) does not match order symbol ({symbol})."
-                )
-            expected_side = "buy" if plan.direction == "LONG" else "sell"
-            if side != expected_side:
-                raise ValueError(
-                    f"Order side ({side}) contradicts trade plan direction ({plan.direction})."
-                )
-            if plan.stop_loss is not None and entry_price is not None and _is_pos_finite(entry_price):
+            plan_sl, plan_tp, _ = self._validate_plan_order_consistency(
+                plan,
+                symbol=symbol,
+                market=market,
+                side=side,
+                timeframe=timeframe,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                targets=targets,
+            )
+            if plan_sl is not None and plan.stop_loss is not None and entry_price is not None and _is_pos_finite(entry_price):
                 projected_entry = float(entry_price)
-                stop_px = float(plan.stop_loss.stop_loss_price)
+                stop_px = plan_sl
                 if (plan.direction == "LONG" and stop_px >= projected_entry) or (
                     plan.direction == "SHORT" and stop_px <= projected_entry
                 ):
                     return (
                         self._risk_manager.evaluate_order_proposal(
-                            symbol=symbol,
-                            market=market,
+                            symbol=plan.symbol.strip().upper(),
+                            market=plan.market.strip().lower(),
                             direction=plan.direction,
                             entry_price=projected_entry,
                             stop_loss_price=stop_px,
-                            take_profit_price=take_profit,
+                            take_profit_price=plan_tp,
                             portfolio=portfolio,
-                            timeframe=timeframe,
+                            timeframe=plan.timeframe,
                             plan_id=plan.plan_id,
                             constraints=constraints,
                             open_position_risks=open_risks,
@@ -938,6 +1043,7 @@ class RealisticPaperTradingEngine:
             entry_price=eval_entry,
             stop_loss=stop_loss,
             take_profit=take_profit,
+            targets=targets,
             plan_id=plan_id,
             constraints=constraints,
             timeframe=timeframe,
@@ -947,24 +1053,27 @@ class RealisticPaperTradingEngine:
         order_id = f"po_{uuid.uuid4().hex[:14]}"
         self._counters["orders_submitted"] += 1
 
-        eff_targets = list(targets or [])
-        if not eff_targets and plan is not None and plan.targets:
-            eff_targets = [
-                PaperTargetLeg(
-                    label=t.label,
-                    price=float(t.price),
-                    exit_pct=float(t.partial_exit_pct),
-                )
-                for t in plan.targets
-                if _is_pos_finite(t.price) and 0.0 < float(t.partial_exit_pct) <= 1.0
-            ]
-
-        eff_sl = stop_loss if stop_loss is not None else (
-            decision.stop_loss_price if decision.stop_loss_price is not None else None
-        )
-        eff_tp = take_profit if take_profit is not None else (
-            eff_targets[0].price if eff_targets else None
-        )
+        if plan is not None:
+            plan_sl, plan_tp, eff_targets = self._validate_plan_order_consistency(
+                plan,
+                symbol=sym,
+                market=mkt,
+                side=side,
+                timeframe=timeframe,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                targets=targets,
+            )
+            eff_sl = plan_sl if plan_sl is not None else decision.stop_loss_price
+            eff_tp = plan_tp
+        else:
+            eff_targets = list(targets or [])
+            eff_sl = stop_loss if stop_loss is not None else (
+                decision.stop_loss_price if decision.stop_loss_price is not None else None
+            )
+            eff_tp = take_profit if take_profit is not None else (
+                eff_targets[0].price if eff_targets else None
+            )
         eff_lot = float(decision.constraints.lot_size) if decision.constraints else float(constraints.lot_size)
         eff_fno = bool(decision.constraints.is_fno) if decision.constraints else bool(constraints.is_fno)
         eff_ref = eval_entry if eval_entry is not None else decision.entry_price
@@ -1232,6 +1341,7 @@ class RealisticPaperTradingEngine:
             entry_price=eff_entry,
             stop_loss=order.stop_loss,
             take_profit=order.take_profit,
+            targets=order.targets,
             plan_id=order.plan_id,
             constraints=constraints,
             timeframe=str(order.metadata.get("timeframe", "1d")),

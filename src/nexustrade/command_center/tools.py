@@ -16,6 +16,7 @@ Zero duplicated engines, zero live execution, zero fabricated market or AI data.
 
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -581,6 +582,13 @@ class ProposeConfigPatchOutput(BaseModel):
 
 class ApplyConfigPatchOutput(BaseModel):
     applied: bool
+    persistence_mode: Literal["in_memory_session_only"] = "in_memory_session_only"
+    persisted: Literal[False] = False
+    runtime_reloaded: Literal[False] = False
+    requires_restart_notice: str = (
+        "Applied to the in-memory runtime config snapshot for the current process only. "
+        "Not persisted to YAML/disk and will reset on restart."
+    )
     updated_sections: list[str]
     sanitized_config: dict[str, Any]
 
@@ -637,7 +645,7 @@ class PreparePaperOrderInput(_StrictInput):
     reference_price: float | None = Field(default=None, gt=0.0)
     limit_price: float | None = Field(default=None, gt=0.0)
     stop_price: float | None = Field(default=None, gt=0.0)
-    stop_loss: float = Field(gt=0.0)
+    stop_loss: float | None = Field(default=None, gt=0.0)
     take_profit: float | None = Field(default=None, gt=0.0)
     plan_id: str | None = Field(default=None, max_length=128)
     is_fno: bool | None = None
@@ -1555,6 +1563,7 @@ async def _handle_propose_config_patch(
 async def _handle_apply_config_patch(
     args: ConfigPatchInput, ctx: ToolContext
 ) -> ApplyConfigPatchOutput:
+    """Apply a validated safe patch to the IN-MEMORY session snapshot only (never persisted)."""
     from nexustrade.web.api.config import _deep_merge, _sanitize
 
     errors, blocked = _validate_safe_config_patch(args.patch, ctx)
@@ -1562,15 +1571,20 @@ async def _handle_apply_config_patch(
         raise PermissionError("; ".join(errors)) if blocked else ValueError("; ".join(errors))
     base = _load_real_config_base(ctx)
     if base is None:
-        raise PermissionError("Refusing to persist config patch: unredacted base configuration unavailable.")
+        raise PermissionError("Refusing to apply in-memory config patch: unredacted base configuration unavailable.")
     if _contains_redacted_placeholder(base):
-        raise PermissionError("Refusing to persist config patch: base snapshot contains redacted placeholders.")
+        raise PermissionError("Refusing to apply in-memory config patch: base snapshot contains redacted placeholders.")
     merged = _deep_merge(base, args.patch)
     if _contains_redacted_placeholder(merged):
-        raise PermissionError("Refusing to persist config patch: merged snapshot contains redacted placeholders.")
+        raise PermissionError("Refusing to apply in-memory config patch: merged snapshot contains redacted placeholders.")
     state = get_runtime_state()
     state.config_snapshot = merged
-    state.record_audit("config", "info", f"Command Center applied confirmed config patch: {sorted(args.patch.keys())}")
+    state.record_audit(
+        "config",
+        "info",
+        "Command Center applied confirmed IN-MEMORY ONLY config patch "
+        f"(not persisted to disk; resets on restart): {sorted(args.patch.keys())}",
+    )
     return ApplyConfigPatchOutput(
         applied=True,
         updated_sections=sorted(args.patch.keys()),
@@ -1696,6 +1710,67 @@ async def _handle_prepare_paper_order(
             "cannot run mandatory Phase 9 portfolio-risk evaluation."
         )
 
+    # Strictly enforce consistency between caller arguments and the validated plan,
+    # deriving authoritative protective prices directly from the plan before queuing.
+    plan_symbol = plan.symbol.strip().upper()
+    plan_market = plan.market.strip().lower()
+    plan_side = "buy" if plan.direction == "LONG" else "sell"
+    plan_timeframe = plan.timeframe.strip().lower()
+    if args.symbol.strip().upper() != plan_symbol:
+        raise PermissionError(
+            f"Order symbol ({args.symbol}) does not match validated trade plan symbol ({plan_symbol})."
+        )
+    if args.market.strip().lower() != plan_market:
+        raise PermissionError(
+            f"Order market ({args.market}) does not match validated trade plan market ({plan_market})."
+        )
+    if args.side != plan_side:
+        raise PermissionError(
+            f"Order side ({args.side}) contradicts validated trade plan direction ({plan.direction})."
+        )
+    if args.timeframe.strip().lower() != plan_timeframe:
+        raise PermissionError(
+            f"Order timeframe ({args.timeframe}) does not match validated trade plan timeframe ({plan_timeframe})."
+        )
+    if plan.stop_loss is None:
+        raise PermissionError(
+            f"NEEDS_REVIEW: Validated trade plan {args.plan_id!r} is missing a structural stop-loss."
+        )
+    eff_stop_loss = float(plan.stop_loss.stop_loss_price)
+    if args.stop_loss is not None and not math.isclose(
+        float(args.stop_loss), eff_stop_loss, rel_tol=1e-9, abs_tol=1e-6
+    ):
+        raise PermissionError(
+            f"Order stop_loss ({args.stop_loss}) does not match validated trade plan "
+            f"stop_loss ({eff_stop_loss})."
+        )
+    plan_target_legs = [
+        t
+        for t in (plan.targets or [])
+        if math.isfinite(float(t.price)) and float(t.price) > 0.0 and 0.0 < float(t.partial_exit_pct) <= 1.0
+    ]
+    eff_take_profit: float | None = (
+        float(plan_target_legs[0].price)
+        if plan_target_legs
+        else (
+            float(plan.targets[0].price)
+            if plan.targets and math.isfinite(float(plan.targets[0].price)) and float(plan.targets[0].price) > 0.0
+            else None
+        )
+    )
+    if args.take_profit is not None:
+        if eff_take_profit is None:
+            raise PermissionError(
+                "Order take_profit was supplied, but validated trade plan defines no profit targets."
+            )
+        if not math.isclose(
+            float(args.take_profit), eff_take_profit, rel_tol=1e-9, abs_tol=1e-6
+        ):
+            raise PermissionError(
+                f"Order take_profit ({args.take_profit}) does not match validated trade plan "
+                f"primary target ({eff_take_profit})."
+            )
+
     loop = _resolve_loop(ctx)
     if loop is None or getattr(loop, "config", None) is None or not callable(getattr(loop, "_portfolio_snapshot", None)):
         raise PermissionError(
@@ -1707,11 +1782,11 @@ async def _handle_prepare_paper_order(
     cb = getattr(getattr(loop, "risk_engine", None), "circuit_breaker", None)
     manager = PortfolioRiskManager(config=risk_cfg, circuit_breaker=cb, store=_risk_decision_store())
     portfolio = await loop._portfolio_snapshot()
-    is_fno = bool(args.is_fno) or str(plan.market).lower() == "india_fno"
-    if str(plan.market).lower() == "india_fno" and args.is_fno is False:
+    is_fno = bool(args.is_fno) or plan_market == "india_fno"
+    if plan_market == "india_fno" and args.is_fno is False:
         raise PermissionError("Contradictory input: is_fno=false cannot override india_fno validation.")
     constraint_kwargs: dict[str, Any] = {
-        "market": plan.market,
+        "market": plan_market,
         "shortable": False,
         "is_fno": is_fno,
     }
@@ -1731,20 +1806,20 @@ async def _handle_prepare_paper_order(
     )
     # submit_order_for_approval ALWAYS places the order in PENDING_APPROVAL — never executes.
     order = engine.submit_order_for_approval(
-        symbol=args.symbol.strip().upper(),
-        side=args.side,
+        symbol=plan_symbol,
+        side=plan_side,
         quantity=args.quantity,
         order_type=args.order_type,
-        market=args.market,
+        market=plan_market,
         reference_price=args.reference_price,
         limit_price=args.limit_price,
         stop_price=args.stop_price,
-        stop_loss=args.stop_loss,
-        take_profit=args.take_profit,
+        stop_loss=eff_stop_loss,
+        take_profit=eff_take_profit,
         plan_id=args.plan_id,
         is_fno=args.is_fno,
         lot_size=args.lot_size,
-        timeframe=args.timeframe,
+        timeframe=plan_timeframe,
         metadata=safe_meta,
     )
     return PreparePaperOrderOutput(
@@ -2151,14 +2226,14 @@ def build_default_tool_registry(
         RegisteredTool(
             name="apply_safe_config_change",
             category="configuration",
-            description="Apply a validated safe runtime configuration patch. Blocks secrets, risk, and execution/live changes. ALWAYS requires explicit user confirmation.",
+            description="Apply a validated safe configuration patch to the IN-MEMORY session snapshot only (not persisted to disk; resets on restart; does not reload an initialized runtime loop). Blocks secrets, risk, execution, committee, command_center, and broker changes. ALWAYS requires explicit user confirmation.",
             permission=ToolPermission.CONFIG_CHANGE,
             input_model=ConfigPatchInput,
             output_model=ApplyConfigPatchOutput,
             handler=_handle_apply_config_patch,
             timeout_seconds=10.0,
             requires_confirmation=True,
-            summarizer=lambda d: f"Applied sections: {d.get('updated_sections', [])}",
+            summarizer=lambda d: f"Applied in-memory only (not persisted; resets on restart): {d.get('updated_sections', [])}",
         )
     )
 
