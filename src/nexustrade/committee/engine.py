@@ -27,6 +27,7 @@ from nexustrade.committee.models import (
 from nexustrade.committee.tracker import (
     ProviderReliabilityTracker,
     classify_call_exception,
+    extract_retry_after_seconds,
     is_retryable_status,
 )
 from nexustrade.context import MarketContextAnalyzer
@@ -51,6 +52,25 @@ _ROLE_INSTRUCTIONS: dict[CommitteeRole, str] = {
     CommitteeRole.RISK_CHALLENGE: (
         "Act as an independent skeptic/risk challenger: actively test bear/bull counter-arguments, "
         "volatility traps, conflicting timeframes, and missing-data hazards."
+    ),
+    CommitteeRole.MARKET_ANALYST: (
+        "AI 1 — Market Analyst: Analyse primary trend, market structure, momentum, indicator readings, "
+        "multi-timeframe alignment, and objective entry/invalidation evidence from closed candles only."
+    ),
+    CommitteeRole.INDEPENDENT_CRITIC: (
+        "AI 2 — Independent Critic: Do NOT repeat the bull/base case. Focus strictly on counter-trend "
+        "evidence, conflicting indicators/timeframes, false breakouts, misleading setups, and concrete "
+        "reasons the proposed trade might fail."
+    ),
+    CommitteeRole.RISK_REVIEWER: (
+        "AI 3 — Risk Reviewer: Audit position sizing, exposure, stop-loss and take-profit validity, "
+        "risk/reward ratio, available capital, and any limit violations. Your suggestions are strictly "
+        "advisory — the deterministic risk engine remains authoritative."
+    ),
+    CommitteeRole.DECISION_REVIEWER: (
+        "AI 4 — Independent Decision Reviewer: Critically evaluate both the raw evidence AND prior "
+        "reviewers' conclusions. Expose unsupported assumptions, challenge excessive confidence or "
+        "unresolved disagreement, and recommend BUY, SELL, HOLD, or INSUFFICIENT_DATA."
     ),
 }
 
@@ -143,6 +163,30 @@ def parse_structured_opinion(
         invalidations,
         reasoning.strip(),
     )
+
+
+def parse_structured_opinion_extended(
+    raw_text: str,
+) -> tuple[
+    CommitteeVerdict,
+    float,
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+    str,
+]:
+    """Extended strict parser adding optional ``counter_evidence`` and ``missing_information``."""
+    verdict, conf, supporting, risks, invalidations, reasoning = parse_structured_opinion(raw_text)
+    data = _extract_json_object(raw_text)
+    counter: list[str] = []
+    if "counter_evidence" in data:
+        counter = _clean_str_list(data["counter_evidence"], "counter_evidence")
+    missing: list[str] = []
+    if "missing_information" in data:
+        missing = _clean_str_list(data["missing_information"], "missing_information")
+    return verdict, conf, supporting, counter, risks, invalidations, missing, reasoning
 
 
 def build_evidence_packet(
@@ -249,8 +293,9 @@ def render_committee_prompt(
     member: AgentMemberConfig,
     evidence: CommitteeEvidencePacket,
     prompt_loader: PromptLoader | None = None,
+    prior_opinions: Sequence[AgentOpinion] | None = None,
 ) -> str:
-    """Render an evidence-locked role prompt ensuring identical evidence across all 4 agents."""
+    """Render an evidence-locked role prompt ensuring identical evidence across all reviewers."""
     persona_preamble = ""
     if prompt_loader is not None:
         try:
@@ -283,6 +328,27 @@ def render_committee_prompt(
         if persona_preamble
         else ""
     )
+    prior_block = ""
+    if prior_opinions:
+        compact_prior = [
+            {
+                "agent": op.agent_name,
+                "role": op.role.value,
+                "status": op.status.value,
+                "verdict": op.verdict.value if op.verdict else None,
+                "confidence": op.confidence,
+                "supporting_evidence": op.supporting_evidence[:4],
+                "counter_evidence": op.counter_evidence[:4],
+                "risks": op.risks[:4],
+                "missing_information": op.missing_information[:4],
+                "reasoning": op.reasoning[:300],
+            }
+            for op in prior_opinions
+        ]
+        prior_block = (
+            "Stage 1 Reviewer Conclusions (challenge independently; do NOT rubber-stamp):\n"
+            f"{json.dumps(compact_prior, separators=(',', ':'))}\n"
+        )
     return (
         f"{header}"
         f"Committee Role: {member.role.value} (Agent: {member.agent_name})\n"
@@ -291,11 +357,12 @@ def render_committee_prompt(
         "1. Rely ONLY on the JSON evidence below. Do not fabricate fundamentals, news, or price history.\n"
         "2. If price history is missing/insufficient or critical data is absent, return verdict 'INSUFFICIENT_DATA'.\n"
         "3. This analysis is strictly advisory; deterministic risk controls have final veto.\n"
+        f"{prior_block}"
         f"Evidence JSON: {evidence_json}\n"
         "Return ONLY valid JSON with exact keys:\n"
         '{"verdict":"BUY|SELL|HOLD|INSUFFICIENT_DATA","confidence":0.0,'
-        '"supporting_evidence":["..."],"risks":["..."],'
-        '"invalidation_conditions":["..."],"reasoning":"..."}'
+        '"supporting_evidence":["..."],"counter_evidence":["..."],"risks":["..."],'
+        '"invalidation_conditions":["..."],"missing_information":["..."],"reasoning":"..."}'
     )
 
 
@@ -305,6 +372,11 @@ def aggregate_opinions(
     evidence: CommitteeEvidencePacket,
     config: CommitteeConfig,
     provider_health: Mapping[str, ProviderHealthSnapshot],
+    review_mode: str = "full_four",
+    escalated: bool = False,
+    escalation_reasons: Sequence[str] | None = None,
+    invoked_agents: Sequence[str] | None = None,
+    skipped_agents: Sequence[str] | None = None,
 ) -> CommitteeDecision:
     """Aggregate agent verdicts transparently without forcing consensus or hiding failures."""
     buy_votes: list[str] = []
@@ -350,13 +422,54 @@ def aggregate_opinions(
         disagree_parts.append(f"Non-responding/failed agents excluded: {failed_agents}")
 
     risk_opinion = next(
-        (op for op in valid_opinions if op.role == CommitteeRole.RISK_CHALLENGE), None
+        (
+            op
+            for op in valid_opinions
+            if op.role in {CommitteeRole.RISK_CHALLENGE, CommitteeRole.RISK_REVIEWER, CommitteeRole.INDEPENDENT_CRITIC}
+            and op.verdict == CommitteeVerdict.HOLD
+        ),
+        None,
+    )
+
+    # Provider independence: track distinct upstream providers across valid votes
+    # so correlated models (e.g. gpt-oss-120b and gpt-oss-20b both on Groq) are
+    # never misrepresented as independent provider confirmations.
+    distinct_upstreams = sorted(
+        {
+            (op.upstream_provider or op.provider).strip().lower()
+            for op in valid_opinions
+            if (op.upstream_provider or op.provider).strip()
+        }
+    )
+    correlated_warning = ""
+    directional_upstreams = [
+        (op.upstream_provider or op.provider).strip().lower()
+        for op in valid_opinions
+        if op.verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL}
+        and (op.upstream_provider or op.provider).strip()
+    ]
+    if len(directional_upstreams) >= 2 and len(set(directional_upstreams)) < len(directional_upstreams):
+        correlated_warning = (
+            "Multiple directional confirmations share the same upstream provider "
+            f"({sorted(set(directional_upstreams))}); not counted as independent provider confirmations."
+        )
+    deferred_models = sorted(
+        {
+            f"{op.provider}/{op.model}"
+            for op in opinions
+            if op.deferred_reason is not None or op.status in {AgentCallStatus.RATE_LIMITED, AgentCallStatus.COOLDOWN_SKIPPED}
+        }
+    )
+    effective_min_valid = (
+        min(config.min_valid_agents, max(1, len(opinions)))
+        if review_mode == "staged_stage1"
+        else config.min_valid_agents
     )
 
     # Insufficient evidence or unmet quorum NEVER manufactures HOLD/BUY/SELL consensus
     if (
         evidence.evidence_quality == "insufficient"
-        or valid_count < config.min_valid_agents
+        or valid_count < effective_min_valid
         or insuff_count >= max(1, (valid_count + 1) // 2)
     ):
         final_verdict = CommitteeVerdict.INSUFFICIENT_DATA
@@ -369,7 +482,7 @@ def aggregate_opinions(
         consensus_ratio = insuff_count / max(len(opinions), 1)
         summary = (
             f"Insufficient data/quorum: valid={valid_count}/{len(opinions)} "
-            f"(min_quorum={config.min_valid_agents}), insufficient_votes={insuff_count}, "
+            f"(min_quorum={effective_min_valid}), insufficient_votes={insuff_count}, "
             f"evidence_quality={evidence.evidence_quality}."
         )
     elif buy_votes and sell_votes:
@@ -466,6 +579,15 @@ def aggregate_opinions(
         disagreement_detected=disagreement_detected,
         disagreement_summary=" | ".join(disagree_parts) if disagree_parts else "Full valid agreement",
         evidence_quality=evidence.evidence_quality,
+        review_mode=review_mode,  # type: ignore[arg-type]
+        escalated=escalated,
+        escalation_reasons=list(escalation_reasons or []),
+        distinct_upstream_providers=distinct_upstreams,
+        independent_provider_count=len(distinct_upstreams),
+        correlated_provider_warning=correlated_warning,
+        deferred_models=deferred_models,
+        invoked_agents=list(invoked_agents) if invoked_agents is not None else [o.agent_name for o in opinions],
+        skipped_agents=list(skipped_agents or []),
         opinions=list(opinions),
         summary_reasoning=summary,
         provider_health=dict(provider_health),
@@ -530,12 +652,21 @@ class AICommittee:
         )
         return provider, model
 
-    async def _call_single_member(
+    async def _attempt_endpoint(
         self,
+        *,
         member: AgentMemberConfig,
         evidence: CommitteeEvidencePacket,
+        channel: str,
+        provider: str,
+        model: str,
+        upstream_provider: str,
+        overrides: dict[str, Any],
+        prior_opinions: Sequence[AgentOpinion] | None = None,
+        is_fallback: bool = False,
+        fallback_from_provider: str | None = None,
+        fallback_from_model: str | None = None,
     ) -> AgentOpinion:
-        provider, model = self._resolve_provider_model(member)
         in_cooldown, cooldown_until = self._tracker.is_in_cooldown(provider, model)
         if in_cooldown:
             self._tracker.record_failure(
@@ -546,27 +677,39 @@ class AICommittee:
                 role=member.role,
                 provider=provider,
                 model=model,
+                upstream_provider=upstream_provider or provider,
+                stage=member.stage,
+                fallback_used=is_fallback,
+                fallback_from_provider=fallback_from_provider,
+                fallback_from_model=fallback_from_model,
                 status=AgentCallStatus.COOLDOWN_SKIPPED,
                 verdict=None,
                 confidence=None,
                 latency_ms=0.0,
                 attempts=0,
+                deferred_reason="cooldown",
                 error_detail=(
                     f"Provider/model {provider}/{model} in cooldown until "
                     f"{cooldown_until.isoformat() if cooldown_until else 'unknown'}"
                 ),
             )
 
-        prompt = render_committee_prompt(member, evidence, prompt_loader=self._prompt_loader)
+        prompt = render_committee_prompt(
+            member,
+            evidence,
+            prompt_loader=self._prompt_loader,
+            prior_opinions=prior_opinions,
+        )
         messages = [{"role": "user", "content": prompt}]
-        overrides = dict(member.llm_overrides)
-        if member.model and "model" not in overrides:
-            overrides["model"] = member.model
+        call_overrides = dict(overrides)
+        if model and "model" not in call_overrides:
+            call_overrides["model"] = model
 
         attempts = 0
         max_attempts = 1 + self._config.max_retries
         last_status = AgentCallStatus.PROVIDER_ERROR
         last_error = ""
+        deferred_reason: str | None = None
         total_latency_ms = 0.0
 
         for attempt in range(max_attempts):
@@ -576,13 +719,15 @@ class AICommittee:
                 complete_meta = getattr(self._llm_router, "complete_with_metadata", None)
                 call_kwargs: dict[str, Any] = {
                     "messages": messages,
-                    "channel": member.channel,
-                    "agent_overrides": overrides or None,
-                    "allow_fallback": self._config.allow_fallback,
+                    "channel": channel,
+                    "agent_overrides": call_overrides or None,
+                    # Role-level fallback is handled explicitly below so we preserve
+                    # exact provider/model identity and never double-count votes.
+                    "allow_fallback": False if member.fallback_model else self._config.allow_fallback,
                     "response_format": {"type": "json_object"},
                 }
-                if member.provider:
-                    call_kwargs["provider"] = member.provider
+                if provider:
+                    call_kwargs["provider"] = provider
 
                 if callable(complete_meta):
                     try:
@@ -603,15 +748,16 @@ class AICommittee:
                 call_ms = (time.perf_counter() - t0) * 1000.0
                 total_latency_ms += call_ms
 
-                used_fallback = False
-                fallback_from: str | None = None
+                used_fallback = is_fallback
+                fb_from_p = fallback_from_provider
                 if isinstance(raw_resp, LLMCompletionResult):
                     content = raw_resp.content
                     resp_provider = raw_resp.provider or provider
                     resp_model = raw_resp.model or model
-                    used_fallback = raw_resp.used_fallback
-                    if used_fallback and resp_provider != provider:
-                        fallback_from = provider
+                    if raw_resp.used_fallback:
+                        used_fallback = True
+                        if resp_provider != provider:
+                            fb_from_p = provider
                     usage = TokenUsage(
                         input_tokens=raw_resp.input_tokens,
                         output_tokens=raw_resp.output_tokens,
@@ -623,9 +769,10 @@ class AICommittee:
                     content = str(raw_resp["content"])
                     resp_provider = str(raw_resp.get("provider") or provider)
                     resp_model = str(raw_resp.get("model") or model)
-                    used_fallback = bool(raw_resp.get("used_fallback", False))
-                    if used_fallback and resp_provider != provider:
-                        fallback_from = provider
+                    if bool(raw_resp.get("used_fallback", False)):
+                        used_fallback = True
+                        if resp_provider != provider:
+                            fb_from_p = provider
                     raw_u = raw_resp.get("usage")
                     if isinstance(raw_u, dict):
                         inp = raw_u.get("input_tokens", raw_u.get("prompt_tokens"))
@@ -648,8 +795,8 @@ class AICommittee:
                     usage = TokenUsage(usage_available=False)
 
                 try:
-                    verdict, conf, evidence_list, risks, invalidations, reasoning = (
-                        parse_structured_opinion(content)
+                    verdict, conf, evidence_list, counter_list, risks, invalidations, missing_list, reasoning = (
+                        parse_structured_opinion_extended(content)
                     )
                 except Exception as parse_exc:
                     last_status = AgentCallStatus.MALFORMED_OUTPUT
@@ -673,14 +820,19 @@ class AICommittee:
                     role=member.role,
                     provider=resp_provider,
                     model=resp_model,
+                    upstream_provider=upstream_provider or resp_provider,
+                    stage=member.stage,
                     fallback_used=used_fallback,
-                    fallback_from_provider=fallback_from,
+                    fallback_from_provider=fb_from_p,
+                    fallback_from_model=fallback_from_model if used_fallback else None,
                     status=AgentCallStatus.SUCCEEDED,
                     verdict=verdict,
                     confidence=conf,
                     supporting_evidence=evidence_list,
+                    counter_evidence=counter_list,
                     risks=risks,
                     invalidation_conditions=invalidations,
+                    missing_information=missing_list,
                     reasoning=reasoning,
                     latency_ms=round(total_latency_ms, 2),
                     attempts=attempts,
@@ -693,20 +845,39 @@ class AICommittee:
                 total_latency_ms += call_ms
                 last_status = classify_call_exception(exc)
                 last_error = str(exc)[:400] or type(exc).__name__
+                retry_after = (
+                    extract_retry_after_seconds(exc)
+                    if (self._config.respect_retry_after and last_status == AgentCallStatus.RATE_LIMITED)
+                    else None
+                )
                 self._tracker.record_failure(
                     provider,
                     model,
                     status=last_status,
                     latency_ms=call_ms,
+                    retry_after_seconds=retry_after,
                 )
+                # Never sleep through long provider cooldowns on the hot path.
+                if last_status == AgentCallStatus.RATE_LIMITED:
+                    deferred_reason = "rate_limited"
+                    if (
+                        retry_after is not None
+                        and retry_after > self._config.max_short_retry_after_seconds
+                    ):
+                        break
+                    if retry_after is None and self._config.staged_review_enabled:
+                        break
                 if (
                     attempt < max_attempts - 1
                     and is_retryable_status(last_status)
                 ):
-                    if self._config.retry_backoff_seconds > 0.0:
-                        await asyncio.sleep(
-                            self._config.retry_backoff_seconds * (2**attempt)
-                        )
+                    wait_s = (
+                        retry_after
+                        if (last_status == AgentCallStatus.RATE_LIMITED and retry_after is not None)
+                        else self._config.retry_backoff_seconds * (2**attempt)
+                    )
+                    if wait_s > 0.0:
+                        await asyncio.sleep(wait_s)
                     continue
                 break
 
@@ -715,25 +886,198 @@ class AICommittee:
             role=member.role,
             provider=provider,
             model=model,
+            upstream_provider=upstream_provider or provider,
+            stage=member.stage,
+            fallback_used=is_fallback,
+            fallback_from_provider=fallback_from_provider,
+            fallback_from_model=fallback_from_model,
             status=last_status,
             verdict=None,
             confidence=None,
             latency_ms=round(total_latency_ms, 2),
             attempts=attempts,
+            deferred_reason=deferred_reason,
             error_detail=last_error,
         )
 
+    async def _call_single_member(
+        self,
+        member: AgentMemberConfig,
+        evidence: CommitteeEvidencePacket,
+        prior_opinions: Sequence[AgentOpinion] | None = None,
+        semaphore: asyncio.Semaphore | None = None,
+    ) -> AgentOpinion:
+        async def _run() -> AgentOpinion:
+            provider, model = self._resolve_provider_model(member)
+            primary_opinion = await self._attempt_endpoint(
+                member=member,
+                evidence=evidence,
+                channel=member.channel,
+                provider=provider,
+                model=model,
+                upstream_provider=member.upstream_provider or provider,
+                overrides=member.llm_overrides,
+                prior_opinions=prior_opinions,
+                is_fallback=False,
+            )
+            if primary_opinion.status == AgentCallStatus.SUCCEEDED:
+                return primary_opinion
+
+            # Role-level fallback replaces the failed call (NEVER adds an extra vote).
+            has_fallback = bool(member.fallback_model.strip() or member.fallback_provider.strip())
+            if not has_fallback:
+                return primary_opinion
+            fb_provider = member.fallback_provider.strip() or provider
+            fb_model = member.fallback_model.strip() or model
+            # Avoid immediately hitting the exact same failing (provider, model).
+            if fb_provider == provider and fb_model == model:
+                return primary_opinion
+
+            fb_overrides = dict(member.llm_overrides)
+            fb_overrides["model"] = fb_model
+            fb_opinion = await self._attempt_endpoint(
+                member=member,
+                evidence=evidence,
+                channel=member.fallback_channel or member.channel,
+                provider=fb_provider,
+                model=fb_model,
+                upstream_provider=member.fallback_upstream_provider or fb_provider,
+                overrides=fb_overrides,
+                prior_opinions=prior_opinions,
+                is_fallback=True,
+                fallback_from_provider=provider,
+                fallback_from_model=model,
+            )
+            return fb_opinion
+
+        if semaphore is not None:
+            async with semaphore:
+                return await _run()
+        return await _run()
+
+    def _evaluate_escalation_reasons(
+        self,
+        stage1_opinions: Sequence[AgentOpinion],
+        evidence: CommitteeEvidencePacket,
+    ) -> list[str]:
+        """Decide deterministically whether Stage 2 reviewers must be invoked."""
+        reasons: list[str] = []
+        valid = [
+            op for op in stage1_opinions if op.status == AgentCallStatus.SUCCEEDED and op.verdict is not None
+        ]
+        if len(valid) < len(stage1_opinions):
+            reasons.append("stage1_reviewer_failed_or_missing")
+
+        verdicts = {op.verdict for op in valid if op.verdict is not None}
+        if self._config.escalation_on_disagreement and len(verdicts) > 1:
+            reasons.append(f"stage1_disagreement:{sorted(v.value for v in verdicts)}")
+
+        if any(op.verdict == CommitteeVerdict.INSUFFICIENT_DATA for op in valid):
+            reasons.append("insufficient_data_verdict")
+
+        for op in valid:
+            if op.confidence is not None and op.confidence < self._config.escalation_min_confidence:
+                reasons.append(
+                    f"low_confidence:{op.agent_name}={op.confidence:.2f}<{self._config.escalation_min_confidence:.2f}"
+                )
+                break
+
+        if self._config.escalation_on_partial_evidence and evidence.evidence_quality != "complete":
+            reasons.append(f"evidence_quality:{evidence.evidence_quality}")
+
+        if self._config.escalation_on_risk_flags:
+            if any(op.risks for op in valid) and any(
+                op.verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL} for op in valid
+            ):
+                if evidence.candidate and (
+                    evidence.candidate.get("warnings") or evidence.candidate.get("risk_warnings")
+                ):
+                    reasons.append("candidate_risk_warnings")
+            # Correlated upstream providers on directional calls trigger independent Stage 2 check.
+            dir_ups = [
+                (op.upstream_provider or op.provider).strip().lower()
+                for op in valid
+                if op.verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL}
+            ]
+            if len(dir_ups) >= 2 and len(set(dir_ups)) < len(dir_ups):
+                reasons.append("correlated_upstream_providers")
+
+        return reasons
+
     async def evaluate(self, evidence: CommitteeEvidencePacket) -> CommitteeDecision:
-        """Run all four committee agents concurrently on identical evidence."""
-        opinions = await asyncio.gather(
-            *(
-                self._call_single_member(member, evidence)
-                for member in self._config.agents
+        """Run either legacy full 4-agent review or configurable two-stage escalation."""
+        semaphore = asyncio.Semaphore(self._config.max_concurrency)
+
+        if not self._config.staged_review_enabled:
+            opinions = list(
+                await asyncio.gather(
+                    *(
+                        self._call_single_member(member, evidence, semaphore=semaphore)
+                        for member in self._config.agents
+                    )
+                )
+            )
+            return aggregate_opinions(
+                opinions,
+                evidence=evidence,
+                config=self._config,
+                provider_health=self._tracker.snapshots(),
+                review_mode="full_four",
+                escalated=False,
+                invoked_agents=[m.agent_name for m in self._config.agents],
+                skipped_agents=[],
+            )
+
+        stage1_members = [m for m in self._config.agents if m.stage == 1]
+        stage2_members = [m for m in self._config.agents if m.stage == 2]
+        if not stage1_members:
+            stage1_members = list(self._config.agents[:2])
+            stage2_members = list(self._config.agents[2:])
+
+        stage1_opinions = list(
+            await asyncio.gather(
+                *(
+                    self._call_single_member(member, evidence, semaphore=semaphore)
+                    for member in stage1_members
+                )
             )
         )
+        esc_reasons = self._evaluate_escalation_reasons(stage1_opinions, evidence)
+        if not esc_reasons or not stage2_members:
+            return aggregate_opinions(
+                stage1_opinions,
+                evidence=evidence,
+                config=self._config,
+                provider_health=self._tracker.snapshots(),
+                review_mode="staged_stage1",
+                escalated=False,
+                escalation_reasons=[],
+                invoked_agents=[m.agent_name for m in stage1_members],
+                skipped_agents=[m.agent_name for m in stage2_members],
+            )
+
+        stage2_opinions = list(
+            await asyncio.gather(
+                *(
+                    self._call_single_member(
+                        member,
+                        evidence,
+                        prior_opinions=stage1_opinions,
+                        semaphore=semaphore,
+                    )
+                    for member in stage2_members
+                )
+            )
+        )
+        all_opinions = stage1_opinions + stage2_opinions
         return aggregate_opinions(
-            opinions,
+            all_opinions,
             evidence=evidence,
             config=self._config,
             provider_health=self._tracker.snapshots(),
+            review_mode="staged_escalated",
+            escalated=True,
+            escalation_reasons=esc_reasons,
+            invoked_agents=[m.agent_name for m in stage1_members + stage2_members],
+            skipped_agents=[],
         )

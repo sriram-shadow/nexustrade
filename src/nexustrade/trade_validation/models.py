@@ -108,6 +108,15 @@ class CommitteeSummaryForSetup(BaseModel):
     disagreement_detected: bool
     disagreement_summary: str
     opinions: list[AgentOpinion] = Field(default_factory=list)
+    review_mode: str = "full_four"
+    escalated: bool = False
+    escalation_reasons: list[str] = Field(default_factory=list)
+    invoked_agents: list[str] = Field(default_factory=list)
+    skipped_agents: list[str] = Field(default_factory=list)
+    distinct_upstream_providers: list[str] = Field(default_factory=list)
+    independent_provider_count: int = 0
+    correlated_provider_warning: str = ""
+    deferred_models: list[str] = Field(default_factory=list)
     advisory_only: bool = True
 
 

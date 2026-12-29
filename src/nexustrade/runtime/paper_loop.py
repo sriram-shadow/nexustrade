@@ -1211,11 +1211,15 @@ class PaperTradingLoop:
                 except Exception as exc:
                     logger.warning("Pipeline OHLCV fetch failed for %s (%s): %s", item.symbol, tf, exc)
 
+        from nexustrade.core.config import resolve_committee_config
+
         config_store = StrategyConfigStore(default_strategy_config_db_path())
+        committee_cfg = resolve_committee_config(self.config)
         pipeline = IntelligencePipeline(
             paper_engine=self.paper_engine,
             strategy_config_store=config_store,
             llm_router=self.llm_router,
+            committee_config=committee_cfg,
         )
         return await pipeline.run_on_bars(
             bars_by_key,

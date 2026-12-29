@@ -771,6 +771,15 @@ class TradeSetupValidator:
             disagreement_detected=decision.disagreement_detected,
             disagreement_summary=decision.disagreement_summary,
             opinions=list(decision.opinions),
+            review_mode=decision.review_mode,
+            escalated=decision.escalated,
+            escalation_reasons=list(decision.escalation_reasons),
+            invoked_agents=list(decision.invoked_agents),
+            skipped_agents=list(decision.skipped_agents),
+            distinct_upstream_providers=list(decision.distinct_upstream_providers),
+            independent_provider_count=decision.independent_provider_count,
+            correlated_provider_warning=decision.correlated_provider_warning,
+            deferred_models=list(decision.deferred_models),
             advisory_only=True,
         )
 

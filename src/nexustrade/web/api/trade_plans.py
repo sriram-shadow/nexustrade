@@ -117,6 +117,8 @@ async def validate_trade_setup(
 
     committee_decision = None
     if payload.run_committee and hasattr(loop, "llm_router") and loop.llm_router is not None:
+        from nexustrade.core.config import resolve_committee_config
+
         pkt = build_evidence_packet(
             case_id=f"val_{payload.symbol}_{payload.timeframe}",
             symbol=payload.symbol,
@@ -125,7 +127,10 @@ async def validate_trade_setup(
             market_context=sym_ctx,
             as_of=as_of,
         )
-        committee_decision = await AICommittee(loop.llm_router).evaluate(pkt)
+        committee_cfg = resolve_committee_config(getattr(loop, "config", None))
+        committee_decision = await AICommittee(
+            loop.llm_router, config=committee_cfg
+        ).evaluate(pkt)
 
     store = _validation_store()
     validator = TradeSetupValidator(

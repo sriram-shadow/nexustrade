@@ -81,9 +81,14 @@ async def run_committee_benchmark(
     else:
         cases = build_synthetic_benchmark_cases()
 
-    cfg = CommitteeConfig(
-        min_confidence=payload.min_confidence,
-        timeout_seconds=payload.timeout_seconds,
+    from nexustrade.core.config import resolve_committee_config
+
+    base_cfg = resolve_committee_config(getattr(loop, "config", None))
+    cfg = base_cfg.model_copy(
+        update={
+            "min_confidence": payload.min_confidence,
+            "timeout_seconds": payload.timeout_seconds,
+        }
     )
     evaluator = CommitteeEvaluator(store=_evaluation_store())
     report = await evaluator.evaluate_profile(

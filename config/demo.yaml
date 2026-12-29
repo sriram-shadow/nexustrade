@@ -14,25 +14,134 @@ log_level: INFO
 llm:
   mode: cloud
   fast:
-    # FreeLLMAPI OpenAI-compatible gateway; API key comes from
-    # NEXUS__LLM__FAST__API_KEY and must never be committed here.
+    # FreeLLMAPI OpenAI-compatible gateway; API key comes securely from Windows
+    # DPAPI (%LOCALAPPDATA%\NexusTrade\credentials.dpapi) or NEXUS__LLM__FAST__API_KEY.
     provider: openai
-    model: "openai/qwen3.8-27b"
+    model: "openai/gpt-oss-120b"
     base_url: "http://127.0.0.1:31415/v1"
-    temperature: 0.3
-    max_tokens: 1024
+    temperature: 0.2
+    max_tokens: 1536
   deep:
-    provider: anthropic
-    model: "claude-haiku-4-5"
-    temperature: 0.6
-    max_tokens: 2048
+    provider: openai
+    model: "openai/nemotron-3-nano-30b-reasoning"
+    base_url: "http://127.0.0.1:31415/v1"
+    temperature: 0.2
+    max_tokens: 1536
   vision: null
   fallbacks:
     - provider: openai
-      model: "gpt-4o-mini"
-      temperature: 0.6
-    - provider: openrouter
-      model: "meta-llama/llama-3.1-8b-instruct:free"
+      model: "openai/gemini-3.5-flash-lite"
+      base_url: "http://127.0.0.1:31415/v1"
+      temperature: 0.2
+    - provider: openai
+      model: "openai/gpt-oss-20b"
+      base_url: "http://127.0.0.1:31415/v1"
+      temperature: 0.2
+
+# Configurable 4-role staged AI committee (strictly advisory; deterministic risk
+# engine retains final veto, paper-only, manual approval mandatory).
+committee:
+  staged_review_enabled: true
+  timeout_seconds: 15.0
+  max_retries: 0
+  retry_backoff_seconds: 0.25
+  cooldown_threshold: 2
+  cooldown_seconds: 60.0
+  min_valid_agents: 2
+  min_confidence: 0.55
+  escalation_min_confidence: 0.65
+  escalation_on_disagreement: true
+  escalation_on_partial_evidence: true
+  escalation_on_risk_flags: true
+  max_concurrency: 2
+  respect_retry_after: true
+  max_short_retry_after_seconds: 5.0
+  agents:
+    - agent_name: market_analyst
+      role: market_analyst
+      stage: 1
+      channel: fast
+      provider: openai
+      model: "openai/gpt-oss-120b"
+      upstream_provider: groq
+      fallback_provider: openai
+      fallback_model: "openai/gemini-3.5-flash-lite"
+      fallback_upstream_provider: google
+    - agent_name: independent_critic
+      role: independent_critic
+      stage: 1
+      channel: fast
+      provider: openai
+      model: "openai/gemini-3.5-flash-lite"
+      upstream_provider: google
+      fallback_provider: openai
+      fallback_model: "openai/gpt-oss-20b"
+      fallback_upstream_provider: groq
+    - agent_name: risk_reviewer
+      role: risk_reviewer
+      stage: 2
+      channel: fast
+      provider: openai
+      model: "openai/gpt-oss-20b"
+      upstream_provider: groq
+      fallback_provider: openai
+      fallback_model: "openai/gpt-oss-120b"
+      fallback_upstream_provider: groq
+    - agent_name: decision_reviewer
+      role: decision_reviewer
+      stage: 2
+      channel: fast
+      provider: openai
+      model: "openai/nemotron-3-nano-30b-reasoning"
+      upstream_provider: nvidia
+      fallback_provider: openai
+      fallback_model: "openai/gemini-3.5-flash-lite"
+      fallback_upstream_provider: google
+
+# Configurable AI Command Center (operational assistant, separate from AI Committee).
+# Conservative concurrency=1 for 4GB RAM workstation; strictly paper-only with
+# explicit user confirmation required for config changes and paper-order proposals.
+command_center:
+  enabled: true
+  primary_provider: openai
+  primary_model: "openai/gpt-oss-120b"
+  primary_channel: fast
+  # Groq reasoning models intermittently return HTTP 400 json_validate_failed when
+  # response_format=json_object is forced; orchestrator still requires & validates strict JSON.
+  primary_use_response_format: false
+  fallback_provider: openai
+  fallback_model: "openai/gemini-3.5-flash-lite"
+  fallback_channel: fast
+  fallback_use_response_format: true
+  lightweight_provider: openai
+  lightweight_model: "openai/gpt-oss-20b"
+  lightweight_channel: fast
+  lightweight_use_response_format: false
+  complex_provider: openai
+  complex_model: "openai/nemotron-3-nano-30b-reasoning"
+  complex_channel: deep
+  complex_use_response_format: true
+  fallback_candidates:
+    - provider: openai
+      model: "openai/gpt-oss-20b"
+      channel: fast
+      use_response_format: false
+    - provider: openai
+      model: "openai/gemini-3.5-flash-lite"
+      channel: fast
+      use_response_format: true
+  timeout_seconds: 20.0
+  tool_timeout_seconds: 30.0
+  max_retries: 1
+  max_short_retry_after_seconds: 5.0
+  max_steps: 8
+  max_tool_calls: 10
+  max_concurrency: 1
+  max_tokens: 2048
+  temperature: 0.1
+  max_backtest_days: 730
+  max_backtests_per_task: 4
+  confirmation_ttl_seconds: 900
 
 agents:
   enabled:
