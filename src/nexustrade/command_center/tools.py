@@ -1736,7 +1736,18 @@ async def _handle_prepare_paper_order(
         raise PermissionError(
             f"NEEDS_REVIEW: Validated trade plan {args.plan_id!r} is missing a structural stop-loss."
         )
-    eff_stop_loss = float(plan.stop_loss.stop_loss_price)
+    raw_plan_sl = plan.stop_loss.stop_loss_price
+    if (
+        isinstance(raw_plan_sl, bool)
+        or not isinstance(raw_plan_sl, (int, float))
+        or not math.isfinite(float(raw_plan_sl))
+        or float(raw_plan_sl) <= 0.0
+    ):
+        raise PermissionError(
+            f"NEEDS_REVIEW: Validated trade plan {args.plan_id!r} has an invalid structural "
+            f"stop-loss ({raw_plan_sl!r})."
+        )
+    eff_stop_loss = float(raw_plan_sl)
     if args.stop_loss is not None and not math.isclose(
         float(args.stop_loss), eff_stop_loss, rel_tol=1e-9, abs_tol=1e-6
     ):

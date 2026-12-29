@@ -1281,3 +1281,91 @@ def test_plan_backed_order_risk_uses_projected_fill_price(tmp_path: Path) -> Non
     o_after = eng.get_order(o.order_id)
     assert o_after is not None and o_after.reapproval_required is True
     assert o_after.remaining_qty == pytest.approx(83.0)
+
+
+def test_plan_without_structural_stop_loss_fails_closed_even_with_caller_stop(
+    tmp_path: Path,
+) -> None:
+    eng = _engine(tmp_path)
+    assert eng._validation_store is not None
+    now = _utc_now()
+
+    plan_no_stop = ValidatedTradePlan(
+        plan_id="p_no_stop",
+        validated_at=now,
+        as_of=now,
+        status=SetupValidationStatus.VALID,
+        symbol="AAPL",
+        market="us_equity",
+        direction="LONG",
+        timeframe="1d",
+        entry_price=100.0,
+        stop_loss=None,
+        targets=[],
+    )
+    eng._validation_store.save(plan_no_stop)
+
+    # Must reject even when caller supplies a valid positive stop_loss.
+    with pytest.raises(ValueError, match="missing a structural stop-loss"):
+        eng.submit_order_for_approval(
+            symbol="AAPL",
+            side="buy",
+            quantity=10.0,
+            market="us_equity",
+            timeframe="1d",
+            reference_price=100.0,
+            stop_loss=95.0,
+            plan_id="p_no_stop",
+        )
+    assert eng.list_orders() == []
+
+    # Invalid / non-finite / non-positive / boolean plan stop-loss values must fail closed.
+    bad_stops: list[Any] = [0.0, -5.0, float("nan"), float("inf"), float("-inf"), True]
+    for bad_sl in bad_stops:
+        bad_plan = plan_no_stop.model_copy(
+            update={
+                "plan_id": f"p_bad_sl_{bad_sl}",
+                "stop_loss": StructuralStopPlan(
+                    stop_loss_price=95.0,
+                    structure_anchor=95.0,
+                    structure_source="swing_low",
+                    distance=5.0,
+                    risk_pct=0.05,
+                    explanation="test",
+                ).model_copy(update={"stop_loss_price": bad_sl}),
+            }
+        )
+        # Stub load() to simulate an unvalidated/corrupted persisted stop_loss_price.
+        orig_load = eng._validation_store.load
+        eng._validation_store.load = lambda pid, _bp=bad_plan: _bp if pid == _bp.plan_id else orig_load(pid)  # type: ignore[method-assign]
+        try:
+            with pytest.raises(ValueError, match="invalid structural stop_loss"):
+                eng.submit_order_for_approval(
+                    symbol="AAPL",
+                    side="buy",
+                    quantity=10.0,
+                    market="us_equity",
+                    timeframe="1d",
+                    reference_price=100.0,
+                    stop_loss=95.0,
+                    plan_id=bad_plan.plan_id,
+                )
+        finally:
+            eng._validation_store.load = orig_load  # type: ignore[method-assign]
+        assert eng.list_orders() == []
+
+    # Valid plan with a structural stop-loss still succeeds when caller omits stop_loss.
+    _seed_valid_plan(eng, plan_id="p_valid_derive", symbol="AAPL", entry=100.0, stop=95.0)
+    order = eng.submit_order_for_approval(
+        symbol="AAPL",
+        side="buy",
+        quantity=10.0,
+        market="us_equity",
+        timeframe="1d",
+        reference_price=100.0,
+        plan_id="p_valid_derive",
+    )
+    assert order.status == PaperOrderStatus.PENDING_APPROVAL
+    assert order.stop_loss == pytest.approx(95.0)
+    assert order.take_profit == pytest.approx(110.0)
+    assert len(eng.list_orders()) == 1

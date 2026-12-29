@@ -763,11 +763,13 @@ class RealisticPaperTradingEngine:
         stop_loss: float | None,
         take_profit: float | None,
         targets: list[PaperTargetLeg] | None = None,
-    ) -> tuple[float | None, float | None, list[PaperTargetLeg]]:
+    ) -> tuple[float, float | None, list[PaperTargetLeg]]:
         """Enforce strict consistency between a validated plan and order parameters.
 
-        Returns authoritative ``(stop_loss, take_profit, targets)`` derived directly
-        from the validated plan. Raises ``ValueError`` on any mismatch.
+        Requires the validated plan to carry a finite positive structural stop-loss
+        and never substitutes a caller-supplied stop-loss. Returns authoritative
+        ``(stop_loss, take_profit, targets)`` derived directly from the validated plan.
+        Raises ``ValueError`` on any missing, invalid, or mismatched value.
         """
         if plan.symbol.strip().upper() != symbol.strip().upper():
             raise ValueError(
@@ -787,18 +789,26 @@ class RealisticPaperTradingEngine:
                 f"Trade plan timeframe ({plan.timeframe}) does not match order timeframe ({timeframe})."
             )
 
-        plan_sl: float | None = None
-        if plan.stop_loss is not None:
-            plan_sl = float(plan.stop_loss.stop_loss_price)
-            if stop_loss is not None and not math.isclose(
-                float(stop_loss), plan_sl, rel_tol=1e-9, abs_tol=1e-6
-            ):
-                raise ValueError(
-                    f"Order stop_loss ({stop_loss}) does not match validated trade plan "
-                    f"stop_loss ({plan_sl})."
-                )
-        else:
-            plan_sl = stop_loss
+        if plan.stop_loss is None:
+            raise ValueError(
+                f"Validated trade plan {plan.plan_id!r} is missing a structural stop-loss; "
+                "cannot substitute a caller-supplied stop_loss."
+            )
+        raw_plan_sl = plan.stop_loss.stop_loss_price
+        if not _is_pos_finite(raw_plan_sl):
+            raise ValueError(
+                f"Validated trade plan {plan.plan_id!r} has an invalid structural stop_loss "
+                f"({raw_plan_sl!r})."
+            )
+        plan_sl = float(raw_plan_sl)
+        if stop_loss is not None and (
+            not _is_pos_finite(stop_loss)
+            or not math.isclose(float(stop_loss), plan_sl, rel_tol=1e-9, abs_tol=1e-6)
+        ):
+            raise ValueError(
+                f"Order stop_loss ({stop_loss}) does not match validated trade plan "
+                f"stop_loss ({plan_sl})."
+            )
 
         plan_target_legs = [
             PaperTargetLeg(
