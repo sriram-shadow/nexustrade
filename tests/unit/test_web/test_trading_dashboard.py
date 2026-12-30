@@ -67,6 +67,84 @@ def test_classify_quote_freshness_levels() -> None:
     )[0] == "historical"
 
 
+def test_classify_quote_freshness_respects_stale_closed_and_future_metadata() -> None:
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    # Explicit closed-market stale flag must NEVER be classified as live or delayed.
+    assert classify_quote_freshness(
+        {
+            "last": 342.5,
+            "age_seconds": 15.0,
+            "is_stale": True,
+            "data_freshness": "last_known_closed",
+            "market_status": "closed",
+        },
+        now=now,
+    ) == ("last_known_closed", 15.0)
+    assert classify_quote_freshness(
+        {
+            "last": 342.5,
+            "timestamp": (now - timedelta(days=2)).isoformat(),
+            "is_stale": True,
+            "data_freshness": "last_known_closed",
+            "market_status": "closed",
+        },
+        now=now,
+    )[0] == "last_known_closed"
+    # Generic is_stale=True with small age_seconds must never report live.
+    assert classify_quote_freshness(
+        {"last": 100.0, "age_seconds": 10.0, "is_stale": True}, now=now
+    ) == ("stale", 10.0)
+    # Future timestamps and negative/NaN ages must fail closed to unavailable.
+    assert classify_quote_freshness(
+        {"last": 100.0, "timestamp": (now + timedelta(seconds=60)).isoformat()}, now=now
+    ) == ("unavailable", None)
+    assert classify_quote_freshness(
+        {"last": 100.0, "age_seconds": -5.0}, now=now
+    ) == ("unavailable", None)
+    assert classify_quote_freshness(
+        {"last": 100.0, "age_seconds": float("nan")}, now=now
+    ) == ("unavailable", None)
+    # Normal fresh open-market quote still reports live.
+    assert classify_quote_freshness(
+        {
+            "last": 100.0,
+            "age_seconds": 25.0,
+            "is_stale": False,
+            "data_freshness": "live_or_delayed",
+            "market_status": "open",
+        },
+        now=now,
+    ) == ("live", 25.0)
+    # Closed market must NEVER be presented as live even when age_seconds is small.
+    assert classify_quote_freshness(
+        {
+            "last": 100.0,
+            "age_seconds": 15.0,
+            "is_stale": False,
+            "data_freshness": "live_or_delayed",
+            "market_status": "closed",
+        },
+        now=now,
+    ) == ("closed", 15.0)
+    # Stale or future timestamp must override a small age_seconds value.
+    assert classify_quote_freshness(
+        {
+            "last": 100.0,
+            "age_seconds": 10.0,
+            "timestamp": (now - timedelta(days=2)).isoformat(),
+        },
+        now=now,
+    )[0] == "historical"
+    assert classify_quote_freshness(
+        {
+            "last": 100.0,
+            "age_seconds": 10.0,
+            "timestamp": (now + timedelta(seconds=60)).isoformat(),
+        },
+        now=now,
+    ) == ("unavailable", None)
+
+
 def test_format_optional_metric_never_turns_missing_into_zero() -> None:
     assert format_optional_metric(None) == "Unavailable"
     assert format_optional_metric(float("nan"), kind="percent") == "Unavailable"
@@ -363,3 +441,198 @@ def test_all_phase13_views_handle_backend_offline_gracefully(monkeypatch: pytest
         tv.render_audit_and_status,
     ):
         fn(_offline, _offline)
+
+
+def test_market_overview_warns_on_last_known_closed_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Market Overview must visibly flag closed-market stale quotes and warn."""
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    import nexustrade.web.trading_views as tv
+
+    df_frames: list[Any] = []
+    warnings: list[tuple[str, str | None]] = []
+
+    fake_st = MagicMock()
+    fake_st.session_state = {}
+    fake_st.container.side_effect = lambda *a, **kw: nullcontext()
+    fake_st.columns.side_effect = lambda n, **kw: [
+        MagicMock() for _ in range(n if isinstance(n, int) else len(n))
+    ]
+    fake_st.pills.return_value = []
+    fake_st.number_input.return_value = 5
+    fake_st.button.return_value = True
+    fake_st.dataframe.side_effect = lambda df, *a, **kw: df_frames.append(df)
+    fake_st.warning.side_effect = lambda msg, *a, **kw: warnings.append(
+        (str(msg), kw.get("title"))
+    )
+    monkeypatch.setattr(tv, "st", fake_st)
+
+    def _fake_get(path: str, **params: Any) -> Any:
+        if path == "/config":
+            return {"markets": {"us_equity": {"enabled": True, "symbols": ["AAPL"]}}}
+        if path == "/markets/AAPL/quote":
+            return {
+                "symbol": "AAPL",
+                "bid": 342.0,
+                "ask": 343.0,
+                "last": 342.5,
+                "volume": 1000.0,
+                "source": "yahoo",
+                "timestamp": "2026-12-25T21:00:00+00:00",
+                "age_seconds": 15.0,
+                "is_stale": True,
+                "data_freshness": "last_known_closed",
+                "market_status": "closed",
+            }
+        return {"_error": "not needed"}
+
+    tv.render_market_overview(_fake_get, _fake_get)
+
+    assert len(df_frames) == 1
+    assert df_frames[0].iloc[0]["Status"] == "last_known_closed"
+    assert any(title == "Stale or closed-market quotes" for _, title in warnings)
+
+
+def test_workstation_watchlist_warns_on_standalone_closed_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Workstation Active Watchlist must label standalone closed quotes stale and warn."""
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    import nexustrade.web.workstation_views as wv
+
+    df_frames: list[Any] = []
+    warnings: list[tuple[str, str | None]] = []
+
+    fake_st = MagicMock()
+    fake_st.session_state = {}
+    fake_st.container.side_effect = lambda *a, **kw: nullcontext()
+    fake_st.columns.side_effect = lambda n, **kw: [
+        MagicMock() for _ in range(n if isinstance(n, int) else len(n))
+    ]
+    fake_st.button.return_value = False
+    fake_st.selectbox.return_value = "AAPL"
+    fake_st.segmented_control.return_value = "1d"
+    fake_st.dataframe.side_effect = lambda df, *a, **kw: df_frames.append(df)
+    fake_st.warning.side_effect = lambda msg, *a, **kw: warnings.append(
+        (str(msg), kw.get("title"))
+    )
+    monkeypatch.setattr(wv, "st", fake_st)
+
+    def _fake_get(path: str, **params: Any) -> Any:
+        if path == "/config":
+            return {"markets": {"us_equity": {"enabled": True, "symbols": ["AAPL"]}}}
+        if path == "/health/providers":
+            return {"status": "not_started"}
+        if path == "/markets/AAPL/quote" and params.get("standalone") == "true":
+            return {
+                "symbol": "AAPL",
+                "bid": 342.0,
+                "ask": 343.0,
+                "last": 342.5,
+                "volume": 1000.0,
+                "source": "yahoo",
+                "timestamp": "2026-12-25T21:00:00+00:00",
+                "age_seconds": 15.0,
+                "standalone": True,
+                "is_stale": True,
+                "data_freshness": "last_known_closed",
+                "market_status": "closed",
+            }
+        if path == "/paper-trading/portfolio":
+            return {"_error": "offline"}
+        return {"_error": "offline"}
+
+    wv.render_trading_dashboard(_fake_get, _fake_get)
+
+    wl_df = next(df for df in df_frames if "As of (UTC)" in df.columns)
+    assert wl_df.iloc[0]["Status"] == "last close (stale, RO)"
+    assert wl_df.iloc[0]["Session"] == "closed"
+    assert wl_df.iloc[0]["As of (UTC)"] == "2026-12-25 21:00:00"
+    assert any(title == "Stale or closed-market quotes" for _, title in warnings)
+
+
+def test_market_overview_hides_invalid_non_error_quote_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-error invalid quotes (negative/future) must render Unavailable, not bad prices."""
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    import nexustrade.web.trading_views as tv
+
+    df_frames: list[Any] = []
+    fake_st = MagicMock()
+    fake_st.session_state = {}
+    fake_st.container.side_effect = lambda *a, **kw: nullcontext()
+    fake_st.columns.side_effect = lambda n, **kw: [
+        MagicMock() for _ in range(n if isinstance(n, int) else len(n))
+    ]
+    fake_st.pills.return_value = []
+    fake_st.number_input.return_value = 5
+    fake_st.button.return_value = True
+    fake_st.dataframe.side_effect = lambda df, *a, **kw: df_frames.append(df)
+    monkeypatch.setattr(tv, "st", fake_st)
+
+    def _fake_get(path: str, **params: Any) -> Any:
+        if path == "/config":
+            return {"markets": {"us_equity": {"enabled": True, "symbols": ["AAPL"]}}}
+        if path == "/markets/AAPL/quote":
+            return {"symbol": "AAPL", "last": -1.0, "bid": -2.0, "ask": -1.0, "volume": 10}
+        return {"_error": "not needed"}
+
+    tv.render_market_overview(_fake_get, _fake_get)
+    assert df_frames[0].iloc[0]["Last"] == "Unavailable"
+    assert df_frames[0].iloc[0]["Bid"] == "—"
+    assert df_frames[0].iloc[0]["Status"] == "unavailable"
+
+
+def test_workstation_watchlist_converts_timestamp_offset_to_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Active Watchlist 'As of (UTC)' must convert non-UTC offsets to UTC."""
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    import nexustrade.web.workstation_views as wv
+
+    df_frames: list[Any] = []
+    fake_st = MagicMock()
+    fake_st.session_state = {}
+    fake_st.container.side_effect = lambda *a, **kw: nullcontext()
+    fake_st.columns.side_effect = lambda n, **kw: [
+        MagicMock() for _ in range(n if isinstance(n, int) else len(n))
+    ]
+    fake_st.button.return_value = False
+    fake_st.selectbox.return_value = "RELIANCE.NS"
+    fake_st.segmented_control.return_value = "1d"
+    fake_st.dataframe.side_effect = lambda df, *a, **kw: df_frames.append(df)
+    monkeypatch.setattr(wv, "st", fake_st)
+
+    def _fake_get(path: str, **params: Any) -> Any:
+        if path == "/config":
+            return {"markets": {"india_equity": {"enabled": True, "symbols": ["RELIANCE.NS"]}}}
+        if path == "/health/providers":
+            return {"status": "not_started"}
+        if path == "/markets/RELIANCE.NS/quote" and params.get("standalone") == "true":
+            return {
+                "symbol": "RELIANCE.NS",
+                "last": 2500.0,
+                "source": "yahoo",
+                "timestamp": "2026-12-26T02:30:00+05:30",
+                "age_seconds": 15.0,
+                "standalone": True,
+                "is_stale": False,
+                "data_freshness": "live_or_delayed",
+                "market_status": "closed",
+            }
+        return {"_error": "offline"}
+
+    wv.render_trading_dashboard(_fake_get, _fake_get)
+    wl_df = next(df for df in df_frames if "As of (UTC)" in df.columns)
+    assert wl_df.iloc[0]["As of (UTC)"] == "2026-12-25 21:00:00"
+    assert wl_df.iloc[0]["Status"] == "closed (RO)"

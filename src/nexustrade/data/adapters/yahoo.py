@@ -79,8 +79,16 @@ class YahooFinanceAdapter(DataProviderInterface):
             raise ValueError(f"Unsupported Yahoo timeframe: {timeframe}")
         interval = _TIMEFRAME_MAP[timeframe]
         source_timeframe = "1h" if timeframe == "4h" else timeframe
-        start_utc = start.astimezone(UTC)
-        end_utc = end.astimezone(UTC)
+        start_utc = (
+            start.replace(tzinfo=UTC)
+            if start.tzinfo is None or start.utcoffset() is None
+            else start.astimezone(UTC)
+        )
+        end_utc = (
+            end.replace(tzinfo=UTC)
+            if end.tzinfo is None or end.utcoffset() is None
+            else end.astimezone(UTC)
+        )
 
         def _download() -> list[OHLCV]:
             try:
@@ -103,22 +111,57 @@ class YahooFinanceAdapter(DataProviderInterface):
                     df.columns = df.columns.get_level_values(0)
 
                 bars: list[OHLCV] = []
-                for ts, row in df.iterrows():
-                    o = float(row["Open"])
-                    h = float(row["High"])
-                    l_ = float(row["Low"])
-                    c = float(row["Close"])
-                    v = float(row["Volume"])
+                skip_reasons: dict[str, int] = {}
 
-                    bar_ts = ts.to_pydatetime()  # type: ignore[union-attr]
-                    if bar_ts.tzinfo is None:
-                        # Naive Yahoo indexes represent exchange wall time for
-                        # equities; do not silently reinterpret them as UTC.
-                        bar_ts = bar_ts.replace(
-                            tzinfo=ZoneInfo(self._exchange_timezone(symbol))
-                        ).astimezone(UTC)
-                    else:
-                        bar_ts = bar_ts.astimezone(UTC)
+                def _record_skip(reason: str) -> None:
+                    skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+
+                for ts, row in df.iterrows():
+                    try:
+                        raw_values = (
+                            row["Open"],
+                            row["High"],
+                            row["Low"],
+                            row["Close"],
+                            row["Volume"],
+                        )
+                        if any(isinstance(val, bool) or val is None for val in raw_values):
+                            _record_skip("non_numeric_or_missing")
+                            continue
+                        o, h, l_, c, v = (float(val) for val in raw_values)
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        _record_skip("non_numeric_or_missing")
+                        continue
+
+                    if not all(math.isfinite(val) for val in (o, h, l_, c, v)):
+                        _record_skip("non_finite")
+                        continue
+                    if min(o, h, l_, c) <= 0.0:
+                        _record_skip("non_positive_price")
+                        continue
+                    if v < 0.0:
+                        _record_skip("negative_volume")
+                        continue
+                    if h < max(o, l_, c) or l_ > min(o, h, c):
+                        _record_skip("inconsistent_ohlc")
+                        continue
+
+                    try:
+                        bar_ts = ts.to_pydatetime()  # type: ignore[union-attr]
+                        if not isinstance(bar_ts, datetime) or bar_ts is None:
+                            _record_skip("invalid_timestamp")
+                            continue
+                        if bar_ts.tzinfo is None:
+                            # Naive Yahoo indexes represent exchange wall time for
+                            # equities; do not silently reinterpret them as UTC.
+                            bar_ts = bar_ts.replace(
+                                tzinfo=ZoneInfo(self._exchange_timezone(symbol))
+                            ).astimezone(UTC)
+                        else:
+                            bar_ts = bar_ts.astimezone(UTC)
+                    except (AttributeError, TypeError, ValueError, OverflowError):
+                        _record_skip("invalid_timestamp")
+                        continue
 
                     if timeframe != "4h" and (bar_ts < start_utc or bar_ts > end_utc):
                         logger.debug(
@@ -140,6 +183,19 @@ class YahooFinanceAdapter(DataProviderInterface):
                             timeframe=source_timeframe,
                             source=self.name,
                         )
+                    )
+                if skip_reasons:
+                    total_skipped = sum(skip_reasons.values())
+                    reasons_text = ", ".join(
+                        f"{reason}={count}"
+                        for reason, count in sorted(skip_reasons.items())
+                    )
+                    logger.warning(
+                        "Skipped %d invalid Yahoo OHLCV row(s) for %s (%s): %s",
+                        total_skipped,
+                        symbol,
+                        timeframe,
+                        reasons_text,
                     )
                 return bars
             except Exception:
@@ -173,19 +229,30 @@ class YahooFinanceAdapter(DataProviderInterface):
                 ticker = yf.Ticker(symbol)
                 info = ticker.info or {}
 
-                bid = float(info.get("bid", 0.0) or 0.0)
-                ask = float(info.get("ask", 0.0) or 0.0)
-                last = float(
+                raw_bid = info.get("bid")
+                raw_ask = info.get("ask")
+                raw_last = (
                     info.get("regularMarketPrice")
                     or info.get("currentPrice")
                     or info.get("previousClose")
-                    or 0.0
                 )
-                volume = float(
-                    info.get("regularMarketVolume")
-                    or info.get("volume")
-                    or 0.0
-                )
+                raw_volume = info.get("regularMarketVolume")
+                if raw_volume is None:
+                    raw_volume = info.get("volume")
+                if any(
+                    isinstance(val, bool)
+                    for val in (raw_bid, raw_ask, raw_last, raw_volume)
+                ):
+                    logger.warning(
+                        "Yahoo returned boolean quote field(s) for %s; "
+                        "requesting provider failover",
+                        symbol,
+                    )
+                    return self._empty_quote(symbol)
+                bid = float(raw_bid or 0.0)
+                ask = float(raw_ask or 0.0)
+                last = float(raw_last or 0.0)
+                volume = float(raw_volume or 0.0)
 
                 # Yahoo's regularMarketTime is the source timestamp. Never stamp
                 # a quote with local fetch time: that would make old prices look

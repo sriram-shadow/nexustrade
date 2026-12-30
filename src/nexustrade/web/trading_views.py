@@ -127,7 +127,12 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
             sym = item["symbol"]
             quote = api_get(f"/markets/{sym}/quote")
             freshness, age_s = classify_quote_freshness(quote)
-            if _is_error(quote):
+            if _is_error(quote) or freshness == "unavailable":
+                detail_msg = (
+                    str(quote["_error"])[:120]
+                    if _is_error(quote)
+                    else "Invalid, missing, or future-dated quote"
+                )
                 rows.append(
                     {
                         "Symbol": sym,
@@ -139,7 +144,7 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
                         "Source": "—",
                         "Age (s)": None,
                         "Status": freshness,
-                        "Detail": str(quote["_error"])[:120],
+                        "Detail": detail_msg,
                     }
                 )
             else:
@@ -179,6 +184,15 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
                 "One or more watchlist quotes are unavailable. Initialize the runtime "
                 "or check provider health in Audit & system status.",
                 title="Incomplete market quotes",
+            )
+        if any(
+            r["Status"] in ("last_known_closed", "closed", "stale", "historical")
+            for r in rows
+        ):
+            st.warning(
+                "One or more watchlist prices are stale or last-known closed-market "
+                "quotes. Treat them as reference-only prices, not current executable quotes.",
+                title="Stale or closed-market quotes",
             )
 
     st.divider()

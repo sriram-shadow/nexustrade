@@ -241,3 +241,142 @@ async def test_yahoo_accepts_one_week_alias(monkeypatch):
         "AAPL", "1wk", datetime(2026, 1, 5, tzinfo=UTC),
         datetime(2026, 1, 12, tzinfo=UTC))
     assert captured["interval"] == "1wk"
+
+
+@pytest.mark.asyncio
+async def test_yahoo_skips_corrupt_ohlcv_rows_and_keeps_valid_bars(monkeypatch, caplog):
+    import logging
+
+    index = pd.date_range("2026-12-01 00:00:00+00:00", periods=4, freq="1D")
+    frame = pd.DataFrame(
+        {
+            "Open": [1.08, 1.08, 1.08, 1.08],
+            "High": [1.09, 1.08427, 1.09, float("nan")],
+            "Low": [1.07, 1.07, 1.07648, 1.07],
+            "Close": [1.085, 1.08441, 1.07619, 1.08],  # row1 C>H, row2 C<L, row3 NaN
+            "Volume": [0.0, 0.0, 0.0, 0.0],
+        },
+        index=index,
+    )
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+
+    with caplog.at_level(logging.WARNING, logger="nexustrade.data.adapters.yahoo"):
+        bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+            "EURUSD=X",
+            "1d",
+            datetime(2026, 11, 30, tzinfo=UTC),
+            datetime(2026, 12, 10, tzinfo=UTC),
+        )
+
+    assert len(bars) == 1
+    assert bars[0].timestamp == datetime(2026, 12, 1, tzinfo=UTC)
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "Skipped 3 invalid Yahoo OHLCV row(s)" in m
+        and "inconsistent_ohlc=2" in m
+        and "non_finite=1" in m
+        for m in messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_yahoo_skips_non_numeric_missing_inf_and_retains_surrounding_valid_rows(
+    monkeypatch, caplog
+):
+    import logging
+
+    index = pd.date_range("2026-12-01 00:00:00+00:00", periods=9, freq="1D")
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0, "N/A", None, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0],
+            "High": [105.0, 105.0, 105.0, float("nan"), float("inf"), 108.0, 107.0, 110.0, 111.0],
+            "Low": [99.0, 99.0, 99.0, 99.0, 99.0, float("-inf"), 104.0, 105.0, 106.0],
+            "Close": [102.0, 101.0, 101.0, 101.0, 101.0, 105.0, 108.0, 104.0, 109.0],
+            "Volume": [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 2000],
+        },
+        index=index,
+        dtype=object,
+    )
+    # Row 0: valid (2026-12-01)
+    # Row 1: "N/A" -> non_numeric_or_missing
+    # Row 2: None -> non_numeric_or_missing
+    # Row 3: NaN -> non_finite
+    # Row 4: +inf -> non_finite
+    # Row 5: -inf -> non_finite
+    # Row 6: Close 108 > High 107 -> inconsistent_ohlc
+    # Row 7: Close 104 < Low 105 -> inconsistent_ohlc
+    # Row 8: valid (2026-12-09)
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+
+    with caplog.at_level(logging.WARNING, logger="nexustrade.data.adapters.yahoo"):
+        bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+            "AAPL",
+            "1d",
+            datetime(2026, 11, 30, tzinfo=UTC),
+            datetime(2026, 12, 10, tzinfo=UTC),
+        )
+
+    assert [b.timestamp for b in bars] == [
+        datetime(2026, 12, 1, tzinfo=UTC),
+        datetime(2026, 12, 9, tzinfo=UTC),
+    ]
+    assert [b.close for b in bars] == [102.0, 109.0]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "Skipped 7 invalid Yahoo OHLCV row(s)" in m
+        and "non_numeric_or_missing=2" in m
+        and "non_finite=3" in m
+        and "inconsistent_ohlc=2" in m
+        for m in messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_yahoo_skips_nat_timestamp_and_retains_valid_rows(monkeypatch, caplog):
+    import logging
+
+    index = pd.DatetimeIndex(
+        ["2026-12-01 00:00:00+00:00", pd.NaT, "2026-12-03 00:00:00+00:00"]
+    )
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0, 101.0, 102.0],
+            "High": [105.0, 106.0, 107.0],
+            "Low": [99.0, 100.0, 101.0],
+            "Close": [102.0, 103.0, 104.0],
+            "Volume": [100, 100, 100],
+        },
+        index=index,
+    )
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(download=lambda *a, **k: frame))
+
+    with caplog.at_level(logging.WARNING, logger="nexustrade.data.adapters.yahoo"):
+        bars = await yahoo.YahooFinanceAdapter().get_ohlcv(
+            "AAPL",
+            "1d",
+            datetime(2026, 11, 30, tzinfo=UTC),
+            datetime(2026, 12, 5, tzinfo=UTC),
+        )
+
+    assert [b.close for b in bars] == [102.0, 104.0]
+    assert any("invalid_timestamp=1" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_yahoo_quote_rejects_boolean_fields(monkeypatch):
+    class _FakeTicker:
+        info = {
+            "bid": True,
+            "ask": 2.0,
+            "regularMarketPrice": 1.5,
+            "regularMarketVolume": 100,
+            "regularMarketTime": int(datetime(2026, 12, 28, 15, 0, tzinfo=UTC).timestamp()),
+        }
+
+    monkeypatch.setattr(yahoo, "_YF_AVAILABLE", True)
+    monkeypatch.setattr(yahoo, "yf", SimpleNamespace(Ticker=lambda s: _FakeTicker()))
+    q = await yahoo.YahooFinanceAdapter().get_quote("AAPL")
+    assert q.last == 0.0

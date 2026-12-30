@@ -41,6 +41,8 @@ def validate_ohlcv_bars(
                 f"{prefix} timeframe mismatch: expected {timeframe}, got {bar.timeframe}"
             )
         timestamp = bar.timestamp
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError(f"{prefix} timestamp must be timezone-aware")
         if timestamp < start or timestamp > end:
             raise ValueError(f"{prefix} timestamp is outside the requested range")
         if previous_timestamp is not None and timestamp <= previous_timestamp:
@@ -56,6 +58,8 @@ def validate_ohlcv_bars(
             "volume": bar.volume,
         }
         for field_name, value in values.items():
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise ValueError(f"{prefix} {field_name} must be numeric")
             if not math.isfinite(value):
                 raise ValueError(f"{prefix} {field_name} must be finite")
 

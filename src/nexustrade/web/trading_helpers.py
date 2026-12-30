@@ -81,9 +81,10 @@ def classify_quote_freshness(
     delayed_max_seconds: float = 900.0,
     stale_max_seconds: float = 86_400.0,
 ) -> tuple[str, float | None]:
-    """Classify a quote as live, delayed, stale, historical, or unavailable.
+    """Classify a quote as live, delayed, stale, last_known_closed, historical, or unavailable.
 
-    Returns ``(status, age_seconds)``. Never marks missing or error responses as live.
+    Returns ``(status, age_seconds)``. Never marks missing, error, future-dated,
+    or explicitly stale/closed-market quotes as live or delayed.
     """
     if not isinstance(quote, Mapping) or "_error" in quote:
         return "unavailable", None
@@ -92,11 +93,15 @@ def classify_quote_freshness(
     if last_px is None or last_px <= 0.0:
         return "unavailable", None
 
-    age = safe_float(quote.get("age_seconds"))
-    if age is None:
-        ts_raw = quote.get("timestamp")
-        if not ts_raw:
-            return "historical", None
+    raw_age: float | None = None
+    if quote.get("age_seconds") is not None:
+        raw_age = safe_float(quote.get("age_seconds"))
+        if raw_age is None or raw_age < 0.0:
+            return "unavailable", None
+
+    ts_age: float | None = None
+    ts_raw = quote.get("timestamp")
+    if ts_raw is not None and str(ts_raw).strip():
         try:
             ts = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
             if ts.tzinfo is None:
@@ -106,17 +111,48 @@ def classify_quote_freshness(
             ref_now = now.astimezone(UTC) if now and now.tzinfo else (
                 now.replace(tzinfo=UTC) if now else datetime.now(UTC)
             )
-            age = max(0.0, (ref_now - ts).total_seconds())
+            delta = (ref_now - ts).total_seconds()
+            if delta < 0.0:
+                return "unavailable", None
+            ts_age = delta
         except Exception:
             return "unavailable", None
 
+    if raw_age is not None and ts_age is not None:
+        age: float | None = max(raw_age, ts_age)
+    elif raw_age is not None:
+        age = raw_age
+    else:
+        age = ts_age
+
+    rounded_age = round(age, 1) if age is not None else None
+    data_freshness = str(quote.get("data_freshness") or "").strip().lower()
+    market_status = str(quote.get("market_status") or "").strip().lower()
+    explicit_stale = quote.get("is_stale") is True
+
+    if data_freshness == "last_known_closed" or (
+        explicit_stale and market_status == "closed"
+    ):
+        return "last_known_closed", rounded_age
+
+    if market_status == "closed":
+        return "closed", rounded_age
+
+    if explicit_stale:
+        if age is not None and age > stale_max_seconds:
+            return "historical", rounded_age
+        return "stale", rounded_age
+
+    if age is None:
+        return "historical", None
+
     if age <= live_max_seconds:
-        return "live", round(age, 1)
+        return "live", rounded_age
     if age <= delayed_max_seconds:
-        return "delayed", round(age, 1)
+        return "delayed", rounded_age
     if age <= stale_max_seconds:
-        return "stale", round(age, 1)
-    return "historical", round(age, 1)
+        return "stale", rounded_age
+    return "historical", rounded_age
 
 
 def extract_configured_watchlist(config_payload: Any) -> list[dict[str, str]]:

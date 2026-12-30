@@ -243,9 +243,9 @@ markets:
     symbols: ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ICICIBANK.NS"]
     data_provider: broker_data
   forex:
-    # Yahoo Finance FX ticker format.
+    # Deriv provides clean OHLCV candles; Yahoo FX quotes/1d OHLC are unreliable.
     symbols: ["EURUSD=X", "GBPUSD=X", "USDJPY=X", "AUDUSD=X"]
-    data_provider: yahoo
+    data_provider: deriv
   precious_metals:
     # International spot gold quoted in USD (not COMEX futures).
     symbols: ["XAUUSD=X"]
@@ -303,11 +303,11 @@ data:
   routing:
     us_equity: ["yahoo"]
     india_equity: ["broker_data", "yahoo"]
-    # Deriv is an OHLCV-only source; Yahoo remains the separate quote fallback.
+    # Deriv is OHLCV-only; Yahoo remains fallback (crossed FX quotes are rejected).
     forex: ["deriv", "yahoo"]
-    # Deriv is primary; Biquote is the free OHLC fallback.
-    # Yahoo remains last in the route; Deriv/Biquote never synthesize quotes.
-    precious_metals: ["deriv", "biquote", "yahoo"]
+    # Deriv is primary and Biquote is the free closed-candle OHLC fallback.
+    # Neither synthesizes quotes; Yahoo XAUUSD=X returns HTTP 404 and is excluded.
+    precious_metals: ["deriv", "biquote"]
     india_commodity: ["broker_data_mcx"]
   cache:
     enabled: true

@@ -613,25 +613,69 @@ def render_trading_dashboard(
                                     "Price": "Unavailable",
                                     "Status": "unavailable",
                                     "Session": sess,
+                                    "As of (UTC)": "—",
                                 }
                             )
                         else:
+                            api_sess = str(q.get("market_status") or "").strip().lower()
+                            display_sess = (
+                                api_sess if api_sess in {"open", "closed"} else sess
+                            )
+                            if fresh == "last_known_closed":
+                                status_label = (
+                                    "last close (stale, RO)"
+                                    if standalone_q
+                                    else "last close (stale)"
+                                )
+                            else:
+                                status_label = (
+                                    f"{fresh} (RO)" if standalone_q else fresh
+                                )
+                            as_of_raw = str(q.get("timestamp") or "").strip()
+                            as_of_disp = "—"
+                            if as_of_raw:
+                                try:
+                                    parsed_ts = datetime.fromisoformat(
+                                        as_of_raw.replace("Z", "+00:00")
+                                    )
+                                    if parsed_ts.tzinfo is None:
+                                        parsed_ts = parsed_ts.replace(tzinfo=UTC)
+                                    else:
+                                        parsed_ts = parsed_ts.astimezone(UTC)
+                                    as_of_disp = parsed_ts.strftime("%Y-%m-%d %H:%M:%S")
+                                except ValueError:
+                                    as_of_disp = "—"
                             wl_rows.append(
                                 {
                                     "Symbol": sym,
                                     "Price": _fmt_price(q.get("last")),
-                                    "Status": f"{fresh}{' (RO)' if standalone_q else ''}",
-                                    "Session": sess,
+                                    "Status": status_label,
+                                    "Session": display_sess,
+                                    "As of (UTC)": as_of_disp,
                                 }
                             )
                     st.session_state["ws_dash_wl_rows"] = wl_rows
+                wl_display_rows = st.session_state["ws_dash_wl_rows"]
                 st.dataframe(
-                    pd.DataFrame(st.session_state["ws_dash_wl_rows"]),
+                    pd.DataFrame(wl_display_rows),
                     width="stretch",
                     hide_index=True,
                     height=290,
                     alt="Active watchlist quotes and session status",
                 )
+                if any(
+                    any(
+                        tok in str(r.get("Status") or "")
+                        for tok in ("last close", "closed", "stale", "historical")
+                    )
+                    for r in wl_display_rows
+                ):
+                    st.warning(
+                        "One or more watchlist prices are stale or last-known closed-market "
+                        "quotes. They are read-only reference prices, not current executable "
+                        "market quotes.",
+                        title="Stale or closed-market quotes",
+                    )
             else:
                 st.info("No enabled instruments in backend configuration.")
 

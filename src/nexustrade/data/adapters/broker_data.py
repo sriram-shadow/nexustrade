@@ -7,8 +7,10 @@ OpenAlgo REST API running on localhost (or a remote instance).
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from nexustrade.core.interfaces import DataProviderInterface
 from nexustrade.core.models import OHLCV, Quote
@@ -51,6 +53,7 @@ class BrokerDataAdapter(DataProviderInterface):
         )
         self._markets = [market] if market else default_markets
         self._name = provider_name.strip() or "broker_data"
+        self._exchange_timezone = "Asia/Kolkata"
 
     @property
     def name(self) -> str:
@@ -73,7 +76,7 @@ class BrokerDataAdapter(DataProviderInterface):
         )
         payload = {
             "apikey": self._api_key,
-            "symbol": self._normalize_symbol(symbol),
+            "symbol": self._normalize_symbol_for_exchange(symbol),
             "exchange": self._exchange,
             "interval": interval,
             "start_date": start.strftime("%Y-%m-%d"),
@@ -89,30 +92,80 @@ class BrokerDataAdapter(DataProviderInterface):
             raise ValueError("OpenAlgo history response data must be a list")
 
         bars: list[OHLCV] = []
+        skip_reasons: dict[str, int] = {}
+
+        def _record_skip(reason: str) -> None:
+            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+
         for row in records:
             if not isinstance(row, dict):
+                _record_skip("malformed_row")
                 continue
             raw_timestamp = row.get("timestamp")
             if raw_timestamp is None:
                 raw_timestamp = row.get("date") or row.get("time")
             try:
-                timestamp = self._parse_timestamp(raw_timestamp)
+                timestamp = self._parse_timestamp(
+                    raw_timestamp, naive_tz=self._exchange_timezone
+                )
             except (TypeError, ValueError, OverflowError):
                 logger.warning("Skipping OpenAlgo bar with invalid timestamp: %r", raw_timestamp)
+                _record_skip("invalid_timestamp")
+                continue
+
+            raw_values = (
+                row.get("open"),
+                row.get("high"),
+                row.get("low"),
+                row.get("close"),
+                row.get("volume", 0),
+            )
+            if any(val is None or isinstance(val, bool) for val in raw_values):
+                _record_skip("non_numeric_or_missing")
+                continue
+            try:
+                o, h, l_, c, v = (float(val) for val in raw_values)  # type: ignore[arg-type]
+            except (TypeError, ValueError, OverflowError):
+                _record_skip("non_numeric_or_missing")
+                continue
+
+            if not all(math.isfinite(val) for val in (o, h, l_, c, v)):
+                _record_skip("non_finite")
+                continue
+            if min(o, h, l_, c) <= 0.0:
+                _record_skip("non_positive_price")
+                continue
+            if v < 0.0:
+                _record_skip("negative_volume")
+                continue
+            if h < max(o, l_, c) or l_ > min(o, h, c):
+                _record_skip("inconsistent_ohlc")
                 continue
 
             bars.append(
                 OHLCV(
                     timestamp=timestamp,
-                    open=float(row.get("open", 0)),
-                    high=float(row.get("high", 0)),
-                    low=float(row.get("low", 0)),
-                    close=float(row.get("close", 0)),
-                    volume=float(row.get("volume", 0)),
+                    open=o,
+                    high=h,
+                    low=l_,
+                    close=c,
+                    volume=v,
                     symbol=symbol,
                     timeframe=timeframe,
                     source="broker_data:openalgo",
                 )
+            )
+        if skip_reasons:
+            total_skipped = sum(skip_reasons.values())
+            reasons_text = ", ".join(
+                f"{reason}={count}" for reason, count in sorted(skip_reasons.items())
+            )
+            logger.warning(
+                "Skipped %d invalid OpenAlgo OHLCV row(s) for %s (%s): %s",
+                total_skipped,
+                symbol,
+                timeframe,
+                reasons_text,
             )
         return bars
 
@@ -125,7 +178,7 @@ class BrokerDataAdapter(DataProviderInterface):
         """
         payload = {
             "apikey": self._api_key,
-            "symbol": self._normalize_symbol(symbol),
+            "symbol": self._normalize_symbol_for_exchange(symbol),
             "exchange": self._exchange,
         }
         response = await self._post("/api/v1/quotes", payload)
@@ -144,18 +197,48 @@ class BrokerDataAdapter(DataProviderInterface):
                 "OpenAlgo quote response has no trustworthy market timestamp"
             )
         try:
-            timestamp = self._parse_timestamp(raw_timestamp)
+            timestamp = self._parse_timestamp(
+                raw_timestamp, naive_tz=self._exchange_timezone
+            )
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 "OpenAlgo quote response has an invalid market timestamp"
             ) from exc
 
+        raw_bid = quote_data.get("bid", 0)
+        raw_ask = quote_data.get("ask", 0)
+        raw_last = quote_data.get("ltp")
+        if raw_last is None or raw_last == 0:
+            raw_last = quote_data.get("last", 0)
+        raw_volume = quote_data.get("volume", 0)
+        if any(
+            val is None or isinstance(val, bool)
+            for val in (raw_bid, raw_ask, raw_last, raw_volume)
+        ):
+            raise ValueError("OpenAlgo quote response contains invalid numeric field(s)")
+        try:
+            bid = float(raw_bid)
+            ask = float(raw_ask)
+            last = float(raw_last)
+            volume = float(raw_volume)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("OpenAlgo quote response contains non-numeric field(s)") from exc
+        if (
+            not all(math.isfinite(val) for val in (bid, ask, last, volume))
+            or bid <= 0.0
+            or ask <= 0.0
+            or last <= 0.0
+            or volume < 0.0
+            or bid > ask
+        ):
+            raise ValueError("OpenAlgo quote response contains invalid price or volume values")
+
         return Quote(
             symbol=symbol,
-            bid=float(quote_data.get("bid", 0)),
-            ask=float(quote_data.get("ask", 0)),
-            last=float(quote_data.get("ltp", 0) or quote_data.get("last", 0)),
-            volume=float(quote_data.get("volume", 0)),
+            bid=bid,
+            ask=ask,
+            last=last,
+            volume=volume,
             timestamp=timestamp,
             source="broker_data:openalgo",
         )
@@ -170,33 +253,111 @@ class BrokerDataAdapter(DataProviderInterface):
             logger.warning("OpenAlgo health check failed at %s", self._host)
             return False
 
+    def _normalize_symbol_for_exchange(self, symbol: str) -> str:
+        """Normalize *symbol* and reject mismatches against ``self._exchange``."""
+        return self._normalize_symbol(symbol, exchange=self._exchange)
+
     @staticmethod
-    def _normalize_symbol(symbol: str) -> str:
-        """Convert NexusTrade's exchange-qualified symbol to OpenAlgo format."""
+    def _normalize_symbol(symbol: str, *, exchange: str | None = None) -> str:
+        """Convert NexusTrade's exchange-qualified symbol to OpenAlgo format.
+
+        When *exchange* is provided, cross-exchange suffixes are rejected
+        instead of silently querying the wrong exchange.
+        """
         normalized = symbol.strip()
-        if normalized.upper().startswith("MCX:"):
-            return normalized.split(":", 1)[1]
-        if normalized.upper().endswith((".NS", ".BO")):
-            return normalized[:-3]
+        if not normalized:
+            raise ValueError("Symbol must not be empty")
+        upper = normalized.upper()
+        ex = exchange.strip().upper() if exchange is not None else None
+
+        if ex == "MCX":
+            if upper.endswith((".NS", ".BO")):
+                raise ValueError(
+                    f"Symbol {symbol!r} does not match MCX-configured OpenAlgo adapter"
+                )
+            if upper.startswith("MCX:"):
+                stripped = normalized.split(":", 1)[1].strip()
+                if not stripped:
+                    raise ValueError(f"Invalid MCX symbol: {symbol!r}")
+                return stripped
+            return normalized
+        if ex in ("NSE", "BSE"):
+            if upper.startswith("MCX:"):
+                raise ValueError(
+                    f"Symbol {symbol!r} does not match {ex}-configured OpenAlgo adapter"
+                )
+            if ex == "NSE":
+                if upper.endswith(".BO"):
+                    raise ValueError(
+                        f"Symbol {symbol!r} is a BSE symbol and cannot be queried "
+                        "through an NSE-configured OpenAlgo adapter"
+                    )
+                if upper.endswith(".NS"):
+                    stripped = normalized[:-3].strip()
+                    if not stripped:
+                        raise ValueError(f"Invalid NSE symbol: {symbol!r}")
+                    return stripped
+                return normalized
+            if upper.endswith(".NS"):
+                raise ValueError(
+                    f"Symbol {symbol!r} is an NSE symbol and cannot be queried "
+                    "through a BSE-configured OpenAlgo adapter"
+                )
+            if upper.endswith(".BO"):
+                stripped = normalized[:-3].strip()
+                if not stripped:
+                    raise ValueError(f"Invalid BSE symbol: {symbol!r}")
+                return stripped
+            return normalized
+
+        if upper.startswith("MCX:"):
+            stripped = normalized.split(":", 1)[1].strip()
+            if not stripped:
+                raise ValueError(f"Invalid MCX symbol: {symbol!r}")
+            return stripped
+        if upper.endswith((".NS", ".BO")):
+            stripped = normalized[:-3].strip()
+            if not stripped:
+                raise ValueError(f"Invalid exchange-qualified symbol: {symbol!r}")
+            return stripped
         return normalized
 
     @staticmethod
-    def _parse_timestamp(value: Any) -> datetime:
-        """Parse ISO timestamps or Unix epoch timestamps (seconds)."""
+    def _parse_timestamp(
+        value: Any,
+        *,
+        naive_tz: str = "Asia/Kolkata",
+    ) -> datetime:
+        """Parse ISO timestamps or Unix epoch seconds into aware UTC datetimes.
+
+        Naive ISO timestamps are interpreted in ``naive_tz`` (``Asia/Kolkata``
+        for NSE/BSE/MCX) and then converted to UTC. Unix epoch timestamps are
+        always interpreted as UTC.
+        """
+        if isinstance(value, bool):
+            raise TypeError(f"Unsupported timestamp: {value!r}")
         if isinstance(value, datetime):
             parsed = value
         elif isinstance(value, (int, float)):
+            if not math.isfinite(value):
+                raise ValueError(f"Non-finite timestamp: {value!r}")
             parsed = datetime.fromtimestamp(value, tz=UTC)
         elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                raise ValueError("Timestamp string must not be empty")
             try:
-                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
             except ValueError:
-                parsed = datetime.fromtimestamp(float(value), tz=UTC)
+                numeric = float(text)
+                if not math.isfinite(numeric):
+                    raise ValueError(f"Non-finite timestamp: {value!r}")
+                parsed = datetime.fromtimestamp(numeric, tz=UTC)
         else:
             raise TypeError(f"Unsupported timestamp: {value!r}")
 
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            parsed = parsed.replace(tzinfo=ZoneInfo(naive_tz))
         return parsed.astimezone(UTC)
 
     @staticmethod
