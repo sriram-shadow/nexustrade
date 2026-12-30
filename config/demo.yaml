@@ -322,6 +322,8 @@ notifications:
     risk_blocked: []
     error: []
 
-# Redis URL is read from REDIS_URL env var (set in HF Space secrets to your
-# Upstash connection string). When missing, the event bus falls back to
-# in-process queues — fine for a single-container demo.
+# Redis is optional for single-process local operation. When REDIS_URL is
+# unset, /health reports redis: disabled without attempting a connection.
+# Authoritative trading records are persisted in SQLite. (AsyncEventBus only
+# connects to Redis when explicitly invoked in multi-service deployments;
+# automatic in-process fallback/mirroring is not implemented.)

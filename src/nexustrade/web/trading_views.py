@@ -1337,7 +1337,20 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
             "unreachable"
         )), border=True)
         services = health.get("services") if isinstance(health, dict) else {}
-        st.metric("Redis", str((services or {}).get("redis", "unavailable")), border=True)
+        redis_status = (
+            str((services or {}).get("redis", "unavailable"))
+            if not _is_error(health)
+            else "unavailable"
+        )
+        st.metric(
+            "Redis",
+            redis_status,
+            border=True,
+            help=(
+                "Optional in single-process mode when REDIS_URL is unset "
+                "(neutral 'disabled' status)."
+            ),
+        )
         st.metric("LLM", str(llm_health.get("llm") if not _is_error(llm_health) else (
             "unavailable"
         )), border=True)

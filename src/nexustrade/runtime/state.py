@@ -8,9 +8,9 @@ The dashboard polls FastAPI endpoints which return slices of this state.
 The :class:`PaperTradingLoop` writes to it on every tick. Both share
 the same in-process instance via :func:`get_runtime_state`.
 
-When Redis is available, this module ALSO mirrors writes to Redis
-streams so a multi-process deployment can share state — but the
-in-process path always works without Redis.
+This state is strictly in-process; durable trading records (orders, fills,
+approvals, risk decisions, tasks, audit logs) are persisted in SQLite.
+Redis mirroring is not implemented here.
 """
 
 from __future__ import annotations

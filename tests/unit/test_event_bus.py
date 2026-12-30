@@ -19,7 +19,7 @@ def redis_available() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(
+requires_redis = pytest.mark.skipif(
     not redis_available(),
     reason="Redis not available on localhost:6379",
 )
@@ -45,11 +45,13 @@ def sample_event():
 
 
 class TestAsyncEventBus:
+    @requires_redis
     async def test_publish_event(self, event_bus, sample_event):
         event_id = await event_bus.publish("test.stream", sample_event)
         assert event_id is not None
         assert isinstance(event_id, str)
 
+    @requires_redis
     async def test_publish_and_subscribe(self, event_bus, sample_event):
         received_events: list[Event] = []
 
@@ -66,6 +68,7 @@ class TestAsyncEventBus:
         assert received_events[0].event_type == "test.event"
         assert received_events[0].payload["symbol"] == "AAPL"
 
+    @requires_redis
     async def test_publish_multiple_events_order(self, event_bus):
         received: list[int] = []
 
@@ -84,6 +87,7 @@ class TestAsyncEventBus:
 
         assert received == list(range(10))
 
+    @requires_redis
     async def test_event_serialization_roundtrip(self, event_bus):
         received_events: list[Event] = []
 
@@ -107,7 +111,8 @@ class TestAsyncEventBus:
         assert restored.payload["confidence"] == 0.85
         assert restored.payload["nested"]["key"] == "val"
 
-    async def test_create_event_helper(self, event_bus):
+    async def test_create_event_helper(self):
+        event_bus = AsyncEventBus("redis://localhost:6379")
         event = event_bus.create_event(
             "market.data", {"symbol": "AAPL"}, "data-service",
         )

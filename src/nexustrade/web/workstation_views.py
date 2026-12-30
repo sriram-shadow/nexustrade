@@ -771,7 +771,9 @@ def render_trading_dashboard(
                 "green" if prov_s == "ok" else ("blue" if prov_s == "not_started" else "orange")
             )
             llm_col = "green" if llm_s == "ok" else "orange"
-            redis_col = "green" if redis_s == "ok" else "orange"
+            redis_col = (
+                "green" if redis_s == "ok" else ("gray" if redis_s == "disabled" else "orange")
+            )
             st.markdown(
                 f"Backend: {_badge(backend_lbl, backend_col)} · "
                 f"Runtime: {_badge(state_label, state_color)}  \n"
@@ -2860,7 +2862,12 @@ def render_system_health_ws(
         ),
         border=True,
     )
-    h5.metric("Redis", str((services or {}).get("redis", "unavailable")), border=True)
+    h5.metric(
+        "Redis",
+        str((services or {}).get("redis", "unavailable")),
+        border=True,
+        help="Optional in single-process mode when REDIS_URL is unset (neutral 'disabled' status).",
+    )
     h6.metric("Kill switch", "ENGAGED" if (isinstance(snap, dict) and snap.get(
         "kill_switch_engaged"
     )) else "Released", border=True)

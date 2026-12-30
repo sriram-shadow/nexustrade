@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any
@@ -89,21 +90,58 @@ async def _probe_llm(config: LLMProviderConfig) -> dict[str, str]:
         }
 
 
+_REDIS_HEALTH_TIMEOUT_SECONDS = 1.0
+
+
+def _configured_redis_url() -> str | None:
+    """Return configured REDIS_URL if explicitly set, else None."""
+    raw = os.environ.get("REDIS_URL", "").strip()
+    return raw or None
+
+
+async def _probe_redis(
+    redis_url: str,
+    *,
+    timeout_seconds: float = _REDIS_HEALTH_TIMEOUT_SECONDS,
+) -> dict[str, str]:
+    """Check Redis connectivity with a short timeout."""
+    client: Any = None
+    try:
+        import redis.asyncio as aioredis
+
+        client = aioredis.from_url(
+            redis_url,
+            socket_connect_timeout=timeout_seconds,
+            socket_timeout=timeout_seconds,
+        )
+        await asyncio.wait_for(client.ping(), timeout=timeout_seconds)
+        return {"redis": "ok"}
+    except TimeoutError:
+        return {
+            "redis": "unavailable",
+            "error": f"Redis health check timed out after {timeout_seconds:.1f}s",
+        }
+    except Exception as exc:
+        return {"redis": "unavailable", "error": str(exc)}
+    finally:
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.aclose(), timeout=timeout_seconds)
+            except Exception:
+                logger.debug("Ignoring Redis health client cleanup error for %s", redis_url)
+
+
 @router.get("/health")
 async def health_check() -> dict[str, Any]:
     """Return overall service health status."""
     services: dict[str, Any] = {}
 
-    # Check Redis
-    try:
-        import redis.asyncio as aioredis
-
-        r = aioredis.from_url("redis://localhost:6379")
-        await r.ping()  # type: ignore[misc]
-        services["redis"] = "ok"
-        await r.aclose()
-    except Exception:
-        services["redis"] = "unavailable"
+    # Redis is optional for single-process local operation.
+    redis_url = _configured_redis_url()
+    if redis_url is None:
+        services["redis"] = "disabled"
+    else:
+        services["redis"] = (await _probe_redis(redis_url))["redis"]
 
     try:
         services["llm"] = (await _probe_llm(_configured_fast_model()))["llm"]
@@ -111,22 +149,24 @@ async def health_check() -> dict[str, Any]:
         logger.warning("Unable to load configured LLM health settings: %s", exc)
         services["llm"] = "unavailable"
 
-    overall = "ok" if all(v == "ok" for v in services.values()) else "degraded"
+    overall = (
+        "ok"
+        if all((v == "ok") or (k == "redis" and v == "disabled") for k, v in services.items())
+        else "degraded"
+    )
     return {"status": overall, "services": services}
 
 
 @router.get("/health/redis")
 async def health_redis() -> dict[str, str]:
-    """Check Redis connectivity."""
-    try:
-        import redis.asyncio as aioredis
-
-        r = aioredis.from_url("redis://localhost:6379")
-        await r.ping()  # type: ignore[misc]
-        await r.aclose()
-        return {"redis": "ok"}
-    except Exception as exc:
-        return {"redis": "unavailable", "error": str(exc)}
+    """Check Redis connectivity when REDIS_URL is configured."""
+    redis_url = _configured_redis_url()
+    if redis_url is None:
+        return {
+            "redis": "disabled",
+            "detail": "REDIS_URL is not configured (optional in single-process mode).",
+        }
+    return await _probe_redis(redis_url)
 
 
 @router.get("/health/llm")
