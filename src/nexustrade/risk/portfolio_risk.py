@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import sqlite3
@@ -212,7 +211,9 @@ class PortfolioRiskDecision(BaseModel):
 
 
 class RiskDecisionStore:
-    """SQLite audit store persisting all APPROVED, REDUCED, REJECTED, and NEEDS_REVIEW risk decisions."""
+    """
+    SQLite audit store persisting all APPROVED, REDUCED, REJECTED, and NEEDS_REVIEW risk decisions.
+    """
 
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = Path(db_path)
@@ -372,7 +373,9 @@ class PortfolioRiskManager:
         constraints: MarketConstraints | None = None,
         cost_profile: MarketCostProfile | None = None,
         open_position_risks: Mapping[str, float] | None = None,
-        correlation_matrix: Mapping[tuple[str, str], float] | Mapping[str, Mapping[str, float]] | None = None,
+        correlation_matrix: Mapping[tuple[str, str], float]
+        | Mapping[str, Mapping[str, float]]
+        | None = None,
         correlation_groups: Mapping[str, str] | None = None,
         recent_trade_pnls: Sequence[float] | None = None,
         market_data: Mapping[str, Any] | None = None,
@@ -436,9 +439,17 @@ class PortfolioRiskManager:
             return _reject(
                 "Trade plan failed Phase 8 validation (status=INVALID)", "trade_plan_status"
             )
-        if plan.entry_price is None or not math.isfinite(plan.entry_price) or plan.entry_price <= 0.0:
+        if (
+            plan.entry_price is None
+            or not math.isfinite(plan.entry_price)
+            or plan.entry_price <= 0.0
+        ):
             return _reject("Trade plan is missing a valid positive entry_price", "trade_plan_entry")
-        if plan.stop_loss is None or not math.isfinite(plan.stop_loss.distance) or plan.stop_loss.distance <= 0.0:
+        if (
+            plan.stop_loss is None
+            or not math.isfinite(plan.stop_loss.distance)
+            or plan.stop_loss.distance <= 0.0
+        ):
             return _reject("Trade plan is missing a valid structural stop-loss", "trade_plan_stop")
 
         if portfolio is None:
@@ -452,13 +463,18 @@ class PortfolioRiskManager:
             ("daily_pnl", portfolio.daily_pnl),
         ):
             if isinstance(pval, bool) or not math.isfinite(float(pval)):
-                return _reject(f"Portfolio field '{pfield}' is non-finite ({pval!r})", "portfolio_integrity")
+                return _reject(
+                    f"Portfolio field '{pfield}' is non-finite ({pval!r})", "portfolio_integrity"
+                )
         if portfolio.total_value <= 0.0:
             return _reject(
-                f"Portfolio total_value ({portfolio.total_value}) must be > 0", "portfolio_integrity"
+                f"Portfolio total_value ({portfolio.total_value}) must be > 0",
+                "portfolio_integrity",
             )
         if portfolio.cash < 0.0:
-            return _reject(f"Portfolio cash ({portfolio.cash}) cannot be negative", "portfolio_integrity")
+            return _reject(
+                f"Portfolio cash ({portfolio.cash}) cannot be negative", "portfolio_integrity"
+            )
 
         # Verify all open positions have valid finite prices before trusting exposure sums
         existing_pos_notionals: dict[str, float] = {}
@@ -466,7 +482,8 @@ class PortfolioRiskManager:
             p_not = _position_notional(pos)
             if p_not is None:
                 return _reject(
-                    f"Existing position {pos.symbol} has invalid/missing price ({pos.current_price}) or quantity ({pos.quantity})",
+                    f"Existing position {pos.symbol} has invalid/missing price "
+                    f"({pos.current_price}) or quantity ({pos.quantity})",
                     "portfolio_integrity",
                 )
             sym_u = pos.symbol.strip().upper()
@@ -476,7 +493,10 @@ class PortfolioRiskManager:
             RiskCheckRecord(
                 check_name="portfolio_integrity",
                 outcome=RiskCheckOutcome.PASS,
-                detail=f"Verified portfolio total_value={portfolio.total_value:.2f}, cash={portfolio.cash:.2f}.",
+                detail=(
+                    f"Verified portfolio total_value={portfolio.total_value:.2f}, "
+                    f"cash={portfolio.cash:.2f}."
+                ),
             )
         )
 
@@ -492,14 +512,17 @@ class PortfolioRiskManager:
             streak = 0
             for pnl_val in reversed(list(recent_trade_pnls)):
                 if not math.isfinite(float(pnl_val)):
-                    return _reject("Recent trade P&L history contains non-finite value", "circuit_breaker")
+                    return _reject(
+                        "Recent trade P&L history contains non-finite value", "circuit_breaker"
+                    )
                 if pnl_val < 0.0:
                     streak += 1
                 elif pnl_val > 0.0:
                     break
             if streak >= cfg.max_consecutive_losses:
                 self._circuit_breaker._trigger(
-                    f"Consecutive closed losses ({streak}) reached max ({cfg.max_consecutive_losses})"
+                    f"Consecutive closed losses ({streak}) reached max "
+                    f"({cfg.max_consecutive_losses})"
                 )
                 return _reject(
                     f"Consecutive losses ({streak}) reached max ({cfg.max_consecutive_losses})",
@@ -516,18 +539,16 @@ class PortfolioRiskManager:
 
         # 3. Market Constraints (Shortability, Lot Size, Min Qty, Tick Size, India Rules)
         explicit_lot = constraints is not None and "lot_size" in constraints.model_fields_set
-        explicit_min = constraints is not None and "minimum_quantity" in constraints.model_fields_set
+        explicit_min = (
+            constraints is not None and "minimum_quantity" in constraints.model_fields_set
+        )
         explicit_is_fno = constraints is not None and "is_fno" in constraints.model_fields_set
         is_fno_market = plan.market.strip().lower() == "india_fno"
 
-        if (
-            constraints is not None
-            and explicit_is_fno
-            and not constraints.is_fno
-            and is_fno_market
-        ):
+        if constraints is not None and explicit_is_fno and not constraints.is_fno and is_fno_market:
             return _reject(
-                "Contradictory market constraints: is_fno=False cannot bypass F&O lot validation for market='india_fno'",
+                "Contradictory market constraints: is_fno=False cannot bypass F&O lot validation "
+                "for market='india_fno'",
                 "market_constraints",
             )
 
@@ -557,7 +578,8 @@ class PortfolioRiskManager:
             if not explicit_lot:
                 if configured_lot is None or float(configured_lot) <= 0.0:
                     return _reject(
-                        f"F&O lot size is not configured for {plan.symbol}; refusing to guess or assume equity lot_size=1",
+                        f"F&O lot size is not configured for {plan.symbol}; refusing to guess or "
+                        "assume equity lot_size=1",
                         "market_constraints",
                     )
                 eff_constraints = eff_constraints.model_copy(
@@ -578,7 +600,8 @@ class PortfolioRiskManager:
                         req_lot_f % cfg_lot_f, 0.0, abs_tol=1e-6
                     ):
                         return _reject(
-                            f"Explicit lot_size ({req_lot_f}) violates configured F&O lot_size ({cfg_lot_f}) for {plan.symbol}",
+                            f"Explicit lot_size ({req_lot_f}) violates configured F&O lot_size "
+                            f"({cfg_lot_f}) for {plan.symbol}",
                             "market_constraints",
                         )
                 if not explicit_min or eff_constraints.minimum_quantity < eff_constraints.lot_size:
@@ -616,17 +639,21 @@ class PortfolioRiskManager:
         is_existing_symbol = sym_upper in existing_pos_notionals
         if not is_existing_symbol and len(portfolio.positions) >= cfg.max_open_positions:
             return _reject(
-                f"Open positions ({len(portfolio.positions)}) reached limit ({cfg.max_open_positions})",
+                f"Open positions ({len(portfolio.positions)}) reached limit "
+                f"({cfg.max_open_positions})",
                 "max_open_positions",
             )
 
         # 5. Baseline Risk-Based Position Sizing (NEVER exceed requested risk!)
-        rpct = float(risk_per_trade_pct) if risk_per_trade_pct is not None else cfg.risk_per_trade_pct
+        rpct = (
+            float(risk_per_trade_pct) if risk_per_trade_pct is not None else cfg.risk_per_trade_pct
+        )
         if not math.isfinite(rpct) or rpct <= 0.0:
             return _reject("risk_per_trade_pct must be finite and > 0", "risk_sizing")
         if rpct > cfg.risk_per_trade_pct:
             reductions.append(
-                f"Requested risk_per_trade_pct ({rpct:.2%}) capped at configured limit ({cfg.risk_per_trade_pct:.2%})"
+                f"Requested risk_per_trade_pct ({rpct:.2%}) capped at configured limit "
+                f"({cfg.risk_per_trade_pct:.2%})"
             )
             rpct = cfg.risk_per_trade_pct
 
@@ -636,7 +663,8 @@ class PortfolioRiskManager:
         min_qty = eff_constraints.minimum_quantity
         ideal_floored = math.floor(ideal_qty / lot) * lot
 
-        # 6. Portfolio / Symbol / Total Exposure / Open Risk / Correlation Limits (Cap Strictly Downwards!)
+        # 6. Portfolio / Symbol / Total Exposure / Open Risk / Correlation Limits (Cap Strictly
+        # Downwards!)
         cap_qty = ideal_qty
 
         # 6a. Cash coverage
@@ -652,16 +680,20 @@ class PortfolioRiskManager:
         if pos_cap_qty < cap_qty:
             cap_qty = pos_cap_qty
             reductions.append(
-                f"Reduced to max_position_pct ({cfg.max_position_pct:.1%}, notional <= {max_pos_notional:.2f})"
+                f"Reduced to max_position_pct ({cfg.max_position_pct:.1%}, notional <= "
+                f"{max_pos_notional:.2f})"
             )
 
         # 6c. Per-symbol exposure (existing + proposed <= max_symbol_exposure_pct)
         existing_sym_notional = existing_pos_notionals.get(sym_upper, 0.0)
         existing_sym_pct = existing_sym_notional / portfolio.total_value
-        rem_sym_notional = portfolio.total_value * cfg.max_symbol_exposure_pct - existing_sym_notional
+        rem_sym_notional = (
+            portfolio.total_value * cfg.max_symbol_exposure_pct - existing_sym_notional
+        )
         if rem_sym_notional <= 0.0:
             return _reject(
-                f"Existing {plan.symbol} exposure ({existing_sym_pct:.1%}) already at/above max ({cfg.max_symbol_exposure_pct:.1%})",
+                f"Existing {plan.symbol} exposure ({existing_sym_pct:.1%}) already at/above max "
+                f"({cfg.max_symbol_exposure_pct:.1%})",
                 "per_symbol_exposure",
             )
         sym_cap_qty = rem_sym_notional / entry_px
@@ -673,10 +705,13 @@ class PortfolioRiskManager:
 
         # 6d. Total portfolio exposure (existing + proposed <= max_total_exposure_pct)
         total_existing_notional = sum(existing_pos_notionals.values())
-        rem_total_notional = portfolio.total_value * cfg.max_total_exposure_pct - total_existing_notional
+        rem_total_notional = (
+            portfolio.total_value * cfg.max_total_exposure_pct - total_existing_notional
+        )
         if rem_total_notional <= 0.0:
             return _reject(
-                f"Total portfolio exposure ({total_existing_notional / portfolio.total_value:.1%}) already at/above max ({cfg.max_total_exposure_pct:.1%})",
+                f"Total portfolio exposure ({total_existing_notional / portfolio.total_value:.1%}) "
+                f"already at/above max ({cfg.max_total_exposure_pct:.1%})",
                 "total_exposure",
             )
         total_cap_qty = rem_total_notional / entry_px
@@ -686,18 +721,25 @@ class PortfolioRiskManager:
                 f"Reduced to honor max_total_exposure_pct ({cfg.max_total_exposure_pct:.1%})"
             )
 
-        # 6e. Open portfolio stop-risk budget (existing open risks + new risk <= max_portfolio_risk_pct)
+        # 6e. Open portfolio stop-risk budget (existing open risks + new risk <=
+        # max_portfolio_risk_pct)
         existing_open_risk = 0.0
         for sym_u, pos_not in existing_pos_notionals.items():
             if open_position_risks is not None and sym_u in open_position_risks:
                 r_val = float(open_position_risks[sym_u])
                 if not math.isfinite(r_val) or r_val < 0.0:
-                    return _reject(f"Invalid open_position_risks[{sym_u!r}]={r_val}", "portfolio_risk")
+                    return _reject(
+                        f"Invalid open_position_risks[{sym_u!r}]={r_val}", "portfolio_risk"
+                    )
                 existing_open_risk += r_val
             else:
                 # Try position stop metadata if attached, else conservative risk_per_trade_pct proxy
-                matching_pos = next((p for p in portfolio.positions if p.symbol.strip().upper() == sym_u), None)
-                pos_meta = getattr(matching_pos, "metadata", None) if matching_pos is not None else None
+                matching_pos = next(
+                    (p for p in portfolio.positions if p.symbol.strip().upper() == sym_u), None
+                )
+                pos_meta = (
+                    getattr(matching_pos, "metadata", None) if matching_pos is not None else None
+                )
                 meta_sl = pos_meta.get("stop_loss_price") if isinstance(pos_meta, Mapping) else None
                 if (
                     matching_pos is not None
@@ -711,13 +753,15 @@ class PortfolioRiskManager:
                 else:
                     existing_open_risk += portfolio.total_value * cfg.risk_per_trade_pct
                     warnings.append(
-                        f"Open stop-loss unknown for existing position {sym_u}; using conservative {cfg.risk_per_trade_pct:.1%} risk allowance"
+                        f"Open stop-loss unknown for existing position {sym_u}; using conservative "
+                        f"{cfg.risk_per_trade_pct:.1%} risk allowance"
                     )
 
         rem_port_risk = portfolio.total_value * cfg.max_portfolio_risk_pct - existing_open_risk
         if rem_port_risk <= 0.0:
             return _reject(
-                f"Existing portfolio risk ({existing_open_risk / portfolio.total_value:.2%}) already at/above max ({cfg.max_portfolio_risk_pct:.2%})",
+                f"Existing portfolio risk ({existing_open_risk / portfolio.total_value:.2%}) "
+                f"already at/above max ({cfg.max_portfolio_risk_pct:.2%})",
                 "portfolio_risk",
             )
         risk_cap_qty = rem_port_risk / stop_dist
@@ -763,23 +807,33 @@ class PortfolioRiskManager:
                             corr_existing_notional += pos_not
 
             if corr_data_found:
-                rem_corr = portfolio.total_value * cfg.max_correlated_exposure_pct - corr_existing_notional
+                rem_corr = (
+                    portfolio.total_value * cfg.max_correlated_exposure_pct - corr_existing_notional
+                )
                 if rem_corr <= 0.0:
                     return _reject(
-                        f"Correlated exposure ({corr_existing_notional / portfolio.total_value:.1%}) already at/above max ({cfg.max_correlated_exposure_pct:.1%})",
+                        "Correlated exposure "
+                        f"({corr_existing_notional / portfolio.total_value:.1%}) already at/above "
+                        f"max ({cfg.max_correlated_exposure_pct:.1%})",
                         "correlation_concentration",
                     )
                 corr_cap_qty = rem_corr / entry_px
                 if corr_cap_qty < cap_qty:
                     cap_qty = corr_cap_qty
                     reductions.append(
-                        f"Reduced to honor max_correlated_exposure_pct ({cfg.max_correlated_exposure_pct:.1%})"
+                        "Reduced to honor max_correlated_exposure_pct "
+                        f"({cfg.max_correlated_exposure_pct:.1%})"
                     )
                 checks.append(
                     RiskCheckRecord(
                         check_name="correlation_concentration",
-                        outcome=RiskCheckOutcome.REDUCED if corr_cap_qty < ideal_qty else RiskCheckOutcome.PASS,
-                        detail=f"Evaluated correlated cluster exposure ceiling ({cfg.max_correlated_exposure_pct:.1%}).",
+                        outcome=RiskCheckOutcome.REDUCED
+                        if corr_cap_qty < ideal_qty
+                        else RiskCheckOutcome.PASS,
+                        detail=(
+                            "Evaluated correlated cluster exposure ceiling "
+                            f"({cfg.max_correlated_exposure_pct:.1%})."
+                        ),
                     )
                 )
             else:
@@ -787,21 +841,28 @@ class PortfolioRiskManager:
                     RiskCheckRecord(
                         check_name="correlation_concentration",
                         outcome=RiskCheckOutcome.WARNING,
-                        detail="Correlation data unavailable for open positions; concentration checked via symbol and total exposure limits.",
+                        detail=(
+                            "Correlation data unavailable for open positions; concentration "
+                            "checked via symbol and total exposure limits."
+                        ),
                     )
                 )
-                warnings.append("Correlation matrix/group data unavailable; not assuming zero correlation.")
+                warnings.append(
+                    "Correlation matrix/group data unavailable; not assuming zero correlation."
+                )
 
         # 7. Final Lot-Size Quantization (Strictly floor — NEVER round up!)
         final_qty = math.floor(cap_qty / lot) * lot
         final_qty = round(final_qty, 8)
         if lot > 1.0 and final_qty < math.floor(cap_qty):
             reductions.append(
-                f"Reduced from {math.floor(cap_qty)} to {final_qty} due to lot_size={lot} constraint"
+                f"Reduced from {math.floor(cap_qty)} to {final_qty} due to lot_size={lot} "
+                "constraint"
             )
         if final_qty < min_qty or final_qty <= 0.0:
             return _reject(
-                f"Risk/exposure-constrained quantity ({final_qty}) is below minimum_quantity ({min_qty}); trade rejected rather than forcing size",
+                f"Risk/exposure-constrained quantity ({final_qty}) is below minimum_quantity "
+                f"({min_qty}); trade rejected rather than forcing size",
                 "minimum_quantity",
             )
         requested_qty = round(float(math.floor(ideal_qty)) if lot >= 1.0 else ideal_floored, 6)
@@ -810,8 +871,12 @@ class PortfolioRiskManager:
         approved_risk_amt = round(final_qty * stop_dist, 4)
         approved_risk_pct = round(approved_risk_amt / portfolio.total_value, 6)
         proj_sym_pct = round((existing_sym_notional + approved_notional) / portfolio.total_value, 6)
-        proj_tot_pct = round((total_existing_notional + approved_notional) / portfolio.total_value, 6)
-        proj_port_risk_pct = round((existing_open_risk + approved_risk_amt) / portfolio.total_value, 6)
+        proj_tot_pct = round(
+            (total_existing_notional + approved_notional) / portfolio.total_value, 6
+        )
+        proj_port_risk_pct = round(
+            (existing_open_risk + approved_risk_amt) / portfolio.total_value, 6
+        )
 
         if portfolio.positions and correlation_matrix is not None:
             # Estimate post-trade correlated cluster ratio when available
@@ -820,17 +885,26 @@ class PortfolioRiskManager:
                 pair_corr = None
                 if (sym_upper, pos_sym_u) in correlation_matrix:  # type: ignore[operator]
                     pair_corr = float(correlation_matrix[(sym_upper, pos_sym_u)])  # type: ignore[index]
-                elif sym_upper in correlation_matrix and isinstance(correlation_matrix[sym_upper], Mapping):  # type: ignore[operator]
+                elif sym_upper in correlation_matrix and isinstance(
+                    correlation_matrix[sym_upper], Mapping
+                ):  # type: ignore[operator]
                     val = correlation_matrix[sym_upper].get(pos_sym_u)  # type: ignore[union-attr]
                     if val is not None:
                         pair_corr = float(val)
-                if pos_sym_u == sym_upper or (pair_corr is not None and pair_corr >= cfg.correlation_threshold):
+                if pos_sym_u == sym_upper or (
+                    pair_corr is not None and pair_corr >= cfg.correlation_threshold
+                ):
                     c_base += pos_not
             projected_corr_pct = round((c_base + approved_notional) / portfolio.total_value, 6)
 
         # 8. Determine Final Verdict
-        needs_review_reasons: list[str] = list(plan.warnings) if plan.status == SetupValidationStatus.NEEDS_REVIEW else []
-        if plan.status == SetupValidationStatus.NEEDS_REVIEW and not cfg.allow_review_plan_auto_approval:
+        needs_review_reasons: list[str] = (
+            list(plan.warnings) if plan.status == SetupValidationStatus.NEEDS_REVIEW else []
+        )
+        if (
+            plan.status == SetupValidationStatus.NEEDS_REVIEW
+            and not cfg.allow_review_plan_auto_approval
+        ):
             checks.append(
                 RiskCheckRecord(
                     check_name="trade_plan_status",
@@ -848,19 +922,24 @@ class PortfolioRiskManager:
             verdict = RiskVerdict.REDUCED
             summary = (
                 f"REDUCED {plan.direction} {plan.symbol}: qty={final_qty} "
-                f"(from risk ideal {requested_qty}), reason: {reductions[0] if reductions else 'lot/cap adjustment'}."
+                f"(from risk ideal {requested_qty}), reason: {reductions[0] if reductions else (
+                    'lot/cap adjustment'
+                )}."
             )
         else:
             verdict = RiskVerdict.APPROVED
             summary = (
                 f"APPROVED {plan.direction} {plan.symbol}: qty={final_qty}, "
-                f"risk={approved_risk_amt:.2f} ({approved_risk_pct:.2%}), exposure={proj_sym_pct:.2%}."
+                f"risk={approved_risk_amt:.2f} ({approved_risk_pct:.2%}), "
+                f"exposure={proj_sym_pct:.2%}."
             )
 
         checks.append(
             RiskCheckRecord(
                 check_name="final_sizing",
-                outcome=RiskCheckOutcome.REDUCED if verdict == RiskVerdict.REDUCED else RiskCheckOutcome.PASS,
+                outcome=RiskCheckOutcome.REDUCED
+                if verdict == RiskVerdict.REDUCED
+                else RiskCheckOutcome.PASS,
                 detail=summary,
                 evidence={
                     "ideal_qty": requested_qty,
@@ -925,13 +1004,15 @@ class PortfolioRiskManager:
         constraints: MarketConstraints | None = None,
         cost_profile: MarketCostProfile | None = None,
         open_position_risks: Mapping[str, float] | None = None,
-        correlation_matrix: Mapping[tuple[str, str], float] | Mapping[str, Mapping[str, float]] | None = None,
+        correlation_matrix: Mapping[tuple[str, str], float]
+        | Mapping[str, Mapping[str, float]]
+        | None = None,
         correlation_groups: Mapping[str, str] | None = None,
         recent_trade_pnls: Sequence[float] | None = None,
         market_data: Mapping[str, Any] | None = None,
         risk_per_trade_pct: float | None = None,
     ) -> PortfolioRiskDecision:
-        """Fail-closed Phase 9 evaluation for strategy or manual orders with explicit structural stops.
+        """Fail-closed Phase 9 check for strategy/manual orders with explicit structural stops.
 
         Never invents missing stop-loss prices or risk parameters.
         """
@@ -940,7 +1021,9 @@ class PortfolioRiskManager:
         if not sym:
             raise ValueError("symbol must be non-empty")
 
-        def _reject_order(reason: str, check_name: str = "structural_stop") -> PortfolioRiskDecision:
+        def _reject_order(
+            reason: str, check_name: str = "structural_stop"
+        ) -> PortfolioRiskDecision:
             return self._finalize(
                 PortfolioRiskDecision(
                     decision_id=uuid.uuid4().hex[:16],
@@ -951,8 +1034,13 @@ class PortfolioRiskManager:
                     direction=direction,
                     timeframe=timeframe,
                     verdict=RiskVerdict.REJECTED,
-                    entry_price=entry_price if isinstance(entry_price, (int, float)) and math.isfinite(float(entry_price)) else None,
-                    stop_loss_price=stop_loss_price if isinstance(stop_loss_price, (int, float)) and math.isfinite(float(stop_loss_price)) else None,
+                    entry_price=entry_price
+                    if isinstance(entry_price, (int, float)) and math.isfinite(float(entry_price))
+                    else None,
+                    stop_loss_price=stop_loss_price
+                    if isinstance(stop_loss_price, (int, float))
+                    and math.isfinite(float(stop_loss_price))
+                    else None,
                     portfolio_value=(
                         portfolio.total_value
                         if portfolio is not None and math.isfinite(float(portfolio.total_value))
@@ -988,7 +1076,10 @@ class PortfolioRiskManager:
             or not math.isfinite(float(entry_price))
             or float(entry_price) <= 0.0
         ):
-            return _reject_order("Valid positive entry_price is required for deterministic risk sizing", "trade_plan_entry")
+            return _reject_order(
+                "Valid positive entry_price is required for deterministic risk sizing",
+                "trade_plan_entry",
+            )
 
         if (
             stop_loss_price is None
@@ -997,7 +1088,8 @@ class PortfolioRiskManager:
             or float(stop_loss_price) <= 0.0
         ):
             return _reject_order(
-                "Valid structural stop_loss_price or validated trade plan is required; will not invent stop-loss risk",
+                "Valid structural stop_loss_price or validated trade plan is required; will not "
+                "invent stop-loss risk",
                 "structural_stop",
             )
 
@@ -1005,12 +1097,14 @@ class PortfolioRiskManager:
         stop_f = float(stop_loss_price)
         if direction == "LONG" and stop_f >= entry_f:
             return _reject_order(
-                f"LONG structural stop_loss ({stop_f}) must be strictly below entry_price ({entry_f})",
+                f"LONG structural stop_loss ({stop_f}) must be strictly below entry_price "
+                f"({entry_f})",
                 "structural_stop",
             )
         if direction == "SHORT" and stop_f <= entry_f:
             return _reject_order(
-                f"SHORT structural stop_loss ({stop_f}) must be strictly above entry_price ({entry_f})",
+                f"SHORT structural stop_loss ({stop_f}) must be strictly above entry_price "
+                f"({entry_f})",
                 "structural_stop",
             )
 
@@ -1082,7 +1176,8 @@ def decision_to_pending_approval_payload(
     """
     if decision.verdict not in {RiskVerdict.APPROVED, RiskVerdict.REDUCED}:
         raise ValueError(
-            f"Only APPROVED or REDUCED risk decisions may be queued for approval (got {decision.verdict.value})"
+            "Only APPROVED or REDUCED risk decisions may be queued for approval (got "
+            f"{decision.verdict.value})"
         )
     if decision.approved_quantity <= 0.0 or decision.entry_price is None:
         raise ValueError("Cannot queue decision without positive approved_quantity and entry_price")

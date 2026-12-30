@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +54,9 @@ class TradeSetupValidateRequest(BaseModel):
 async def validate_trade_setup(
     payload: TradeSetupValidateRequest,
 ) -> dict[str, Any]:
-    """Validate an opportunity setup using closed candles, structure, costs, and optional committee."""
+    """
+    Validate an opportunity setup using closed candles, structure, costs, and optional committee.
+    """
     from nexustrade.committee import AICommittee, build_evidence_packet
     from nexustrade.context import MarketContextAnalyzer
     from nexustrade.runtime.paper_loop import get_running_loop

@@ -16,8 +16,8 @@ from typing import Any
 from nexustrade.agents.aggregator import SignalAggregator
 from nexustrade.agents.executor import AgentExecutor
 from nexustrade.core.models import (
-    MarketContext,
     OHLCV,
+    MarketContext,
     PortfolioState,
     TechnicalIndicators,
 )
@@ -218,8 +218,8 @@ async def _run_committee(
         entry.name for entry in loop.config.agents.enabled
         if entry.enabled and entry.source == "ai_hedge_fund"
     ]
-    valid_ai = []
-    failed_ai = []
+    valid_ai: list[str] = []
+    failed_ai: list[str] = []
     for name in expected_ai:
         signal = signal_by_name.get(name)
         if signal is None:
@@ -416,7 +416,7 @@ async def scan_watchlist_opportunities(
                 + 5 * (len(candidate_frames) - 1))
             if candidate_frames else 0
         )
-        item = {
+        entry = {
             "symbol": symbol,
             "market": market,
             "status": "candidate_for_review" if candidate_frames else "no_setup",
@@ -425,28 +425,28 @@ async def scan_watchlist_opportunities(
             "timeframes": timeframe_results,
             "research_only": True,
         }
-        scan_results.append(item)
+        scan_results.append(entry)
         if candidate_frames:
             committee_candidates.append({
-                **item,
+                **entry,
                 "_timeframe_candles": timeframe_candles,
             })
 
-    committee_candidates.sort(key=lambda item: item["screen_score"], reverse=True)
+    committee_candidates.sort(key=lambda entry: entry["screen_score"], reverse=True)
     selected_candidates = committee_candidates[:max_candidates]
-    selected_symbols = {item["symbol"] for item in selected_candidates}
-    for item in scan_results:
-        if item["symbol"] in selected_symbols:
-            candidate = next(x for x in selected_candidates if x["symbol"] == item["symbol"])
-            item["committee"] = await _run_committee(
+    selected_symbols = {entry["symbol"] for entry in selected_candidates}
+    for entry in scan_results:
+        if entry["symbol"] in selected_symbols:
+            candidate = next(x for x in selected_candidates if x["symbol"] == entry["symbol"])
+            entry["committee"] = await _run_committee(
                 loop,
-                item["symbol"],
-                item["market"],
+                entry["symbol"],
+                entry["market"],
                 candidate["_timeframe_candles"],
-                item["timeframes"],
+                entry["timeframes"],
             )
-        elif item["status"] == "candidate_for_review":
-            item["committee_status"] = "not_reviewed_candidate_limit"
+        elif entry["status"] == "candidate_for_review":
+            entry["committee_status"] = "not_reviewed_candidate_limit"
 
     return {
         "generated_at": datetime.now(UTC).isoformat(),
@@ -462,7 +462,8 @@ async def scan_watchlist_opportunities(
         "notes": [
             "Screening scores are heuristic ranks, not probabilities.",
             "Only the highest-ranked candidates are sent to the AI committee.",
-            "A committee setup requires four valid AI analysts, baseline agreement, and an agreeing review chair.",
+            "A committee setup requires four valid AI analysts, baseline agreement, and an "
+            "agreeing review chair.",
             "No broker, risk engine, order API, or trading loop is invoked.",
         ],
     }

@@ -222,34 +222,42 @@ class IndicatorRegistry:
         return sorted(self._definitions.keys())
 
     @classmethod
-    def default(cls) -> "IndicatorRegistry":
+    def default(cls) -> IndicatorRegistry:
         """Build a registry pre-populated with all built-in NexusTrade indicators."""
         reg = cls()
 
         reg.register(
             "sma",
-            lambda bars, p: {f"sma_{int(p['period'])}": sma([b.close for b in bars], int(p["period"]))},
+            lambda bars, p: {
+                f"sma_{int(p['period'])}": sma([b.close for b in bars], int(p["period"]))
+            },
             default_params={"period": 20},
             description="Simple Moving Average",
             category="trend",
         )
         reg.register(
             "ema",
-            lambda bars, p: {f"ema_{int(p['period'])}": ema([b.close for b in bars], int(p["period"]))},
+            lambda bars, p: {
+                f"ema_{int(p['period'])}": ema([b.close for b in bars], int(p["period"]))
+            },
             default_params={"period": 20},
             description="Exponential Moving Average",
             category="trend",
         )
         reg.register(
             "wma",
-            lambda bars, p: {f"wma_{int(p['period'])}": wma([b.close for b in bars], int(p["period"]))},
+            lambda bars, p: {
+                f"wma_{int(p['period'])}": wma([b.close for b in bars], int(p["period"]))
+            },
             default_params={"period": 20},
             description="Weighted Moving Average",
             category="trend",
         )
         reg.register(
             "rma",
-            lambda bars, p: {f"rma_{int(p['period'])}": rma([b.close for b in bars], int(p["period"]))},
+            lambda bars, p: {
+                f"rma_{int(p['period'])}": rma([b.close for b in bars], int(p["period"]))
+            },
             default_params={"period": 14},
             description="Wilder Moving Average (RMA)",
             category="trend",
@@ -394,7 +402,9 @@ class IndicatorRegistry:
         )
         reg.register(
             "momentum",
-            lambda bars, p: {"momentum": momentum([b.close for b in bars], period=int(p["period"]))},
+            lambda bars, p: {
+                "momentum": momentum([b.close for b in bars], period=int(p["period"]))
+            },
             default_params={"period": 10},
             description="Absolute Price Momentum",
             category="momentum",
@@ -443,7 +453,9 @@ class IndicatorRegistry:
         )
         reg.register(
             "volume_ratio",
-            lambda bars, p: {f"volume_ratio_{int(p['period'])}": volume_ratio(bars, int(p["period"]))},
+            lambda bars, p: {
+                f"volume_ratio_{int(p['period'])}": volume_ratio(bars, int(p["period"]))
+            },
             default_params={"period": 20},
             description="Volume relative to Volume SMA",
             category="volume",
@@ -529,7 +541,9 @@ class IndicatorEngine:
         if len(symbols) != 1:
             raise ValueError(f"Indicator calculation requires one symbol, got {sorted(symbols)}")
         if len(timeframes) != 1:
-            raise ValueError(f"Indicator calculation requires one timeframe, got {sorted(timeframes)}")
+            raise ValueError(
+                f"Indicator calculation requires one timeframe, got {sorted(timeframes)}"
+            )
         symbol = bar_list[0].symbol
         timeframe = bar_list[0].timeframe
         validate_ohlcv_bars(

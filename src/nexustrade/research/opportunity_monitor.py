@@ -67,7 +67,7 @@ class OpportunityMonitor:
                 await asyncio.wait_for(
                     self._stop_event.wait(), timeout=self._interval_seconds
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def stop(self) -> bool:

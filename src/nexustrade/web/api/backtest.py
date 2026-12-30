@@ -51,12 +51,17 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
     start = end - timedelta(days=payload.days)
 
     # Build a data provider on demand
+    from nexustrade.core.interfaces import DataProviderInterface
+
+    data_provider_adapter: DataProviderInterface
     if payload.data_provider == "yahoo":
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
-        provider = YahooFinanceAdapter({})
+
+        data_provider_adapter = YahooFinanceAdapter({})
     elif payload.data_provider == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
-        provider = CCXTDataAdapter({})
+
+        data_provider_adapter = CCXTDataAdapter()
     else:
         raise HTTPException(400, f"Unknown data provider: {payload.data_provider}")
 
@@ -66,7 +71,7 @@ async def run_one(payload: BacktestPayload) -> dict[str, Any]:
             timeframe=payload.timeframe,
             start=start,
             end=end,
-            data_provider=provider,
+            data_provider=data_provider_adapter,
             initial_capital=payload.initial_capital,
             commission_pct=payload.commission_pct,
             slippage_pct=payload.slippage_pct,

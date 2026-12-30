@@ -195,7 +195,8 @@ async def runtime_tick(payload: StartPayload | None = None) -> dict[str, Any]:
     if loop.state.kill_switch_engaged or loop.state.is_paused:
         raise HTTPException(
             409,
-            "One-shot analysis is blocked while the runtime is paused or the kill switch is engaged.",
+            "One-shot analysis is blocked while the runtime is paused or the kill switch is "
+            "engaged.",
         )
 
     summary = await loop.tick_once()
@@ -222,7 +223,7 @@ async def runtime_ticks(limit: int = 50) -> list[dict[str, Any]]:
 def _asdict(obj: Any) -> dict[str, Any]:
     from dataclasses import asdict, is_dataclass
 
-    if is_dataclass(obj):
+    if is_dataclass(obj) and not isinstance(obj, type):
         return asdict(obj)
     return dict(obj)
 

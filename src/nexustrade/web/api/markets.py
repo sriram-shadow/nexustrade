@@ -23,7 +23,7 @@ def _build_standalone_readonly_adapter(symbol: str, provider: str | None = None)
     if req == "ccxt" or (not req and "/" in symbol):
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
 
-        return CCXTDataAdapter({})
+        return CCXTDataAdapter()
     if req in ("", "yahoo"):
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
 

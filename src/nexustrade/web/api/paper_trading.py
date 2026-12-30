@@ -7,7 +7,6 @@ and deterministic Phase 9 risk revalidation. No live broker orders are ever plac
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -29,10 +28,10 @@ def _paper_engine() -> RealisticPaperTradingEngine:
     from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
-    if loop is not None and isinstance(
-        getattr(loop, "paper_engine", None), RealisticPaperTradingEngine
-    ):
-        return loop.paper_engine
+    if loop is not None:
+        loop_engine = getattr(loop, "paper_engine", None)
+        if isinstance(loop_engine, RealisticPaperTradingEngine):
+            return loop_engine
     return get_shared_paper_engine()
 
 
@@ -51,7 +50,8 @@ def _trusted_data_provider(engine: RealisticPaperTradingEngine) -> Any:
         return engine.data_provider
     raise HTTPException(
         503,
-        "No trusted market-data provider is configured; initialize the market-data runtime before executing orders.",
+        "No trusted market-data provider is configured; initialize the market-data runtime before "
+        "executing orders.",
     )
 
 
@@ -125,7 +125,7 @@ async def approve_paper_order(
     payload: ApprovePaperOrderRequest | None = None,
     approver: str = Depends(get_authenticated_identity),
 ) -> dict[str, Any]:
-    """Explicitly approve a pending INTERNAL paper order using trusted provider data and fresh Phase 9 risk checks.
+    """Approve a pending INTERNAL paper order with trusted quote and fresh Phase 9 risk checks.
 
     This route settles exclusively on the internal SQLite paper ledger and never
     submits orders to an external broker adapter (e.g. Alpaca paper).

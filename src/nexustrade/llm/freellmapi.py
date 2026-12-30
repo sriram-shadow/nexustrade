@@ -258,9 +258,13 @@ async def probe_freellmapi(
             http_status=resp.status_code,
             key_source=key_source,
             detail=(
-                f"Authenticated; model '{preferred_model}' available ({len(model_ids)} models exposed)"
+                f"Authenticated; model '{preferred_model}' available ({len(model_ids)} models "
+                "exposed)"
                 if found
-                else f"Authenticated, but model '{preferred_model}' was not found among {len(model_ids)} models"
+                else (
+                    f"Authenticated, but model '{preferred_model}' was not found among "
+                    f"{len(model_ids)} models"
+                )
             ),
             latency_ms=elapsed_ms,
         )
@@ -287,7 +291,9 @@ def _is_port_open(host: str, port: int, timeout: float = 0.75) -> bool:
         return False
 
 
-def _find_running_freellmapi_pids(exe_name: str = DEFAULT_FREELLMAPI_EXE_NAME) -> list[dict[str, Any]]:
+def _find_running_freellmapi_pids(
+    exe_name: str = DEFAULT_FREELLMAPI_EXE_NAME,
+) -> list[dict[str, Any]]:
     """Inspect running FreeLLMAPI processes (PID + exe path + creation time only)."""
     if sys.platform != "win32":
         return []

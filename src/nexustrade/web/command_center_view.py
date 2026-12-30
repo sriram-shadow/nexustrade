@@ -28,13 +28,33 @@ ApiPost = Callable[..., Any]
 NavigateFn = Callable[[str], None]
 
 STARTER_COMMANDS: dict[str, str] = {
-    ":material/schema: Discover strategies": "List all available built-in trading strategies and summarize what each does.",
-    ":material/currency_rupee: NSE strategies": "List available built-in strategies and explain which ones are compatible with NSE equities (india_equity). Use registered tools.",
-    ":material/science: Run backtest": "Run a daily backtest of ema_crossover on AAPL for 180 days (market us_equity) using run_strategy_backtest, then summarize the actual metrics and sample sufficiency.",
-    ":material/compare_arrows: Compare strategies": "Compare ema_crossover and sma_crossover on AAPL daily over 180 days using compare_strategies, focusing on profit factor, expectancy, and max drawdown.",
-    ":material/account_balance_wallet: Paper portfolio": "Show my current paper portfolio, cash, equity, open positions, exposure, and pending approvals using get_paper_portfolio.",
-    ":material/groups: Committee decision": "Check persisted AI committee evaluations or explain the latest committee decision without fabricating missing evidence.",
-    ":material/health_and_safety: System readiness": "Check system health, runtime status, kill switch state, and available stores using get_system_health.",
+    ":material/schema: Discover strategies": (
+        "List all available built-in trading strategies and summarize what each does."
+    ),
+    ":material/currency_rupee: NSE strategies": (
+        "List available built-in strategies and explain which ones are compatible with NSE "
+        "equities (india_equity). Use registered tools."
+    ),
+    ":material/science: Run backtest": (
+        "Run a daily backtest of ema_crossover on AAPL for 180 days (market us_equity) using "
+        "run_strategy_backtest, then summarize the actual metrics and sample sufficiency."
+    ),
+    ":material/compare_arrows: Compare strategies": (
+        "Compare ema_crossover and sma_crossover on AAPL daily over 180 days using "
+        "compare_strategies, focusing on profit factor, expectancy, and max drawdown."
+    ),
+    ":material/account_balance_wallet: Paper portfolio": (
+        "Show my current paper portfolio, cash, equity, open positions, exposure, and pending "
+        "approvals using get_paper_portfolio."
+    ),
+    ":material/groups: Committee decision": (
+        "Check persisted AI committee evaluations or explain the latest committee decision without "
+        "fabricating missing evidence."
+    ),
+    ":material/health_and_safety: System readiness": (
+        "Check system health, runtime status, kill switch state, and available stores using "
+        "get_system_health."
+    ),
 }
 
 STATUS_META: dict[str, tuple[str, str, str]] = {
@@ -76,9 +96,20 @@ def classify_api_error(payload: Any) -> tuple[str, str]:
         return "ok", ""
     raw = str(payload.get("_error") or "Unknown API error")
     low = raw.lower()
-    if raw.startswith("401") or raw.startswith("403") or "authentication" in low or "unauthorized" in low:
+    if (
+        raw.startswith("401")
+        or raw.startswith("403")
+        or "authentication" in low
+        or "unauthorized" in low
+    ):
         return "auth_error", raw
-    if "unreachable" in low or "connection" in low or "refused" in low or "timed out" in low or "timeout" in low:
+    if (
+        "unreachable" in low
+        or "connection" in low
+        or "refused" in low
+        or "timed out" in low
+        or "timeout" in low
+    ):
         return "unavailable", raw
     if raw.startswith("404"):
         return "not_found", raw
@@ -121,7 +152,9 @@ def format_cc_metric(value: Any, kind: str = "number", decimals: int = 2) -> str
 
 def status_badge_md(status: str | None) -> str:
     key = str(status or "planning").strip().lower()
-    label, color, icon = STATUS_META.get(key, (key.replace("_", " ").title(), "gray", ":material/info:"))
+    label, color, icon = STATUS_META.get(key, (key.replace("_", " ").title(), "gray", (
+        ":material/info:"
+    )))
     return f":{color}-badge[{icon} {label}]"
 
 
@@ -174,7 +207,11 @@ def extract_backtest_metrics_view(task: dict[str, Any] | None) -> dict[str, Any]
                 "metrics": data["metrics"],
                 "warnings": list(data.get("warnings") or []),
             }
-        elif tname == "get_strategy_evaluation" and data.get("found") and isinstance(data.get("evaluation"), dict):
+        elif (
+            tname == "get_strategy_evaluation"
+            and data.get("found")
+            and isinstance(data.get("evaluation"), dict)
+        ):
             ev = data["evaluation"]
             if isinstance(ev.get("metrics"), dict):
                 found = {
@@ -192,7 +229,9 @@ def extract_backtest_metrics_view(task: dict[str, Any] | None) -> dict[str, Any]
                 }
         elif tname in {"run_robustness_check", "get_robustness_report"}:
             rep = data.get("report") if isinstance(data.get("report"), dict) else data
-            if isinstance(rep, dict) and (rep.get("verdict") or rep.get("oos_metrics") or rep.get("walk_forward")):
+            if isinstance(rep, dict) and (
+                rep.get("verdict") or rep.get("oos_metrics") or rep.get("walk_forward")
+            ):
                 robustness = rep
 
     if found is None:
@@ -205,15 +244,21 @@ def extract_backtest_metrics_view(task: dict[str, Any] | None) -> dict[str, Any]
     warnings = list(found["warnings"])
 
     if not sample_ok:
-        reason = m.get("insufficient_sample_reason") or "Trade count is below minimum statistical threshold."
+        reason = m.get("insufficient_sample_reason") or (
+            "Trade count is below minimum statistical threshold."
+        )
         if reason not in warnings:
             warnings.append(str(reason))
     if win_rate is not None and win_rate >= 99.9 and trades is not None and trades < 5:
         warnings.append(
-            f"Unreliable win rate: {win_rate:.1f}% across only {int(trades)} trade(s) is NOT statistical evidence of edge."
+            f"Unreliable win rate: {win_rate:.1f}% across only {int(trades)} trade(s) is NOT "
+            "statistical evidence of edge."
         )
     if m.get("profit_factor") is None:
-        warnings.append("Profit factor is unavailable (no losing trades or insufficient trades); never treated as zero.")
+        warnings.append(
+            "Profit factor is unavailable (no losing trades or insufficient trades); never treated "
+            "as zero."
+        )
 
     found["sample_size_sufficient"] = sample_ok
     found["warnings"] = list(dict.fromkeys(warnings))
@@ -226,7 +271,11 @@ def extract_comparison_rows(task: dict[str, Any] | None) -> list[dict[str, Any]]
     if not isinstance(task, dict):
         return []
     for tr in reversed(task.get("tool_results") or []):
-        if isinstance(tr, dict) and tr.get("status") == "succeeded" and tr.get("tool_name") == "compare_strategies":
+        if (
+            isinstance(tr, dict)
+            and tr.get("status") == "succeeded"
+            and tr.get("tool_name") == "compare_strategies"
+        ):
             data = tr.get("data") or {}
             rows = data.get("ranked_strategies") or []
             if isinstance(rows, list):
@@ -238,7 +287,11 @@ def extract_portfolio_snapshot(task: dict[str, Any] | None) -> dict[str, Any] | 
     if not isinstance(task, dict):
         return None
     for tr in reversed(task.get("tool_results") or []):
-        if isinstance(tr, dict) and tr.get("status") == "succeeded" and tr.get("tool_name") == "get_paper_portfolio":
+        if (
+            isinstance(tr, dict)
+            and tr.get("status") == "succeeded"
+            and tr.get("tool_name") == "get_paper_portfolio"
+        ):
             data = tr.get("data")
             if isinstance(data, dict):
                 return data
@@ -283,7 +336,9 @@ def extract_model_health_rows(
     if not isinstance(tools_payload, dict) or is_api_error(tools_payload):
         return []
     models_cfg = tools_payload.get("models") or {}
-    used_models = set((task or {}).get("result", {}).get("models_used") or []) if isinstance((task or {}).get("result"), dict) else set()
+    used_models = set((task or {}).get("result", {}).get(
+        "models_used"
+    ) or []) if isinstance((task or {}).get("result"), dict) else set()
     used_norm = {str(m).split(":", 1)[-1] for m in used_models}
 
     rows: list[dict[str, Any]] = []
@@ -293,8 +348,12 @@ def extract_model_health_rows(
             {
                 "Role": "Primary",
                 "Model": str(primary),
-                "Availability": "Used in active task" if primary in used_norm else "Configured (not live-probed)",
-                "Response format": "json_object" if models_cfg.get("primary_use_response_format") else "strict prompt",
+                "Availability": "Used in active task"
+                if primary in used_norm
+                else "Configured (not live-probed)",
+                "Response format": "json_object"
+                if models_cfg.get("primary_use_response_format")
+                else "strict prompt",
             }
         )
     for idx, cand in enumerate(models_cfg.get("fallback_candidates") or [], start=1):
@@ -305,8 +364,12 @@ def extract_model_health_rows(
             {
                 "Role": f"Fallback #{idx}",
                 "Model": mname,
-                "Availability": "Used in active task" if mname in used_norm else "Configured (not live-probed)",
-                "Response format": "json_object" if cand.get("use_response_format") else "strict prompt",
+                "Availability": "Used in active task"
+                if mname in used_norm
+                else "Configured (not live-probed)",
+                "Response format": "json_object"
+                if cand.get("use_response_format")
+                else "strict prompt",
             }
         )
     complex_m = models_cfg.get("complex")
@@ -315,7 +378,9 @@ def extract_model_health_rows(
             {
                 "Role": "Complex tier",
                 "Model": str(complex_m),
-                "Availability": "Used in active task" if complex_m in used_norm else "Configured (not live-probed)",
+                "Availability": "Used in active task"
+                if complex_m in used_norm
+                else "Configured (not live-probed)",
                 "Response format": "configurable",
             }
         )
@@ -324,24 +389,48 @@ def extract_model_health_rows(
 
 def build_comparison_chart_option(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Build a dark ECharts comparison chart for strategy evaluation scores."""
-    names = [str(r.get("strategy_type") or r.get("strategy_name") or f"#{i+1}") for i, r in enumerate(rows)]
-    scores = [float(r["aggregate_score"]) if safe_float(r.get("aggregate_score")) is not None else 0.0 for r in rows]
-    net_rets = [float(r["avg_net_return_pct"]) if safe_float(r.get("avg_net_return_pct")) is not None else 0.0 for r in rows]
+    names = [
+        str(r.get("strategy_type") or r.get("strategy_name") or f"#{i + 1}")
+        for i, r in enumerate(rows)
+    ]
+    scores = [
+        float(r["aggregate_score"]) if safe_float(r.get("aggregate_score")) is not None else 0.0
+        for r in rows
+    ]
+    net_rets = [float(r[(
+        "avg_net_return_pct"
+    )]) if safe_float(r.get("avg_net_return_pct")) is not None else 0.0 for r in rows]
     return {
         "backgroundColor": "transparent",
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
         "legend": {"textStyle": {"color": "#94A3B8"}, "top": 0},
         "grid": {"left": "4%", "right": "4%", "top": "18%", "bottom": "12%", "containLabel": True},
         "xAxis": {"type": "category", "data": names, "axisLabel": {"color": "#CBD5E1"}},
-        "yAxis": {"type": "value", "axisLabel": {"color": "#94A3B8"}, "splitLine": {"lineStyle": {"color": "#1E2839"}}},
+        "yAxis": {
+            "type": "value",
+            "axisLabel": {"color": "#94A3B8"},
+            "splitLine": {"lineStyle": {"color": "#1E2839"}},
+        },
         "series": [
-            {"name": "Aggregate score", "type": "bar", "data": scores, "itemStyle": {"color": "#3B82F6"}},
-            {"name": "Avg net return (%)", "type": "bar", "data": net_rets, "itemStyle": {"color": "#10B981"}},
+            {
+                "name": "Aggregate score",
+                "type": "bar",
+                "data": scores,
+                "itemStyle": {"color": "#3B82F6"},
+            },
+            {
+                "name": "Avg net return (%)",
+                "type": "bar",
+                "data": net_rets,
+                "itemStyle": {"color": "#10B981"},
+            },
         ],
     }
 
 
-def _call_post(api_post: ApiPost, path: str, payload: Any | None = None, *, timeout: float | None = None) -> Any:
+def _call_post(
+    api_post: ApiPost, path: str, payload: Any | None = None, *, timeout: float | None = None
+) -> Any:
     if timeout is None:
         return api_post(path, payload)
     try:
@@ -459,7 +548,8 @@ def _render_api_error_banner(payload: Any, *, context: str) -> None:
         )
     elif kind == "unavailable":
         st.error(
-            f"{msg}\n\nVerify the NexusTrade FastAPI backend is running. No assistant responses are simulated.",
+            f"{msg}\n\nVerify the NexusTrade FastAPI backend is running. No assistant responses "
+            "are simulated.",
             title=f"{context} — Backend unavailable",
             icon=":material/cloud_off:",
         )
@@ -469,9 +559,17 @@ def _render_api_error_banner(payload: Any, *, context: str) -> None:
 
 def _render_safety_header(tools_payload: Any) -> None:
     backend_ok = isinstance(tools_payload, dict) and not is_api_error(tools_payload)
-    router_loaded = bool(((tools_payload or {}).get("models") or {}).get("llm_router_loaded")) if backend_ok else False
-    router_badge = ":blue-badge[LLM ROUTER LOADED]" if router_loaded else ":gray-badge[LLM ROUTER IDLE (LAZY)]"
-    api_badge = ":green-badge[COMMAND CENTER API OK]" if backend_ok else ":red-badge[COMMAND CENTER API ERROR]"
+    router_loaded = (
+        bool(((tools_payload or {}).get("models") or {}).get("llm_router_loaded"))
+        if backend_ok
+        else False
+    )
+    router_badge = (
+        ":blue-badge[LLM ROUTER LOADED]" if router_loaded else ":gray-badge[LLM ROUTER IDLE (LAZY)]"
+    )
+    api_badge = ":green-badge[COMMAND CENTER API OK]" if backend_ok else (
+        ":red-badge[COMMAND CENTER API ERROR]"
+    )
 
     with st.container(border=True):
         c1, c2 = st.columns([2.2, 1.8], vertical_alignment="center")
@@ -482,7 +580,8 @@ def _render_safety_header(tools_payload: Any) -> None:
             )
         with c2:
             st.caption(
-                "Deterministic risk engine holds final veto · Kill switch authoritative · UI is not a security boundary.",
+                "Deterministic risk engine holds final veto · Kill switch authoritative · UI is "
+                "not a security boundary.",
                 text_alignment="right",
             )
 
@@ -504,11 +603,13 @@ def _render_confirmation_card(
 
     with st.container(border=True):
         st.markdown(
-            f"#### :material/pending_actions: Confirmation required · {permission_badge_md(permission)}"
+            "#### :material/pending_actions: Confirmation required · "
+            f"{permission_badge_md(permission)}"
         )
         st.warning(
             "Explicit backend confirmation is required before this action can run. "
-            "Paper-only rules, deterministic risk validation, and manual order approval remain enforced.",
+            "Paper-only rules, deterministic risk validation, and manual order approval remain "
+            "enforced.",
             title=summary,
             icon=":material/shield:",
         )
@@ -523,7 +624,8 @@ def _render_confirmation_card(
 
         if already_submitted:
             st.info(
-                f"Confirmation already submitted (`{already_submitted}`). Refresh task status to inspect updates.",
+                f"Confirmation already submitted (`{already_submitted}`). Refresh task status to "
+                "inspect updates.",
                 icon=":material/verified:",
             )
             return
@@ -586,7 +688,9 @@ def _render_backtest_results_panel(bt_view: dict[str, Any]) -> None:
     )
     if bt_view.get("start_date") and bt_view.get("end_date"):
         st.caption(
-            f"Period: `{_ts_compact(bt_view['start_date'])}` → `{_ts_compact(bt_view['end_date'])}` "
+            f"Period: `{_ts_compact(bt_view[(
+                'start_date'
+            )])}` → `{_ts_compact(bt_view['end_date'])}` "
             f"· Eval ID: `{bt_view.get('evaluation_id')}`"
         )
 
@@ -596,7 +700,9 @@ def _render_backtest_results_panel(bt_view: dict[str, Any]) -> None:
     else:
         st.warning(
             m.get("insufficient_sample_reason")
-            or f"Only {format_cc_metric(m.get('total_trades'), 'int')} trade(s); insufficient statistical evidence.",
+            or f"Only {format_cc_metric(m.get(
+                'total_trades'
+            ), 'int')} trade(s); insufficient statistical evidence.",
             title="Insufficient sample size",
             icon=":material/warning:",
         )
@@ -645,14 +751,18 @@ def _render_results_panel(task: dict[str, Any] | None) -> None:
     with st.container(border=True):
         st.markdown("#### :material/fact_check: Structured results")
         if not task:
-            st.caption("Run a task to inspect measured facts, backtest metrics, AI suggestions, and limitations.")
+            st.caption(
+                "Run a task to inspect measured facts, backtest metrics, AI suggestions, and "
+                "limitations."
+            )
             return
 
         status = str(task.get("status") or "").lower()
         res = task.get("result") if isinstance(task.get("result"), dict) else None
         if status == "partial":
             st.warning(
-                "Some steps failed or were rate-limited. Only verified tool outputs below are measured.",
+                "Some steps failed or were rate-limited. Only verified tool outputs below are "
+                "measured.",
                 title="Partial result",
                 icon=":material/warning:",
             )
@@ -723,12 +833,19 @@ def _render_results_panel(task: dict[str, Any] | None) -> None:
         if comm is not None:
             st.markdown("**AI committee evidence**")
             if not comm.get("found"):
-                st.caption(comm.get("note") or "No committee decision found; missing evidence is never fabricated.")
+                st.caption(comm.get("note") or (
+                    "No committee decision found; missing evidence is never fabricated."
+                ))
             else:
                 if comm.get("correlated_provider_warning"):
-                    st.warning(str(comm["correlated_provider_warning"]), title="Correlated provider warning")
+                    st.warning(
+                        str(comm["correlated_provider_warning"]),
+                        title="Correlated provider warning",
+                    )
                 if comm.get("reviewer_opinions"):
-                    st.dataframe(pd.DataFrame(comm["reviewer_opinions"]), hide_index=True, alt="Committee opinions")
+                    st.dataframe(pd.DataFrame(comm["reviewer_opinions"]), hide_index=True, alt=(
+                        "Committee opinions"
+                    ))
                 elif comm.get("committee_summary"):
                     st.code(safe_json_preview(comm["committee_summary"]), language="json")
             st.divider()
@@ -764,7 +881,9 @@ def _render_execution_panel(
     with st.container(border=True):
         h1, h2 = st.columns([3.0, 0.85], vertical_alignment="center")
         h1.markdown("#### :material/account_tree: Task execution")
-        if task and h2.button(":material/refresh:", key="cc_refresh_task", help="Refresh task status", width="stretch"):
+        if task and h2.button(
+            ":material/refresh:", key="cc_refresh_task", help="Refresh task status", width="stretch"
+        ):
             _load_active_task(api_get, str(task["task_id"]))
             st.rerun()
 
@@ -774,7 +893,8 @@ def _render_execution_panel(
 
         tid = str(task.get("task_id") or "")
         status = str(task.get("status") or "planning").lower()
-        res = task.get("result") if isinstance(task.get("result"), dict) else {}
+        raw_res = task.get("result")
+        res: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
         steps = task.get("steps") or []
         tool_results = task.get("tool_results") or []
 
@@ -786,7 +906,9 @@ def _render_execution_panel(
 
         models_used = res.get("models_used") or []
         if models_used:
-            fb_label = ":orange-badge[FALLBACK USED]" if res.get("fallback_used") else ":green-badge[PRIMARY]"
+            fb_label = (
+                ":orange-badge[FALLBACK USED]"
+            ) if res.get("fallback_used") else ":green-badge[PRIMARY]"
             st.caption(f"Models: `{'`, `'.join(str(m) for m in models_used)}`  {fb_label}")
         if steps:
             last_step = steps[-1]
@@ -845,8 +967,12 @@ def _render_model_health_card(
                         "Role": f"**{r['Role']}**",
                         "Model & status": (
                             f"`{r['Model']}`  \n"
-                            f"{':green-badge[Used in active task]' if r['Availability'] == 'Used in active task' else ':gray-badge[Configured (not live-probed)]'}"
-                            f" · {r['Response format']}"
+                            + (
+                                ":green-badge[Used in active task]"
+                                if r["Availability"] == "Used in active task"
+                                else ":gray-badge[Configured (not live-probed)]"
+                            )
+                            + f" · {r['Response format']}"
                         ),
                     }
                     for r in rows
@@ -940,7 +1066,9 @@ def _render_conversation_panel(
         starter_items = list(STARTER_COMMANDS.items())
         for row_idx in range(0, len(starter_items), 2):
             s_cols = st.columns(2)
-            for col, (s_label, s_prompt) in zip(s_cols, starter_items[row_idx : row_idx + 2], strict=False):
+            for col, (s_label, s_prompt) in zip(
+                s_cols, starter_items[row_idx : row_idx + 2], strict=False
+            ):
                 # Strip markdown icon token from key cleanly while keeping icon in button label.
                 btn_key = f"cc_starter_{row_idx}_{starter_items.index((s_label, s_prompt))}"
                 if col.button(
@@ -971,7 +1099,9 @@ def _render_conversation_panel(
                         for tr in tool_results:
                             s_state = "complete" if tr.get("status") == "succeeded" else "error"
                             with st.status(
-                                f"{tr.get('tool_name')} · {tr.get('status')} ({float(tr.get('duration_ms') or 0.0):.0f} ms)",
+                                f"{tr.get('tool_name')} · {tr.get('status')} ({float(tr.get(
+                                    'duration_ms'
+                                ) or 0.0):.0f} ms)",
                                 type="step",
                                 state=s_state,
                             ):
@@ -1007,7 +1137,15 @@ def _render_history_tab(api_get: ApiGet) -> None:
     c1, c2 = st.columns([1.4, 0.8], vertical_alignment="bottom")
     status_filter = c1.selectbox(
         "Filter by status",
-        options=["All", "completed", "partial", "awaiting_confirmation", "running", "failed", "cancelled"],
+        options=[
+            "All",
+            "completed",
+            "partial",
+            "awaiting_confirmation",
+            "running",
+            "failed",
+            "cancelled",
+        ],
         key="cc_hist_status",
     )
     if c2.button(":material/refresh: Refresh history", key="cc_hist_refresh", width="stretch"):
@@ -1084,7 +1222,9 @@ def _render_audit_tab(api_get: ApiGet) -> None:
                 "Confirm": a.get("confirmation_status"),
                 "Status": a.get("status"),
                 "ms": round(float(a.get("duration_ms") or 0.0), 1),
-                "Args (redacted)": safe_json_preview(a.get("arguments_redacted") or {}, max_chars=180),
+                "Args (redacted)": safe_json_preview(
+                    a.get("arguments_redacted") or {}, max_chars=180
+                ),
                 "Error": str(a.get("error") or "")[:140],
             }
             for a in audits

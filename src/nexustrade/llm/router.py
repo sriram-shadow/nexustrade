@@ -153,7 +153,9 @@ class LLMRouter:
             until = self._cooldown_until.get(key)
             remaining = max(0.0, until - now) if until is not None else 0.0
             out[key] = {
-                "status": "cooldown" if remaining > 0 else ("degraded" if self._provider_failures.get(key, 0) > 0 else "healthy"),
+                "status": "cooldown"
+                if remaining > 0
+                else ("degraded" if self._provider_failures.get(key, 0) > 0 else "healthy"),
                 "consecutive_failures": self._provider_failures.get(key, 0),
                 "cooldown_remaining_seconds": round(remaining, 2),
                 "last_error": self._last_errors.get(key),
@@ -282,7 +284,8 @@ class LLMRouter:
             logger.warning("Primary LLM (%s) is cooling down; skipping", primary_key)
             if not allow_fallback:
                 raise RuntimeError(
-                    f"Primary LLM provider '{provider_config.provider}' is cooling down for channel '{channel}'"
+                    f"Primary LLM provider '{provider_config.provider}' is cooling down for "
+                    f"channel '{channel}'"
                 )
         else:
             try:
@@ -302,10 +305,13 @@ class LLMRouter:
                 )
             except Exception as e:
                 self._record_provider_failure(primary_key, e)
-                logger.warning("Primary LLM (%s/%s) failed: %s", provider_config.provider, channel, e)
+                logger.warning((
+                    "Primary LLM (%s/%s) failed: %s"
+                ), provider_config.provider, channel, e)
                 if not allow_fallback:
                     raise RuntimeError(
-                        f"Primary LLM provider '{provider_config.provider}' failed for channel '{channel}': {e}"
+                        f"Primary LLM provider '{provider_config.provider}' failed for channel "
+                        f"'{channel}': {e}"
                     ) from e
 
         for fallback_config in self._fallbacks:
@@ -335,7 +341,9 @@ class LLMRouter:
                 )
             except Exception as e:
                 self._record_provider_failure(fb_key, e)
-                logger.warning("Fallback LLM (%s/%s) failed: %s", fallback_config.provider, fallback_config.model, e)
+                logger.warning((
+                    "Fallback LLM (%s/%s) failed: %s"
+                ), fallback_config.provider, fallback_config.model, e)
 
         raise RuntimeError(f"All LLM providers failed for channel '{channel}'")
 

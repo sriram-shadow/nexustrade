@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -135,9 +136,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         from nexustrade.runtime.paper_loop import get_running_loop
 
-        loop = get_running_loop()
-        if loop is not None:
-            await loop.stop()
+        shutdown_loop = get_running_loop()
+        if shutdown_loop is not None:
+            await shutdown_loop.stop()
             logger.info("Stopped paper trading loop on shutdown")
     except Exception:
         logger.exception("Failed to stop loop on shutdown")

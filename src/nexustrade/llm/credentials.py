@@ -52,16 +52,16 @@ def default_credential_path() -> Path:
     return Path.home() / ".config" / "nexustrade" / "credentials.dpapi"
 
 
-class _DATA_BLOB(ctypes.Structure):
+class _DataBlob(ctypes.Structure):
     _fields_ = [
         ("cbData", wintypes.DWORD),
         ("pbData", ctypes.POINTER(ctypes.c_char)),
     ]
 
 
-def _make_blob(data: bytes) -> tuple[_DATA_BLOB, Any]:
+def _make_blob(data: bytes) -> tuple[_DataBlob, Any]:
     buf = ctypes.create_string_buffer(data, len(data))
-    blob = _DATA_BLOB(
+    blob = _DataBlob(
         len(data),
         ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)),
     )
@@ -76,7 +76,7 @@ def _dpapi_protect(plaintext: bytes) -> bytes:
     kernel32 = ctypes.windll.kernel32
     in_blob, _in_buf = _make_blob(plaintext)
     ent_blob, _ent_buf = _make_blob(_ENTROPY_BYTES)
-    out_blob = _DATA_BLOB()
+    out_blob = _DataBlob()
 
     ok = crypt32.CryptProtectData(
         ctypes.byref(in_blob),
@@ -106,7 +106,7 @@ def _dpapi_unprotect(ciphertext: bytes) -> bytes:
     kernel32 = ctypes.windll.kernel32
     in_blob, _in_buf = _make_blob(ciphertext)
     ent_blob, _ent_buf = _make_blob(_ENTROPY_BYTES)
-    out_blob = _DATA_BLOB()
+    out_blob = _DataBlob()
     desc = wintypes.LPWSTR()
 
     ok = crypt32.CryptUnprotectData(
@@ -179,7 +179,8 @@ def _load_blob_dict(path: Path) -> dict[str, str]:
 
 def _save_blob_dict(path: Path, data: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Only restrict parent dir ACL for our dedicated NexusTrade directory (never arbitrary temp dirs).
+    # Only restrict parent dir ACL for our dedicated NexusTrade directory (never arbitrary temp
+    # dirs).
     if sys.platform == "win32" and path.parent.name.lower() == "nexustrade":
         try:
             _restrict_file_acl_to_current_user(path.parent, is_dir=True)
@@ -341,14 +342,20 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python -m nexustrade.llm.credentials",
-        description="Manage NexusTrade Windows DPAPI-protected LLM credentials (never echoes secrets).",
+        description=(
+            "Manage NexusTrade Windows DPAPI-protected LLM credentials (never echoes secrets)."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_set = sub.add_parser("set", help="Store a credential encrypted with Windows DPAPI.")
     p_set.add_argument("--name", default=FREELLMAPI_KEY_NAME)
-    p_set.add_argument("--stdin", action="store_true", help="Read secret from stdin instead of interactive prompt.")
-    p_set.add_argument("--replace", action="store_true", help="Confirm replacing an existing credential.")
+    p_set.add_argument(
+        "--stdin", action="store_true", help="Read secret from stdin instead of interactive prompt."
+    )
+    p_set.add_argument("--replace", action="store_true", help=(
+        "Confirm replacing an existing credential."
+    ))
 
     p_status = sub.add_parser("status", help="Show non-secret storage status.")
     p_status.add_argument("--name", default=FREELLMAPI_KEY_NAME)
@@ -357,7 +364,9 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_del.add_argument("--name", default=FREELLMAPI_KEY_NAME)
     p_del.add_argument("--yes", action="store_true", help="Confirm deletion.")
 
-    p_verify = sub.add_parser("verify", help="Verify FreeLLMAPI /v1/models auth without revealing the key.")
+    p_verify = sub.add_parser("verify", help=(
+        "Verify FreeLLMAPI /v1/models auth without revealing the key."
+    ))
     p_verify.add_argument("--base-url", default="http://127.0.0.1:31415/v1")
     p_verify.add_argument("--model", default="openai/qwen3.8-27b")
 
@@ -371,7 +380,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
         exists = has_credential(args.name)
         if exists and not args.replace:
             print(
-                f"Credential '{args.name}' already exists. Re-run with --replace after confirming overwrite.",
+                f"Credential '{args.name}' already exists. Re-run with --replace after confirming "
+                "overwrite.",
                 file=sys.stderr,
             )
             return 2
@@ -398,6 +408,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
     if args.command == "verify":
         import asyncio
+
         from nexustrade.llm.freellmapi import probe_freellmapi
 
         result = asyncio.run(

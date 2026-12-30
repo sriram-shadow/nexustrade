@@ -7,7 +7,6 @@ from datetime import UTC
 from typing import Any
 
 from nexustrade.core.models import OHLCV
-from nexustrade.data.sessions import TradingSession
 from nexustrade.indicators import IndicatorResult, IndicatorSpec, detect_support_resistance_levels
 from nexustrade.strategy.base import (
     BaseStrategy,
@@ -65,7 +64,11 @@ class _ChannelBreakoutBase(BaseStrategy):
 
         prior_upper = float(upper_s[-2])  # type: ignore[arg-type]
         prior_lower = float(lower_s[-2])  # type: ignore[arg-type]
-        mid_val = float(mid_s[-1]) if is_finite_num(mid_s[-1]) else (prior_upper + prior_lower) / 2.0
+        mid_val = (
+            float(mid_s[-1])
+            if is_finite_num(mid_s[-1])
+            else (prior_upper + prior_lower) / 2.0
+        )
         prev_close = bars[-2].close
         evidence = {
             "prior_donchian_upper": prior_upper,
@@ -113,14 +116,24 @@ class _ChannelBreakoutBase(BaseStrategy):
         min_vr = float(self.param("min_volume_ratio", 1.5 if self._require_volume else 0.0))
         if self._require_volume or bool(self.param("volume_confirm", False)):
             if not is_finite_num(vratio) or float(vratio) < min_vr:  # type: ignore[arg-type]
-                return self._hold_signal(bar, "Volume breakout threshold not met or volume unavailable", evidence)
+                return self._hold_signal(bar, (
+                    "Volume breakout threshold not met or volume unavailable"
+                ), evidence)
 
         stop_mult = float(self.param("stop_atr_mult", 1.5))
         target_mult = float(self.param("target_atr_mult", 3.0))
 
         if prev_close <= prior_upper and bar.close > prior_upper:
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else prior_lower
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else prior_lower
+            )
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -134,8 +147,16 @@ class _ChannelBreakoutBase(BaseStrategy):
             )
 
         if prev_close >= prior_lower and bar.close < prior_lower:
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else prior_upper
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else prior_upper
+            )
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -241,7 +262,13 @@ class PullbackStrategy(BaseStrategy):
         tsma_v = primary_result.latest(sma_col)
         atr_v = primary_result.latest("atr")
 
-        if not (is_finite_num(ef_s[-2]) and is_finite_num(ef_s[-1]) and is_finite_num(es_s[-1]) and is_finite_num(tsma_v) and is_finite_num(atr_v)):
+        if not (
+            is_finite_num(ef_s[-2])
+            and is_finite_num(ef_s[-1])
+            and is_finite_num(es_s[-1])
+            and is_finite_num(tsma_v)
+            and is_finite_num(atr_v)
+        ):
             return self._hold_signal(bar, "Pullback indicators warming up")
 
         prev_ef = float(ef_s[-2])  # type: ignore[arg-type]
@@ -390,9 +417,17 @@ class OpeningRangeStrategy(BaseStrategy):
                     reasons=("Price failed back below opening-range midpoint",),
                     evidence=evidence,
                 )
-            if len(session_bars) >= 2 and bar.timestamp.astimezone(zone).date() != bars[-2].timestamp.astimezone(zone).date():
+            if (
+                len(session_bars) >= 2
+                and bar.timestamp.astimezone(zone).date()
+                != bars[-2].timestamp.astimezone(zone).date()
+            ):
                 return self._make_signal(
-                    bar, StrategyAction.EXIT_LONG, direction="long", reasons=("Session rotated",), evidence=evidence
+                    bar,
+                    StrategyAction.EXIT_LONG,
+                    direction="long",
+                    reasons=("Session rotated",),
+                    evidence=evidence,
                 )
             return self._hold_signal(bar, "ORB long holding above opening midpoint", evidence)
 
@@ -411,9 +446,19 @@ class OpeningRangeStrategy(BaseStrategy):
         target_mult = float(self.param("target_atr_mult", 2.5))
 
         if prev_bar.close <= or_high and bar.close > or_high:
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else or_low  # type: ignore[operator]
-            sl_final = max(or_low, sl) if sl < bar.close else (or_low if or_low < bar.close else None)
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else or_low
+            )  # type: ignore[operator]
+            sl_final = (
+                max(or_low, sl) if sl < bar.close else (or_low if or_low < bar.close else None)
+            )
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -427,9 +472,19 @@ class OpeningRangeStrategy(BaseStrategy):
             )
 
         if prev_bar.close >= or_low and bar.close < or_low:
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else or_high  # type: ignore[operator]
-            sl_final = min(or_high, sl) if sl > bar.close else (or_high if or_high > bar.close else None)
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else or_high
+            )  # type: ignore[operator]
+            sl_final = (
+                min(or_high, sl) if sl > bar.close else (or_high if or_high > bar.close else None)
+            )
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -501,7 +556,9 @@ class SupportResistanceStrategy(BaseStrategy):
         atr_val = primary_result.latest("atr")
 
         # Causal levels known as of prior close bars[:-1] avoid shifting target on breakout bar
-        prior_sr = detect_support_resistance_levels(bars[:-1], lookback=lb, pivot_window=pw, cluster_pct=cpct)
+        prior_sr = detect_support_resistance_levels(
+            bars[:-1], lookback=lb, pivot_window=pw, cluster_pct=cpct
+        )
         prior_sup = prior_sr["nearest_support"]
         prior_res = prior_sr["nearest_resistance"]
         curr_sup = primary_result.latest("nearest_support")
@@ -597,7 +654,11 @@ class SupportResistanceStrategy(BaseStrategy):
                 sup_f = float(prior_sup)  # type: ignore[arg-type]
                 if bar.low <= sup_f + zone and bar.close > sup_f and bar.close > bar.open:
                     sl = sup_f - stop_mult * atr_f
-                    tp = float(prior_res) if (is_finite_num(prior_res) and float(prior_res) > bar.close) else bar.close + target_mult * atr_f  # type: ignore[arg-type]
+                    tp = (
+                        float(prior_res)  # type: ignore[arg-type]
+                        if (is_finite_num(prior_res) and float(prior_res) > bar.close)
+                        else bar.close + target_mult * atr_f
+                    )
                     return self._make_signal(
                         bar,
                         StrategyAction.ENTRY_LONG,
@@ -613,7 +674,11 @@ class SupportResistanceStrategy(BaseStrategy):
                 res_f = float(prior_res)  # type: ignore[arg-type]
                 if bar.high >= res_f - zone and bar.close < res_f and bar.close < bar.open:
                     sl = res_f + stop_mult * atr_f
-                    tp = float(prior_sup) if (is_finite_num(prior_sup) and float(prior_sup) < bar.close) else bar.close - target_mult * atr_f  # type: ignore[arg-type]
+                    tp = (
+                        float(prior_sup)  # type: ignore[arg-type]
+                        if (is_finite_num(prior_sup) and float(prior_sup) < bar.close)
+                        else bar.close - target_mult * atr_f
+                    )
                     return self._make_signal(
                         bar,
                         StrategyAction.ENTRY_SHORT,

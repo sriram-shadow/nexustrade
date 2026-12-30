@@ -29,9 +29,6 @@ from nexustrade.core.models import (
     OHLCV,
     AgentSignal,
     MarketContext,
-    PortfolioState,
-    Position,
-    SignalDirection,
 )
 from nexustrade.indicators import (
     DEFAULT_INDICATOR_SPECS,
@@ -434,13 +431,15 @@ async def run_backtest(
     }
 
     state.store_backtest_result(name or strategy_name, result_dict)
-    state.record_audit(
-        "system",
-        "info",
-        f"Backtest completed: {strategy_name} on {symbol} → "
-        f"{result_dict['metrics']['total_return_pct']:.2f}% return, "
-        f"{result_dict['metrics']['total_trades']} trades",
-    )
+    metrics_summary = result_dict.get("metrics")
+    if isinstance(metrics_summary, dict):
+        state.record_audit(
+            "system",
+            "info",
+            f"Backtest completed: {strategy_name} on {symbol} → "
+            f"{metrics_summary['total_return_pct']:.2f}% return, "
+            f"{metrics_summary['total_trades']} trades",
+        )
     return result_dict
 
 

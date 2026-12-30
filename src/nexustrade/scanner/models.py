@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -15,8 +14,10 @@ from nexustrade.context.models import (
     DEFAULT_STALE_AGE_SECONDS,
     MarketTrend,
     RejectedCandidate,
-    RejectionReason,
     SymbolMarketContext,
+)
+from nexustrade.context.models import (
+    RejectionReason as RejectionReason,
 )
 from nexustrade.strategy.base import TIMEFRAME_SECONDS
 
@@ -273,7 +274,8 @@ class ScanResult(BaseModel):
     rejected: list[RejectedCandidate] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     notes: tuple[str, ...] = (
-        "Scores are transparent deterministic quality ranks (0..100), not probabilities or predictions.",
+        "Scores are transparent deterministic quality ranks (0..100), not probabilities or "
+        "predictions.",
         "Research-only scan: no orders created, manual approval and risk checks remain mandatory.",
     )
     paper_only: bool = True

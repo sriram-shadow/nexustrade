@@ -126,7 +126,13 @@ class VWAPStrategy(BaseStrategy):
         ef = primary_result.latest(fast_col)
         es = primary_result.latest(slow_col)
 
-        evidence = {"vwap": curr_vwap, "close": bar.close, fast_col: ef, slow_col: es, "atr": atr_val}
+        evidence = {
+            "vwap": curr_vwap,
+            "close": bar.close,
+            fast_col: ef,
+            slow_col: es,
+            "atr": atr_val,
+        }
 
         if state.active_direction == "long":
             if bar.close < curr_vwap and prev_close < prev_vwap:
@@ -174,19 +180,41 @@ class VWAPStrategy(BaseStrategy):
             if not (is_finite_num(ef) and is_finite_num(es)):
                 return self._hold_signal(bar, "VWAP trend EMAs warming up", evidence)
             assert ef is not None and es is not None
-            bull_trend = ef > es and bar.close > curr_vwap and bar.low <= curr_vwap * 1.003 and bar.close > bar.open
-            bear_trend = ef < es and bar.close < curr_vwap and bar.high >= curr_vwap * 0.997 and bar.close < bar.open
+            bull_trend = (
+                ef > es
+                and bar.close > curr_vwap
+                and bar.low <= curr_vwap * 1.003
+                and bar.close > bar.open
+            )
+            bear_trend = (
+                ef < es
+                and bar.close < curr_vwap
+                and bar.high >= curr_vwap * 0.997
+                and bar.close < bar.open
+            )
             long_trigger, short_trigger = bull_trend, bear_trend
-            long_reason = f"VWAP trend bounce above VWAP ({curr_vwap:.4f}) with {fast_col}>{slow_col}"
-            short_reason = f"VWAP trend rejection below VWAP ({curr_vwap:.4f}) with {fast_col}<{slow_col}"
+            long_reason = (
+                f"VWAP trend bounce above VWAP ({curr_vwap:.4f}) with {fast_col}>{slow_col}"
+            )
+            short_reason = (
+                f"VWAP trend rejection below VWAP ({curr_vwap:.4f}) with {fast_col}<{slow_col}"
+            )
         else:
             long_trigger, short_trigger = cross_up, cross_down
             long_reason = f"Close crossed above session VWAP ({curr_vwap:.4f})"
             short_reason = f"Close crossed below session VWAP ({curr_vwap:.4f})"
 
         if long_trigger:
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -200,8 +228,16 @@ class VWAPStrategy(BaseStrategy):
             )
 
         if short_trigger:
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -350,8 +386,16 @@ class RSIStrategy(BaseStrategy):
         bear_div = div_on and self._detect_bearish_divergence(bars, rsi_s, div_lb)
 
         if oversold_reversal or bull_div:
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             reason = (
                 f"RSI bullish divergence (RSI={curr_rsi:.1f})"
                 if bull_div and not oversold_reversal
@@ -369,12 +413,22 @@ class RSIStrategy(BaseStrategy):
             )
 
         if overbought_reversal or bear_div:
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                (bar.close - target_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
             reason = (
                 f"RSI bearish divergence (RSI={curr_rsi:.1f})"
                 if bear_div and not overbought_reversal
-                else f"RSI rejected below overbought {overbought} ({prev_rsi:.1f} -> {curr_rsi:.1f})"
+                else (
+                    f"RSI rejected below overbought {overbought} ({prev_rsi:.1f} -> {curr_rsi:.1f})"
+                )
             )
             return self._make_signal(
                 bar,
@@ -450,7 +504,13 @@ class MeanReversionStrategy(BaseStrategy):
         adx_v = primary_result.latest("adx")
         atr_v = primary_result.latest("atr")
 
-        if not (is_finite_num(bb_u) and is_finite_num(bb_m) and is_finite_num(bb_l) and is_finite_num(rsi_v) and is_finite_num(adx_v)):
+        if not (
+            is_finite_num(bb_u)
+            and is_finite_num(bb_m)
+            and is_finite_num(bb_l)
+            and is_finite_num(rsi_v)
+            and is_finite_num(adx_v)
+        ):
             return self._hold_signal(bar, "Mean-reversion indicators warming up")
 
         u_f, m_f, l_f = float(bb_u), float(bb_m), float(bb_l)  # type: ignore[arg-type]
@@ -470,7 +530,9 @@ class MeanReversionStrategy(BaseStrategy):
                 return self._make_signal(
                     bar,
                     StrategyAction.INVALIDATE,
-                    reasons=(f"Strong trend regime emerged (ADX={adx_f:.1f}) against mean reversion",),
+                    reasons=(
+                        f"Strong trend regime emerged (ADX={adx_f:.1f}) against mean reversion",
+                    ),
                     evidence=evidence,
                 )
             if bar.close >= m_f:
@@ -488,7 +550,9 @@ class MeanReversionStrategy(BaseStrategy):
                 return self._make_signal(
                     bar,
                     StrategyAction.INVALIDATE,
-                    reasons=(f"Strong trend regime emerged (ADX={adx_f:.1f}) against mean reversion",),
+                    reasons=(
+                        f"Strong trend regime emerged (ADX={adx_f:.1f}) against mean reversion",
+                    ),
                     evidence=evidence,
                 )
             if bar.close <= m_f:
@@ -502,7 +566,9 @@ class MeanReversionStrategy(BaseStrategy):
             return self._hold_signal(bar, "Holding mean-reversion short toward mid-band", evidence)
 
         if adx_f > max_adx:
-            return self._hold_signal(bar, f"Trending regime (ADX={adx_f:.1f} > {max_adx}); skipping mean reversion", evidence)
+            return self._hold_signal(bar, (
+                f"Trending regime (ADX={adx_f:.1f} > {max_adx}); skipping mean reversion"
+            ), evidence)
 
         oversold = float(self.param("rsi_oversold", 35.0))
         overbought = float(self.param("rsi_overbought", 65.0))

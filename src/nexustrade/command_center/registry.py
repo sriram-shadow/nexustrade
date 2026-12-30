@@ -156,7 +156,9 @@ class ToolRegistry:
     def list_names(self) -> list[str]:
         return sorted(self._tools.keys())
 
-    def validate_arguments(self, tool_name: str, raw_arguments: dict[str, Any]) -> tuple[RegisteredTool, BaseModel]:
+    def validate_arguments(
+        self, tool_name: str, raw_arguments: dict[str, Any]
+    ) -> tuple[RegisteredTool, BaseModel]:
         """Validate tool existence, permission eligibility, and strict typed arguments."""
         tool = self.get(tool_name)
         if tool is None:
@@ -190,7 +192,9 @@ class ToolRegistry:
             task_id=context.task_id,
             actor=context.actor,
             tool_name=tool_name,
-            arguments_redacted=redact_secrets(raw_arguments if isinstance(raw_arguments, dict) else {"raw": str(raw_arguments)}),
+            arguments_redacted=redact_secrets(
+                raw_arguments if isinstance(raw_arguments, dict) else {"raw": str(raw_arguments)}
+            ),
             permission=permission,
             confirmation_status=confirmation_status,  # type: ignore[arg-type]
             confirmation_id=context.confirmation_id,
@@ -211,7 +215,9 @@ class ToolRegistry:
         raw_arguments: dict[str, Any] | None,
         context: ToolContext,
     ) -> ToolExecutionResult:
-        """Execute one registered tool with full permission, validation, timeout, and audit checks."""
+        """
+        Execute one registered tool with full permission, validation, timeout, and audit checks.
+        """
         started_at = datetime.now(UTC)
         t0 = time.perf_counter()
         args = raw_arguments if isinstance(raw_arguments, dict) else {}
@@ -267,7 +273,8 @@ class ToolRegistry:
                 confirmation_status="denied",
                 error=(
                     f"Tool {tool_name!r} is not registered in the Command Center allowlist. "
-                    "Arbitrary code, shell, SQL, filesystem, HTTP, and live-order operations are forbidden."
+                    "Arbitrary code, shell, SQL, filesystem, HTTP, and live-order operations are "
+                    "forbidden."
                 ),
             )
 

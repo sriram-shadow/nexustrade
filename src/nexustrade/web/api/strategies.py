@@ -14,8 +14,8 @@ from nexustrade.strategy import (
     StrategyConfigStore,
     StrategyRegistry,
     default_strategy_config_db_path,
-    validate_strategy_params as _shared_validate_strategy_params,
 )
+from nexustrade.strategy import validate_strategy_params as _shared_validate_strategy_params
 from nexustrade.strategy.parser import parse_strategy_from_dict
 from nexustrade.web.auth import require_api_auth
 
@@ -131,7 +131,9 @@ async def save_strategy_config(payload: SaveStrategyConfigRequest) -> dict[str, 
     if not name:
         raise HTTPException(400, "Configuration name must not be empty.")
 
-    cfg_id = payload.config_id.strip() if payload.config_id and payload.config_id.strip() else f"sc_{uuid.uuid4().hex[:12]}"
+    cfg_id = payload.config_id.strip() if payload.config_id and payload.config_id.strip() else (
+        f"sc_{uuid.uuid4().hex[:12]}"
+    )
     record = {
         "config_id": cfg_id,
         "name": name,

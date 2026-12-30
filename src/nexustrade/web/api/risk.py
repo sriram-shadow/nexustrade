@@ -13,17 +13,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from nexustrade.risk.india_rules import IndiaRiskRules
-from nexustrade.web.auth import require_api_auth
 from nexustrade.risk.portfolio_risk import (
     MarketConstraints,
     PortfolioRiskConfig,
-    PortfolioRiskDecision,
     PortfolioRiskManager,
     RiskDecisionStore,
     RiskVerdict,
     decision_to_pending_approval_payload,
 )
 from nexustrade.runtime.state import get_runtime_state
+from nexustrade.web.auth import require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
 
@@ -56,7 +55,9 @@ def _is_symbol_configured_fno(loop: Any, symbol: str) -> bool:
     base_sym = sym_u.split(".")[0]
     markets_cfg = getattr(getattr(loop, "config", None), "markets", None)
     if isinstance(markets_cfg, dict) and "india_fno" in markets_cfg:
-        fno_syms = {str(s).strip().upper() for s in getattr(markets_cfg["india_fno"], "symbols", [])}
+        fno_syms = {str(s).strip().upper() for s in getattr(markets_cfg[(
+            "india_fno"
+        )], "symbols", [])}
         if sym_u in fno_syms or base_sym in fno_syms:
             return True
     engine_cfg = getattr(getattr(loop, "risk_engine", None), "config", None)
@@ -73,7 +74,9 @@ def _resolve_is_fno(loop: Any, plan: Any, explicit_is_fno: bool | None) -> bool:
     if (market_is_fno or symbol_is_fno) and explicit_is_fno is False:
         raise HTTPException(
             400,
-            f"Contradictory input: is_fno=false cannot override F&O validation for {getattr(plan, 'symbol', '')} ({getattr(plan, 'market', '')})",
+            f"Contradictory input: is_fno=false cannot override F&O validation for {getattr(plan, (
+                'symbol'
+            ), '')} ({getattr(plan, 'market', '')})",
         )
     if market_is_fno or symbol_is_fno:
         return True
@@ -122,7 +125,9 @@ async def risk_assessments(
 async def evaluate_validated_plan(
     payload: RiskEvaluatePlanRequest,
 ) -> dict[str, Any]:
-    """Evaluate a Phase 8 ValidatedTradePlan through Phase 9 PortfolioRiskManager (no order created)."""
+    """
+    Evaluate a Phase 8 ValidatedTradePlan through Phase 9 PortfolioRiskManager (no order created).
+    """
     from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
@@ -138,7 +143,9 @@ async def evaluate_validated_plan(
     risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(loop.config.risk)
     shortable = payload.shortable
     if shortable is None:
-        shortable_set = getattr(loop.broker, "_shortable_markets", set())
+        shortable_set: set[str] | frozenset[str] = getattr(
+            loop.broker, "_shortable_markets", set()
+        )
         shortable = plan.market.lower() in shortable_set if shortable_set else False
 
     is_fno = _resolve_is_fno(loop, plan, payload.is_fno)
@@ -173,7 +180,8 @@ async def evaluate_validated_plan(
     loop.state.record_audit(
         "risk",
         "info" if decision.verdict in {RiskVerdict.APPROVED, RiskVerdict.REDUCED} else "warn",
-        f"Phase 9 risk decision for {decision.symbol}: {decision.verdict.value} (qty={decision.approved_quantity})",
+        f"Phase 9 risk decision for {decision.symbol}: {decision.verdict.value} "
+        f"(qty={decision.approved_quantity})",
         metadata={"decision_id": decision.decision_id, "plan_id": plan.plan_id},
     )
     return decision.model_dump(mode="json")
@@ -197,7 +205,8 @@ async def queue_risk_approved_plan(
     if prior_decision.verdict not in {RiskVerdict.APPROVED, RiskVerdict.REDUCED}:
         raise HTTPException(
             400,
-            f"Only APPROVED or REDUCED risk decisions may be queued for approval (got {prior_decision.verdict.value})",
+            "Only APPROVED or REDUCED risk decisions may be queued for approval (got "
+            f"{prior_decision.verdict.value})",
         )
 
     val_store = _validation_store()
@@ -210,7 +219,8 @@ async def queue_risk_approved_plan(
     if getattr(loop, "_validation_store", None) is None:
         loop._validation_store = val_store
 
-    # Obtain fresh portfolio snapshot and re-run deterministic Phase 9 risk evaluation before queueing
+    # Obtain fresh portfolio snapshot and re-run deterministic Phase 9 risk evaluation before
+    # queueing
     fresh_portfolio = await loop._portfolio_snapshot()
     risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(loop.config.risk)
     cb = getattr(loop.risk_engine, "circuit_breaker", None)
@@ -218,7 +228,9 @@ async def queue_risk_approved_plan(
 
     constraints = prior_decision.constraints
     if constraints is None:
-        shortable_set = getattr(loop.broker, "_shortable_markets", set())
+        shortable_set: set[str] | frozenset[str] = getattr(
+            loop.broker, "_shortable_markets", set()
+        )
         shortable = plan.market.lower() in shortable_set if shortable_set else False
         constraints = MarketConstraints(
             market=plan.market,
@@ -245,7 +257,8 @@ async def queue_risk_approved_plan(
         loop.state.record_audit(
             "risk",
             "warn",
-            f"Blocked queueing for {plan.symbol} after fresh risk revalidation: {refreshed.verdict.value}",
+            f"Blocked queueing for {plan.symbol} after fresh risk revalidation: "
+            f"{refreshed.verdict.value}",
             metadata={
                 "decision_id": refreshed.decision_id,
                 "plan_id": plan.plan_id,
@@ -268,7 +281,10 @@ async def queue_risk_approved_plan(
                 "reduction_reasons": list(
                     dict.fromkeys(
                         list(refreshed.reduction_reasons)
-                        + [f"Capped at originally evaluated quantity ({prior_decision.approved_quantity})"]
+                        + [
+                            "Capped at originally evaluated quantity "
+                            f"({prior_decision.approved_quantity})"
+                        ]
                     )
                 ),
             }
@@ -303,7 +319,8 @@ async def queue_risk_approved_plan(
         if loop._find_pending_order(order.symbol, order.side) is not None:
             raise HTTPException(
                 409,
-                f"A {order.side.value.upper()} order for {order.symbol} is already awaiting approval.",
+                f"A {order.side.value.upper()} order for {order.symbol} is already awaiting "
+                "approval.",
             )
         if len(loop._pending_approvals) >= 200:
             raise HTTPException(409, "Pending approval queue is full")

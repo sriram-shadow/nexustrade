@@ -187,7 +187,10 @@ def _bootstrap_mean_ci(
         upper=round(means[hi_idx], 6),
         confidence_level=confidence_level,
         sample_size=n,
-        note="Percentile bootstrap CI (assumes approximate independence; serial correlation may widen true CI).",
+        note=(
+            "Percentile bootstrap CI (assumes approximate independence; serial correlation may "
+            "widen true CI)."
+        ),
     )
 
 
@@ -241,7 +244,8 @@ def _build_regime_robustness(
         warnings.append("No completed trades could be attributed to a market regime.")
     elif not active:
         warnings.append(
-            f"Insufficient evidence for regime consistency: no regime met min_regime_trades={min_regime_trades} "
+            "Insufficient evidence for regime consistency: no regime met "
+            f"min_regime_trades={min_regime_trades} "
             f"(under-sampled: {', '.join(under_sampled)})."
         )
     else:
@@ -251,12 +255,14 @@ def _build_regime_robustness(
             )
         if under_sampled:
             warnings.append(
-                f"Excluded under-sampled regime(s) (< {min_regime_trades} trades) from consistency ratio: "
+                f"Excluded under-sampled regime(s) (< {min_regime_trades} trades) from consistency "
+                "ratio: "
                 f"{', '.join(under_sampled)}."
             )
     if any(r.regime == "warmup_unavailable" and r.trades > 0 for r in entries):
         warnings.append(
-            "One or more trades occurred during indicator warm-up before regime classification stabilized."
+            "One or more trades occurred during indicator warm-up before regime classification "
+            "stabilized."
         )
 
     return RegimeRobustnessResult(
@@ -330,7 +336,9 @@ class RobustnessTester:
             periods_per_year=cost_config.periods_per_year,
             risk_free_rate=cost_config.risk_free_rate,
         )
-        trade_pnls = [float(t["pnl"]) for t in res.trades if "pnl" in t and math.isfinite(float(t["pnl"]))]
+        trade_pnls = [float(t[(
+            "pnl"
+        )]) for t in res.trades if "pnl" in t and math.isfinite(float(t["pnl"]))]
         bar_rets: list[float] = []
         eq = res.equity_curve
         for i in range(1, len(eq)):
@@ -495,7 +503,9 @@ class RobustnessTester:
         test_trends = all_trends[warmup_len:]
         test_vols = all_vols[warmup_len:]
         non_warm_trends = [lbl for lbl in test_trends if lbl != "warmup_unavailable"]
-        dom_trend = max(set(non_warm_trends), key=non_warm_trends.count) if non_warm_trends else "unavailable"
+        dom_trend = max(set(non_warm_trends), key=non_warm_trends.count) if non_warm_trends else (
+            "unavailable"
+        )
         valid_vols = [lbl for lbl in test_vols if lbl != "unavailable"]
         dom_vol = max(set(valid_vols), key=valid_vols.count) if valid_vols else "unavailable"
 
@@ -517,7 +527,9 @@ class RobustnessTester:
             warnings.append(summary.insufficient_sample_reason)
         if summary.unavailable_metrics:
             warnings.append(
-                f"Unavailable metrics kept null (never zeroed): {', '.join(summary.unavailable_metrics)}"
+                f"Unavailable metrics kept null (never zeroed): {(
+                    ', '
+                ).join(summary.unavailable_metrics)}"
             )
 
         return StrategyEvaluationRecord(
@@ -570,18 +582,24 @@ class RobustnessTester:
             split_idx = max(0, min(n, split_idx))
             is_bars = list(bars[:split_idx])
             oos_bars = list(bars[split_idx + gap :]) if split_idx + gap < n else []
-            split_iso = is_bars[-1].timestamp.isoformat() if is_bars else bars[0].timestamp.isoformat()
+            split_iso = (
+                is_bars[-1].timestamp.isoformat()
+                if is_bars
+                else bars[0].timestamp.isoformat()
+            )
 
         insuff = False
         if len(is_bars) < split_cfg.min_in_sample_bars:
             insuff = True
             warnings.append(
-                f"In-sample slice has {len(is_bars)} bars (< required {split_cfg.min_in_sample_bars})."
+                f"In-sample slice has {len(is_bars)} bars (< required "
+                f"{split_cfg.min_in_sample_bars})."
             )
         if len(oos_bars) < split_cfg.min_out_of_sample_bars:
             insuff = True
             warnings.append(
-                f"Out-of-sample slice has {len(oos_bars)} bars (< required {split_cfg.min_out_of_sample_bars})."
+                f"Out-of-sample slice has {len(oos_bars)} bars (< required "
+                f"{split_cfg.min_out_of_sample_bars})."
             )
         return is_bars, oos_bars, split_mode, split_iso, insuff, warnings
 
@@ -740,7 +758,8 @@ class RobustnessTester:
             if train_end_idx > n:
                 if win_idx == 0:
                     warnings.append(
-                        f"Insufficient history ({n} bars) for first training window ({wf_cfg.train_bars} bars)."
+                        f"Insufficient history ({n} bars) for first training window "
+                        f"({wf_cfg.train_bars} bars)."
                     )
                 break
 
@@ -767,9 +786,12 @@ class RobustnessTester:
                         selection_basis="incomplete_window",
                         complete=False,
                         incomplete_reason=(
-                            f"Trailing test slice has {len(raw_test_bars)} bars (< required {wf_cfg.test_bars})."
+                            f"Trailing test slice has {len(raw_test_bars)} bars (< required "
+                            f"{wf_cfg.test_bars})."
                         ),
-                        warnings=["Incomplete trailing window excluded from aggregate OOS statistics."],
+                        warnings=[
+                            "Incomplete trailing window excluded from aggregate OOS statistics."
+                        ],
                     )
                 )
                 break
@@ -780,7 +802,9 @@ class RobustnessTester:
                 else None
             )
             htf_test = (
-                _filter_and_validate_slice(higher_timeframe_bars, end_date=raw_test_bars[-1].timestamp)
+                _filter_and_validate_slice(
+                    higher_timeframe_bars, end_date=raw_test_bars[-1].timestamp
+                )
                 if higher_timeframe_bars
                 else None
             )
@@ -830,7 +854,9 @@ class RobustnessTester:
                             selected_params=selected_params,
                             selection_basis="candidate_selection_failed",
                             complete=False,
-                            incomplete_reason="All candidate parameter sets failed during training.",
+                            incomplete_reason=(
+                                "All candidate parameter sets failed during training."
+                            ),
                             warnings=win_warnings,
                         )
                     )
@@ -864,7 +890,8 @@ class RobustnessTester:
 
             if train_rec.metrics.total_trades < wf_cfg.min_train_trades:
                 win_warnings.append(
-                    f"Low training trade count ({train_rec.metrics.total_trades} < {wf_cfg.min_train_trades})."
+                    f"Low training trade count ({train_rec.metrics.total_trades} < "
+                    f"{wf_cfg.min_train_trades})."
                 )
 
             # Evaluate chosen configuration strictly on unseen OOS window, using eligible
@@ -986,7 +1013,8 @@ class RobustnessTester:
 
         if wf_cfg.candidate_params and len(wf_cfg.candidate_params) > 1:
             warnings.append(
-                f"Walk-forward searched {len(wf_cfg.candidate_params)} candidate parameter sets per window; "
+                f"Walk-forward searched {len(wf_cfg.candidate_params)} candidate parameter sets "
+                "per window; "
                 "mild selection bias remains possible despite strict IS-only selection."
             )
 
@@ -1037,7 +1065,8 @@ class RobustnessTester:
         combos = list(itertools.product(*value_lists))
         if len(combos) > param_config.max_combinations:
             raise ValueError(
-                f"Parameter grid yields {len(combos)} combinations (> max_combinations={param_config.max_combinations})"
+                f"Parameter grid yields {len(combos)} combinations (> "
+                f"max_combinations={param_config.max_combinations})"
             )
 
         htf_clipped = (
@@ -1111,7 +1140,8 @@ class RobustnessTester:
 
         if not valid_scores:
             warnings.append(
-                f"Metric '{param_config.stability_metric}' was unavailable for all valid parameter combinations."
+                f"Metric '{param_config.stability_metric}' was unavailable for all valid parameter "
+                "combinations."
             )
             return ParameterSensitivityResult(
                 param_grid=param_config.param_grid,
@@ -1135,14 +1165,11 @@ class RobustnessTester:
         mean_s = statistics.mean(scores_only)
         std_s = statistics.stdev(scores_only) if len(scores_only) >= 2 else None
         score_range = max(scores_only) - min(scores_only)
-        cov = (
-            abs(std_s / mean_s)
-            if std_s is not None and abs(mean_s) > 1e-9
-            else None
-        )
+        cov = abs(std_s / mean_s) if std_s is not None and abs(mean_s) > 1e-9 else None
         pos_ratio = sum(1 for s in scores_only if s > pos_threshold) / len(scores_only)
 
-        # Stable region: parameter values appearing across combinations at/above median AND > threshold
+        # Stable region: parameter values appearing across combinations at/above median AND >
+        # threshold
         region_cutoff = max(median_s, pos_threshold)
         region_combos = [p for p, s in valid_scores if s >= region_cutoff]
         stable_region: dict[str, list[Any]] = {}
@@ -1275,7 +1302,8 @@ class RobustnessTester:
 
         if breached and first_unprof:
             warnings.append(
-                f"Profitability broke even / turned negative under scenario '{first_unprofitable_or(first_unprof)}'."
+                "Profitability broke even / turned negative under scenario "
+                f"'{first_unprofitable_or(first_unprof)}'."
             )
         elif base_res.profitable is False:
             warnings.append("Strategy is already unprofitable under baseline cost assumptions.")
@@ -1514,18 +1542,24 @@ class RobustnessTester:
 
         if not sample_ok:
             signals.append(
-                f"Small trade sample ({total_trades} < required {cfg.min_trades_for_significance}); "
+                f"Small trade sample ({total_trades} < required "
+                f"{cfg.min_trades_for_significance}); "
                 "metrics are descriptive only, not statistically conclusive."
             )
             moderate_flags += 1
 
         gap_pct: float | None = None
         net_det = is_oos.deterioration.get("net_return_pct")
-        if net_det and net_det.in_sample_value is not None and net_det.out_of_sample_value is not None:
+        if (
+            net_det
+            and net_det.in_sample_value is not None
+            and net_det.out_of_sample_value is not None
+        ):
             gap_pct = round(net_det.in_sample_value - net_det.out_of_sample_value, 4)
             if net_det.in_sample_value > 0.0 and net_det.out_of_sample_value < 0.0:
                 signals.append(
-                    f"Sign flip from positive IS ({net_det.in_sample_value:+.2f}%) to negative OOS ({net_det.out_of_sample_value:+.2f}%)."
+                    f"Sign flip from positive IS ({net_det.in_sample_value:+.2f}%) to negative OOS "
+                    f"({net_det.out_of_sample_value:+.2f}%)."
                 )
                 severe_flags += 1
             elif (
@@ -1533,37 +1567,43 @@ class RobustnessTester:
                 and net_det.relative_drop_pct >= cfg.max_acceptable_is_oos_drop_pct
             ):
                 signals.append(
-                    f"IS-to-OOS net return dropped {net_det.relative_drop_pct:.1f}% (>= threshold {cfg.max_acceptable_is_oos_drop_pct:.1f}%)."
+                    f"IS-to-OOS net return dropped {net_det.relative_drop_pct:.1f}% (>= threshold "
+                    f"{cfg.max_acceptable_is_oos_drop_pct:.1f}%)."
                 )
                 moderate_flags += 1
 
         if wf_res is not None:
             if wf_res.window_consistency_label == "inconsistent":
                 signals.append(
-                    f"Walk-forward windows inconsistent (profitable ratio {wf_res.profitable_window_ratio})."
+                    "Walk-forward windows inconsistent (profitable ratio "
+                    f"{wf_res.profitable_window_ratio})."
                 )
                 severe_flags += 1
             elif wf_res.window_consistency_label == "mixed":
                 signals.append(
-                    f"Walk-forward windows show mixed consistency (profitable ratio {wf_res.profitable_window_ratio})."
+                    "Walk-forward windows show mixed consistency (profitable ratio "
+                    f"{wf_res.profitable_window_ratio})."
                 )
                 moderate_flags += 1
             if wf_res.config.candidate_params and len(wf_res.config.candidate_params) > 1:
                 bias_warnings.append(
-                    f"Walk-forward selection tested {len(wf_res.config.candidate_params)} candidate parameter sets per window."
+                    f"Walk-forward selection tested {len(wf_res.config.candidate_params)} "
+                    "candidate parameter sets per window."
                 )
 
         if ps_res is not None:
             if ps_res.stability_label == "fragile":
                 signals.append(
-                    f"Parameter landscape is fragile (positive ratio={ps_res.positive_variant_ratio})."
+                    "Parameter landscape is fragile (positive "
+                    f"ratio={ps_res.positive_variant_ratio})."
                 )
                 severe_flags += 1
             elif ps_res.stability_label == "moderate":
                 moderate_flags += 1
             if ps_res.total_combinations > 1:
                 bias_warnings.append(
-                    f"Multiple-testing warning: {ps_res.total_combinations} parameter combinations evaluated."
+                    f"Multiple-testing warning: {ps_res.total_combinations} parameter combinations "
+                    "evaluated."
                 )
 
         if cs_res.break_even_breached:
@@ -1578,7 +1618,9 @@ class RobustnessTester:
 
         if regime_res.consistency_ratio is not None and regime_res.consistency_ratio < 0.5:
             signals.append(
-                f"Regime inconsistency: only {len(regime_res.profitable_regimes)}/{len(regime_res.active_regimes)} active regimes profitable."
+                "Regime inconsistency: only "
+                f"{len(regime_res.profitable_regimes)}/{len(regime_res.active_regimes)} active "
+                "regimes profitable."
             )
             moderate_flags += 1
 
@@ -1605,7 +1647,8 @@ class RobustnessTester:
             )
         elif ci_spans_zero:
             note = (
-                f"Trade-level expectancy {int(cfg.confidence_level * 100)}% bootstrap CI spans zero; "
+                f"Trade-level expectancy {int(cfg.confidence_level * 100)}% bootstrap CI spans "
+                "zero; "
                 "edge is not statistically distinguishable from noise on this sample."
             )
         else:
@@ -1640,7 +1683,9 @@ class RobustnessTester:
     ) -> tuple[RobustnessVerdict, list[str]]:
         reasons: list[str] = []
         if is_oos.insufficient_history or not stats_diag.sample_size_sufficient:
-            reasons.append("Insufficient historical bars or trade sample size for robust classification.")
+            reasons.append(
+                "Insufficient historical bars or trade sample size for robust classification."
+            )
             return RobustnessVerdict.INSUFFICIENT_DATA, reasons
         if wf_res is not None and wf_res.completed_windows < 2:
             reasons.append("Fewer than 2 completed walk-forward windows available.")
@@ -1671,7 +1716,9 @@ class RobustnessTester:
             )
             return RobustnessVerdict.ROBUST, reasons
 
-        reasons.append("Mixed robustness signals across OOS, cost stress, regime, or sensitivity checks.")
+        reasons.append(
+            "Mixed robustness signals across OOS, cost stress, regime, or sensitivity checks."
+        )
         reasons.extend(stats_diag.overfitting_signals[:2])
         return RobustnessVerdict.MODERATE, reasons
 
@@ -1692,11 +1739,13 @@ class RobustnessTester:
         warnings: list[str] = []
         if not same_dataset:
             warnings.append(
-                "Compared reports use different dataset fingerprints; results may not be apples-to-apples."
+                "Compared reports use different dataset fingerprints; results may not be "
+                "apples-to-apples."
             )
         if not same_costs:
             warnings.append(
-                "Compared reports use different transaction-cost/capital configs; interpret carefully."
+                "Compared reports use different transaction-cost/capital configs; interpret "
+                "carefully."
             )
 
         verdict_rank = {
@@ -1757,18 +1806,31 @@ class RobustnessTester:
                     sample_size_sufficient=r.statistical_diagnostics.sample_size_sufficient,
                     oos_net_return_pct=oos_m.net_return_pct if oos_m else None,
                     oos_sharpe=oos_m.sharpe_ratio if oos_m else None,
-                    wf_profitable_window_ratio=r.walk_forward.profitable_window_ratio if r.walk_forward else None,
-                    parameter_stability_label=r.parameter_sensitivity.stability_label if r.parameter_sensitivity else None,
-                    cost_break_even_breached=r.cost_stress.break_even_breached if r.cost_stress else None,
-                    regime_consistency_ratio=r.regime_robustness.consistency_ratio if r.regime_robustness else None,
-                    summary=f"{r.strategy_name}: verdict={r.verdict.value}, overfitting_risk={r.statistical_diagnostics.overfitting_risk}, trades={r.statistical_diagnostics.total_trades}",
+                    wf_profitable_window_ratio=r.walk_forward.profitable_window_ratio
+                    if r.walk_forward
+                    else None,
+                    parameter_stability_label=r.parameter_sensitivity.stability_label
+                    if r.parameter_sensitivity
+                    else None,
+                    cost_break_even_breached=r.cost_stress.break_even_breached
+                    if r.cost_stress
+                    else None,
+                    regime_consistency_ratio=r.regime_robustness.consistency_ratio
+                    if r.regime_robustness
+                    else None,
+                    summary=(
+                        f"{r.strategy_name}: verdict={r.verdict.value}, "
+                        f"overfitting_risk={r.statistical_diagnostics.overfitting_risk}, "
+                        f"trades={r.statistical_diagnostics.total_trades}"
+                    ),
                 )
             )
 
         top = entries[0]
         summary = (
             f"Compared {len(entries)} robustness report(s). Highest-ranked: "
-            f"{top.strategy_name} (verdict={top.verdict.value}, overfitting_risk={top.overfitting_risk})."
+            f"{top.strategy_name} (verdict={top.verdict.value}, "
+            f"overfitting_risk={top.overfitting_risk})."
         )
         comp = RobustnessComparisonReport(
             comparison_id=f"rcmp_{uuid.uuid4().hex[:14]}",

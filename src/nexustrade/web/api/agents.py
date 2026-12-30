@@ -52,9 +52,10 @@ async def list_committee_evaluations(
 async def run_committee_benchmark(
     payload: CommitteeBenchmarkRequest,
 ) -> dict[str, Any]:
-    """Run the four-agent committee across historical store data or explicit synthetic archetypes."""
+    """
+    Run the four-agent committee across historical store data or explicit synthetic archetypes.
+    """
     from nexustrade.committee import (
-        CommitteeConfig,
         CommitteeEvaluator,
         HistoricalDataUnavailableError,
         build_historical_cases_from_store,

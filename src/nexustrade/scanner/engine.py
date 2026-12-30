@@ -6,7 +6,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeGuard
 
 from nexustrade.context.analyzer import MarketContextAnalyzer
 from nexustrade.context.models import SymbolMarketContext
@@ -46,7 +46,7 @@ _SIDEWAYS_FRIENDLY_STRATEGIES = frozenset(
 )
 
 
-def _is_finite_pos(value: float | None) -> bool:
+def _is_finite_pos(value: float | None) -> TypeGuard[float]:
     return (
         value is not None
         and not isinstance(value, bool)
@@ -171,7 +171,6 @@ class OpportunityScanner:
         higher_tf = available_higher_tfs[0] if available_higher_tfs else None
         built: list[BaseStrategy] = []
         for stype in strategy_names:
-            cls = self._registry.get_class(stype)
             cfg = StrategyConfig(
                 name=stype,
                 primary_timeframe=timeframe,
@@ -405,7 +404,9 @@ class OpportunityScanner:
                 trends[item.symbol] = [trend_by_tf[tf] for tf in sorted_tfs if tf in trend_by_tf]
                 instruments_scanned += 1
             else:
-                warnings.append(f"All requested timeframes unavailable or invalid for {item.symbol}")
+                warnings.append(
+                    f"All requested timeframes unavailable or invalid for {item.symbol}"
+                )
                 continue
 
             sym_ctx: SymbolMarketContext | None = None
@@ -446,7 +447,9 @@ class OpportunityScanner:
                                 strategy_name=strat.name,
                                 market_trend=trend_info.trend,
                                 reason_code=RejectionReason.MARKET_NOT_SUPPORTED,
-                                reason_detail=f"{strat.name} does not support {item.symbol} ({item.market})",
+                                reason_detail=(
+                                    f"{strat.name} does not support {item.symbol} ({item.market})"
+                                ),
                             )
                         )
                         continue
@@ -503,7 +506,11 @@ class OpportunityScanner:
                                 reason_code=RejectionReason.NON_ENTRY_SIGNAL,
                                 reason_detail=(
                                     f"Emitted {signal.action.value}: "
-                                    + ("; ".join(signal.reasons) if signal.reasons else "management/invalidation signal")
+                                    + (
+                                        "; ".join(signal.reasons)
+                                        if signal.reasons
+                                        else "management/invalidation signal"
+                                    )
                                 ),
                                 evidence=dict(signal.evidence),
                             )
@@ -598,7 +605,9 @@ class OpportunityScanner:
                                 market_trend=trend_info.trend,
                                 signal_timestamp=signal.timestamp,
                                 reason_code=RejectionReason.FILTER_EXCLUDED,
-                                reason_detail=f"Trend '{trend_info.trend}' excluded by scanner config",
+                                reason_detail=(
+                                    f"Trend '{trend_info.trend}' excluded by scanner config"
+                                ),
                                 score=breakdown.total_score,
                                 evidence=dict(signal.evidence),
                             )
@@ -654,7 +663,8 @@ class OpportunityScanner:
                                 signal_timestamp=signal.timestamp,
                                 reason_code=RejectionReason.REGIME_UNSUITABLE,
                                 reason_detail=(
-                                    f"{strat.strategy_type} unsuitable for {tf_ctx.regime.value if tf_ctx else 'current'} "
+                                    f"{strat.strategy_type} unsuitable for "
+                                    f"{tf_ctx.regime.value if tf_ctx else 'current'} "
                                     f"regime ({', '.join(suit.reasons)})"
                                 ),
                                 score=breakdown.total_score,
@@ -678,7 +688,8 @@ class OpportunityScanner:
                                 signal_timestamp=signal.timestamp,
                                 reason_code=RejectionReason.LOW_QUALITY_SCORE,
                                 reason_detail=(
-                                    f"Quality score {breakdown.total_score:.2f} < min {cfg.min_quality_score:.2f}"
+                                    f"Quality score {breakdown.total_score:.2f} < min "
+                                    f"{cfg.min_quality_score:.2f}"
                                 ),
                                 score=breakdown.total_score,
                                 evidence=dict(signal.evidence),
@@ -702,9 +713,7 @@ class OpportunityScanner:
                         strategy_name=strat.name,
                         strategy_version=strat.version,
                         strategy_config_id=(
-                            str(strat_meta["config_id"])
-                            if strat_meta.get("config_id")
-                            else None
+                            str(strat_meta["config_id"]) if strat_meta.get("config_id") else None
                         ),
                         strategy_config_version=(
                             str(strat_meta["config_version"])
@@ -712,9 +721,7 @@ class OpportunityScanner:
                             else None
                         ),
                         strategy_params_snapshot=(
-                            dict(strat.config.params)
-                            if strat_meta.get("config_id")
-                            else {}
+                            dict(strat.config.params) if strat_meta.get("config_id") else {}
                         ),
                         signal_timestamp=signal.timestamp,
                         closed_at=closed_at,
@@ -732,7 +739,9 @@ class OpportunityScanner:
                         volatility_regime=tf_ctx.volatility.value if tf_ctx is not None else None,
                         mtf_alignment=sym_ctx.mtf_alignment.value if sym_ctx is not None else None,
                         regime_suitable=suit.suitable if suit is not None else None,
-                        regime_suitability_score=suit.suitability_score if suit is not None else None,
+                        regime_suitability_score=suit.suitability_score
+                        if suit is not None
+                        else None,
                         paper_only=True,
                         manual_approval_required=True,
                     )
@@ -749,7 +758,8 @@ class OpportunityScanner:
                             market_trend=trend_info.trend,
                             reason_code=RejectionReason.NO_STRATEGY_SIGNAL,
                             reason_detail=(
-                                f"Evaluated {len(strategies)} strategies on {item.symbol} ({tf}); no qualifying entry triggered"
+                                f"Evaluated {len(strategies)} strategies on {item.symbol} ({tf}); "
+                                "no qualifying entry triggered"
                             ),
                         )
                     )

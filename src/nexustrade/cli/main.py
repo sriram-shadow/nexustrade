@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -48,7 +49,7 @@ def paper(
     from nexustrade.runtime.paper_loop import get_or_create_loop
 
     cfg = load_config(config)
-    console.print(f"[bold green]NexusTrade Paper Trading[/]")
+    console.print("[bold green]NexusTrade Paper Trading[/]")
     console.print(f"  Config: [cyan]{config}[/]")
     console.print(f"  LLM mode: {cfg.llm.mode}")
     console.print(f"  Markets: {list(cfg.markets.keys())}")
@@ -76,8 +77,9 @@ def paper(
 
     if serve:
         # Run uvicorn in-process so the user gets API + loop in one command.
-        import uvicorn
         import os
+
+        import uvicorn
         os.environ["NEXUSTRADE_AUTOSTART_LOOP"] = "1"
         os.environ["NEXUSTRADE_CONFIG"] = config
         console.print(
@@ -123,12 +125,24 @@ def backtest(
     timeframe: str = typer.Option("1d", help="Bar timeframe"),
     capital: float = typer.Option(100_000.0, help="Initial capital"),
     provider: str = typer.Option("yahoo", help="Data provider (yahoo, ccxt)"),
-    market: str | None = typer.Option(None, help="Optional market for annualization (e.g. india_equity, us_equity, forex)"),
-    periods_per_year: float | None = typer.Option(None, help="Explicit annualization periods per year"),
-    risk_free_rate: float = typer.Option(0.04, help="Annual risk-free rate as decimal (e.g. 0.04 for 4%)"),
-    commission_pct: float = typer.Option(0.001, help="Commission as a fraction of notional (e.g. 0.001 for 0.1%)"),
-    spread_pct: float = typer.Option(0.0, help="Full bid-ask spread as a fraction of price (e.g. 0.001 for 0.1%)"),
-    slippage_pct: float = typer.Option(0.001, help="Slippage per fill as a fraction of price (e.g. 0.001 for 0.1%)"),
+    market: str | None = typer.Option(
+        None, help="Optional market for annualization (e.g. india_equity, us_equity, forex)"
+    ),
+    periods_per_year: float | None = typer.Option(
+        None, help="Explicit annualization periods per year"
+    ),
+    risk_free_rate: float = typer.Option(
+        0.04, help="Annual risk-free rate as decimal (e.g. 0.04 for 4%)"
+    ),
+    commission_pct: float = typer.Option(
+        0.001, help="Commission as a fraction of notional (e.g. 0.001 for 0.1%)"
+    ),
+    spread_pct: float = typer.Option(
+        0.0, help="Full bid-ask spread as a fraction of price (e.g. 0.001 for 0.1%)"
+    ),
+    slippage_pct: float = typer.Option(
+        0.001, help="Slippage per fill as a fraction of price (e.g. 0.001 for 0.1%)"
+    ),
     out: str | None = typer.Option(None, help="Optional JSON output path"),
 ) -> None:
     """Run a backtest on historical data."""
@@ -137,12 +151,17 @@ def backtest(
     start_dt = datetime.fromisoformat(start).replace(tzinfo=UTC)
     end_dt = datetime.fromisoformat(end).replace(tzinfo=UTC)
 
+    from nexustrade.core.interfaces import DataProviderInterface
+
+    data_provider: DataProviderInterface
     if provider == "yahoo":
         from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
+
         data_provider = YahooFinanceAdapter({})
     elif provider == "ccxt":
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
-        data_provider = CCXTDataAdapter({})
+
+        data_provider = CCXTDataAdapter()
     else:
         console.print(f"[red]Unknown provider: {provider}[/]")
         raise typer.Exit(1)
@@ -192,7 +211,9 @@ def _format_backtest_table(result: dict[str, Any], metrics: dict[str, Any]) -> T
     table.add_column("Metric", style="cyan")
     table.add_column("Value", style="green")
     table.add_row("Total return", _fmt_metric_value(metrics.get("total_return_pct"), " %"))
-    table.add_row("Annualized return", _fmt_metric_value(metrics.get("annualized_return_pct"), " %"))
+    table.add_row("Annualized return", _fmt_metric_value(metrics.get(
+        "annualized_return_pct"
+    ), " %"))
     table.add_row("Sharpe", _fmt_metric_value(metrics.get("sharpe_ratio")))
     table.add_row("Sortino", _fmt_metric_value(metrics.get("sortino_ratio")))
     table.add_row("Calmar", _fmt_metric_value(metrics.get("calmar_ratio")))
@@ -206,9 +227,13 @@ def _format_backtest_table(result: dict[str, Any], metrics: dict[str, Any]) -> T
     table.add_row("Avg trade return", _fmt_metric_value(metrics.get("avg_trade_pct"), "%"))
     table.add_row("Profit factor", _fmt_metric_value(metrics.get("profit_factor")))
     table.add_row("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0))))
-    table.add_row("Trade freq / yr", _fmt_metric_value(metrics.get("trade_frequency_per_year"), "", 1))
+    table.add_row(
+        "Trade freq / yr", _fmt_metric_value(metrics.get("trade_frequency_per_year"), "", 1)
+    )
     if metrics.get("benchmark_return_pct") is not None:
-        table.add_row("Benchmark return", _fmt_metric_value(metrics.get("benchmark_return_pct"), " %"))
+        table.add_row("Benchmark return", _fmt_metric_value(metrics.get(
+            "benchmark_return_pct"
+        ), " %"))
         table.add_row("Excess return", _fmt_metric_value(metrics.get("excess_return_pct"), " %"))
     rf = metrics.get("risk_free_rate")
     rf_pct = float(rf) * 100.0 if rf is not None else None
@@ -224,6 +249,7 @@ def webhook(
 ) -> None:
     """Start TradingView webhook receiver (FastAPI)."""
     import os
+
     import uvicorn
 
     os.environ["NEXUSTRADE_AUTOSTART_LOOP"] = os.environ.get(
@@ -241,6 +267,7 @@ def serve(
 ) -> None:
     """Run the FastAPI server (used by the dashboard and webhook receiver)."""
     import os
+
     import uvicorn
 
     if autostart:

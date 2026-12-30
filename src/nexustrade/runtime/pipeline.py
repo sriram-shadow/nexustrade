@@ -20,8 +20,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from nexustrade.committee import (
-    AICommittee,
     AgentCallStatus,
+    AICommittee,
     CommitteeConfig,
     CommitteeDecision,
     CommitteeVerdict,
@@ -119,11 +119,13 @@ def _resolve_committee_policy(
         if run_committee is not None:
             if committee_policy == "require_committee" and not run_committee:
                 raise ValueError(
-                    "Contradictory options: committee_policy='require_committee' cannot be combined with run_committee=False"
+                    "Contradictory options: committee_policy='require_committee' cannot be "
+                    "combined with run_committee=False"
                 )
             if committee_policy == "strategy_only" and run_committee:
                 raise ValueError(
-                    "Contradictory options: committee_policy='strategy_only' cannot be combined with run_committee=True"
+                    "Contradictory options: committee_policy='strategy_only' cannot be combined "
+                    "with run_committee=True"
                 )
         return committee_policy
     if run_committee is False:
@@ -260,9 +262,15 @@ class IntelligencePipeline:
         *,
         scanner_config: ScannerConfig | None,
         strategy_config_ids: Sequence[str] | None,
-    ) -> tuple[OpportunityScanner | None, str, list[str], list[str], list[dict[str, str]], list[str]]:
+    ) -> tuple[
+        OpportunityScanner | None, str, list[str], list[str], list[dict[str, str]], list[str]
+    ]:
         """Resolve scanner honoring saved Strategy Lab configs when present."""
-        if self._scanner is not None and self._strategy_config_store is None and not strategy_config_ids:
+        if (
+            self._scanner is not None
+            and self._strategy_config_store is None
+            and not strategy_config_ids
+        ):
             return self._scanner, "supplied_scanner", [], [], [], []
 
         if self._strategy_config_store is None:
@@ -275,7 +283,9 @@ class IntelligencePipeline:
             self._strategy_config_store,
             registry=self._registry,
             config_ids=strategy_config_ids,
-            strategy_types=(scanner_config.strategies if scanner_config and scanner_config.strategies else None),
+            strategy_types=(
+                scanner_config.strategies if scanner_config and scanner_config.strategies else None
+            ),
         )
         warnings = list(loaded.warnings)
         active_ids = [s.strategy_id for s in loaded.strategies]
@@ -289,7 +299,8 @@ class IntelligencePipeline:
         if not loaded.strategies:
             warnings.append(
                 "Saved Strategy Lab configurations exist (or were explicitly selected), "
-                "but zero enabled valid configurations matched; refusing to fall back to default strategies."
+                "but zero enabled valid configurations matched; refusing to fall back to default "
+                "strategies."
             )
             return (
                 None,
@@ -339,7 +350,9 @@ class IntelligencePipeline:
         eff_policy = _resolve_committee_policy(
             committee_policy=committee_policy, run_committee=run_committee
         )
-        execution_mode = "committee_confirmed" if eff_policy == "require_committee" else "strategy_only"
+        execution_mode = (
+            "committee_confirmed"
+        ) if eff_policy == "require_committee" else "strategy_only"
 
         now_utc = as_of.astimezone(UTC) if as_of is not None else datetime.now(UTC)
         if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
@@ -353,7 +366,8 @@ class IntelligencePipeline:
         )
         if eff_policy == "strategy_only":
             warnings.append(
-                "EXPLICIT strategy_only execution mode active: AI committee confirmation bypassed by caller configuration."
+                "EXPLICIT strategy_only execution mode active: AI committee confirmation bypassed "
+                "by caller configuration."
             )
 
         if scanner is None:
@@ -571,7 +585,8 @@ class IntelligencePipeline:
                 )
                 continue
 
-            # Explicit gate: under require_committee, any committee failure/non-confirmation blocks staging.
+            # Explicit gate: under require_committee, any committee failure/non-confirmation blocks
+            # staging.
             if eff_policy == "require_committee" and comm_blocks:
                 blocked_count += 1
                 outcomes.append(
@@ -593,7 +608,9 @@ class IntelligencePipeline:
                         validation_status=plan.status.value,
                         plan_id=plan.plan_id,
                         outcome="blocked_invalid_setup",
-                        reason="; ".join(plan.rejection_reasons or plan.warnings or ["Setup not VALID"]),
+                        reason="; ".join(
+                            plan.rejection_reasons or plan.warnings or ["Setup not VALID"]
+                        ),
                     )
                 )
                 continue
@@ -601,7 +618,7 @@ class IntelligencePipeline:
             validated_count += 1
 
             # Phase 9 + Phase 12: Deterministic risk veto -> PENDING_APPROVAL (NEVER executes!)
-            side = "buy" if direction == "LONG" else "sell"
+            side: Literal["buy", "sell"] = "buy" if direction == "LONG" else "sell"
             last_bar_ts = bars[-1].timestamp.strftime("%Y%m%dT%H%M")
             cfg_key = cand.strategy_config_id or cand.strategy_name
             idem_cid = f"pipe:{sym}:{tf}:{cfg_key}:{direction}:{last_bar_ts}"
@@ -629,7 +646,9 @@ class IntelligencePipeline:
                     market=mkt,
                     reference_price=plan.entry_price,
                     stop_loss=plan.stop_loss.stop_loss_price if plan.stop_loss else None,
-                    plan_id=plan.plan_id if self._paper_engine._validation_store is not None else None,
+                    plan_id=plan.plan_id
+                    if self._paper_engine._validation_store is not None
+                    else None,
                     timeframe=tf,
                     client_order_id=idem_cid,
                     metadata=order_meta,
@@ -654,7 +673,9 @@ class IntelligencePipeline:
                         **base_kwargs,
                         validation_status=plan.status.value,
                         plan_id=plan.plan_id,
-                        risk_verdict=str(order.metadata.get("risk_verdict", RiskVerdict.APPROVED.value)),
+                        risk_verdict=str(
+                            order.metadata.get("risk_verdict", RiskVerdict.APPROVED.value)
+                        ),
                         risk_decision_id=order.risk_decision_id,
                         order_id=order.order_id,
                         order_status=order.status.value,
@@ -710,7 +731,9 @@ class IntelligencePipeline:
                 f"candidates={result.candidates_found} staged={result.staged_pending_orders} "
                 f"blocked={result.blocked_or_rejected}"
             ),
-            level="warn" if (result.execution_mode == "strategy_only" or result.invalid_strategy_configs) else "info",
+            level="warn"
+            if (result.execution_mode == "strategy_only" or result.invalid_strategy_configs)
+            else "info",
             metadata={
                 "execution_mode": result.execution_mode,
                 "committee_policy": result.committee_policy,

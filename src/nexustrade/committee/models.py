@@ -188,13 +188,17 @@ class CommitteeConfig(BaseModel):
 
     def model_post_init(self, __context: object) -> None:
         if len(self.agents) != 4:
-            raise ValueError(f"Four-agent committee requires exactly 4 agents, got {len(self.agents)}")
+            raise ValueError(
+                f"Four-agent committee requires exactly 4 agents, got {len(self.agents)}"
+            )
         if self.min_valid_agents > len(self.agents):
             raise ValueError("min_valid_agents cannot exceed number of committee agents")
         if self.require_all_four_roles:
             roles = {a.role for a in self.agents}
             if len(roles) != 4:
-                raise ValueError("All four CommitteeRole perspectives must be represented distinctly")
+                raise ValueError(
+                    "All four CommitteeRole perspectives must be represented distinctly"
+                )
 
 
 class CommitteeEvidencePacket(BaseModel):

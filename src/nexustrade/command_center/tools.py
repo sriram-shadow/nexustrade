@@ -1,14 +1,14 @@
 """Controlled, typed application tools wrapping existing NexusTrade 2.0 services.
 
 Categories implemented:
-  A. Application assistance (health, workspace guide, metrics guide, navigation, rejection explanation)
+  A. Application assistance (health, workspace & metrics guides, navigation, rejection reasons)
   B. Strategy discovery (built-in Phase 4 registry, schemas, market compatibility, saved configs)
   C. Backtesting (validated run via Phase 1/10 engines, multi-strategy comparison, history)
-  D. Strategy evaluation & robustness (full metrics including Calmar, IS/OOS, walk-forward, overfitting)
+  D. Strategy evaluation & robustness (Calmar, IS/OOS, walk-forward, overfitting checks)
   E. Opportunity scanner (latest results, Phase 5 closed-candle scan, market bar summary)
   F. Bot configuration (read, validate/propose, confirm-gated apply for strategy & safe config)
-  G. Paper-trading operations (portfolio, orders/fills, risk decisions, confirm-gated PENDING_APPROVAL proposal)
-  H. AI Committee explanation (evaluations & actual opinions/disagreements/escalation/provider warnings)
+  G. Paper-trading operations (portfolio, orders/fills, risk decisions, PENDING_APPROVAL proposal)
+  H. AI Committee explanation (evaluations, opinions, disagreements, escalation, provider warnings)
   Prohibited policy sentinels (live orders, shell, python, sql, filesystem, unrestricted http)
 
 Zero duplicated engines, zero live execution, zero fabricated market or AI data.
@@ -35,7 +35,11 @@ from nexustrade.evaluation import (
     StrategyEvaluationEngine,
     StrategySpec,
 )
-from nexustrade.paper_trading import PaperOrderStatus, RealisticPaperTradingEngine, get_shared_paper_engine
+from nexustrade.paper_trading import (
+    PaperOrderStatus,
+    RealisticPaperTradingEngine,
+    get_shared_paper_engine,
+)
 from nexustrade.risk.portfolio_risk import (
     MarketConstraints,
     PortfolioRiskConfig,
@@ -94,10 +98,10 @@ def _resolve_paper_engine(ctx: ToolContext) -> RealisticPaperTradingEngine:
     if ctx.paper_engine is not None:
         return ctx.paper_engine
     loop = ctx.runtime_loop if ctx.runtime_loop is not None else get_running_loop()
-    if loop is not None and isinstance(
-        getattr(loop, "paper_engine", None), RealisticPaperTradingEngine
-    ):
-        return loop.paper_engine
+    if loop is not None:
+        loop_engine = getattr(loop, "paper_engine", None)
+        if isinstance(loop_engine, RealisticPaperTradingEngine):
+            return loop_engine
     return get_shared_paper_engine()
 
 
@@ -111,7 +115,7 @@ async def _load_historical_bars_for_tool(
     days: int,
     ctx: ToolContext,
 ) -> tuple[list[OHLCV], str]:
-    """Load real historical bars from injected hook, HistoricalBarStore, runtime DataRouter, or Yahoo/CCXT.
+    """Load real historical bars via injected hook, store, runtime DataRouter, or Yahoo/CCXT.
 
     Never fabricates or synthesizes price candles.
     """
@@ -144,7 +148,7 @@ async def _load_historical_bars_for_tool(
     if "/" in sym:
         from nexustrade.data.adapters.ccxt_data import CCXTDataAdapter
 
-        bars = await CCXTDataAdapter({}).get_ohlcv(sym, tf, start_dt, end_dt)
+        bars = await CCXTDataAdapter().get_ohlcv(sym, tf, start_dt, end_dt)
         return list(bars or []), "ccxt_readonly"
 
     from nexustrade.data.adapters.yahoo import YahooFinanceAdapter
@@ -177,65 +181,156 @@ def _active_sanitized_config(ctx: ToolContext) -> dict[str, Any]:
 _WORKSPACES_GUIDE: dict[str, dict[str, Any]] = {
     "trading_dashboard": {
         "title": "Trading Dashboard",
-        "purpose": "High-level KPI overview of account equity, P&L, open positions, pending approvals, and system status.",
+        "purpose": (
+            "High-level KPI overview of account equity, P&L, open positions, pending approvals, "
+            "and system status."
+        ),
         "key_controls": ["Market Overview", "Pending Approvals", "Runtime Status", "Kill Switch"],
     },
     "market_terminal": {
         "title": "Market Terminal",
-        "purpose": "Interactive candlestick charts with overlays/oscillators, timeframe selection, and data freshness badges.",
-        "key_controls": ["Symbol Selector", "Timeframe Selector", "Indicators", "Standalone Read-Only Charts"],
+        "purpose": (
+            "Interactive candlestick charts with overlays/oscillators, timeframe selection, and "
+            "data freshness badges."
+        ),
+        "key_controls": [
+            "Symbol Selector",
+            "Timeframe Selector",
+            "Indicators",
+            "Standalone Read-Only Charts",
+        ],
     },
     "opportunity_scanner": {
         "title": "Opportunity Scanner",
-        "purpose": "Runs Phase 5 closed-candle multi-instrument scans using Phase 3 indicators and Phase 4 strategies.",
-        "key_controls": ["Watchlist Filter", "Strategy Filter", "Quality Score", "Rejection Reasons"],
+        "purpose": (
+            "Runs Phase 5 closed-candle multi-instrument scans using Phase 3 indicators and Phase "
+            "4 strategies."
+        ),
+        "key_controls": [
+            "Watchlist Filter",
+            "Strategy Filter",
+            "Quality Score",
+            "Rejection Reasons",
+        ],
     },
     "ai_committee": {
         "title": "AI Committee",
-        "purpose": "Displays the advisory four-role staged AI committee opinions, disagreements, escalation reasons, and provider health.",
-        "key_controls": ["Reviewer Opinions", "Upstream Providers", "Correlated Provider Warnings", "Evaluation Benchmarks"],
+        "purpose": (
+            "Displays the advisory four-role staged AI committee opinions, disagreements, "
+            "escalation reasons, and provider health."
+        ),
+        "key_controls": [
+            "Reviewer Opinions",
+            "Upstream Providers",
+            "Correlated Provider Warnings",
+            "Evaluation Benchmarks",
+        ],
     },
     "strategy_lab": {
         "title": "Strategy Lab",
-        "purpose": "Explore the 13 built-in Phase 4 strategies, save validated configs, run backtests, compare strategies, and check robustness.",
-        "key_controls": ["Built-in Strategies", "Saved Configs", "Backtest & Comparison", "IS/OOS & Walk-Forward"],
+        "purpose": (
+            "Explore the 13 built-in Phase 4 strategies, save validated configs, run backtests, "
+            "compare strategies, and check robustness."
+        ),
+        "key_controls": [
+            "Built-in Strategies",
+            "Saved Configs",
+            "Backtest & Comparison",
+            "IS/OOS & Walk-Forward",
+        ],
     },
     "trade_setup": {
         "title": "Trade Setup Validation",
-        "purpose": "Runs Phase 8 structural setup validation (entry, stop-loss, targets, costs, R:R) and Phase 9 deterministic risk sizing.",
+        "purpose": (
+            "Runs Phase 8 structural setup validation (entry, stop-loss, targets, costs, R:R) and "
+            "Phase 9 deterministic risk sizing."
+        ),
         "key_controls": ["Validate Setup", "Evaluate Risk", "Queue for Manual Approval"],
     },
     "paper_trading": {
         "title": "Paper Trading",
-        "purpose": "Manages simulated paper-only orders, mandatory manual approval queue, open positions, fills, and protective exits.",
-        "key_controls": ["Pending Approvals", "Order Ticket", "Open Positions", "Execution History"],
+        "purpose": (
+            "Manages simulated paper-only orders, mandatory manual approval queue, open positions, "
+            "fills, and protective exits."
+        ),
+        "key_controls": [
+            "Pending Approvals",
+            "Order Ticket",
+            "Open Positions",
+            "Execution History",
+        ],
     },
     "performance_risk": {
         "title": "Performance & Risk",
-        "purpose": "Tracks portfolio equity curve, drawdown, exposure breakdown, circuit breaker state, and Phase 9 risk audit trail.",
+        "purpose": (
+            "Tracks portfolio equity curve, drawdown, exposure breakdown, circuit breaker state, "
+            "and Phase 9 risk audit trail."
+        ),
         "key_controls": ["Equity & Drawdown", "Exposure", "Risk Decisions", "Audit Feed"],
     },
     "system_health": {
         "title": "System Health",
-        "purpose": "Monitors runtime initialization state, FreeLLMAPI authenticated readiness, Redis status, and provider health.",
+        "purpose": (
+            "Monitors runtime initialization state, FreeLLMAPI authenticated readiness, Redis "
+            "status, and provider health."
+        ),
         "key_controls": ["FreeLLMAPI Probe", "Runtime Controls", "Configuration Snapshot"],
     },
 }
 
 _METRICS_GUIDE: dict[str, str] = {
-    "win_rate": "Percentage of closed trades with positive net P&L. High win rate alone does not guarantee profitability if average loss exceeds average win.",
-    "expectancy": "Average net profit or loss expected per trade: (win_rate * avg_win) - (loss_rate * avg_loss). Positive expectancy after costs is required for edge.",
-    "profit_factor": "Gross winning P&L divided by absolute gross losing P&L. Above 1.0 indicates net profit; values below 1.2 are often fragile after slippage.",
-    "max_drawdown": "Largest peak-to-trough decline in portfolio equity during the test period. Measures worst historical capital loss before recovery.",
-    "sharpe_ratio": "Annualized excess return over risk-free rate divided by total return volatility. Rewards consistent risk-adjusted returns.",
-    "sortino_ratio": "Annualized excess return divided by downside deviation only, avoiding penalizing upside volatility.",
-    "calmar_ratio": "Annualized return divided by maximum drawdown percentage. Highlights return achieved per unit of peak-to-trough drawdown.",
-    "trade_frequency": "Annualized number of completed trades per year. Too few trades causes insufficient statistical sample size.",
-    "transaction_costs": "Commissions, spread, and slippage applied to simulated fills. Unrealistically low costs inflate backtest performance.",
-    "out_of_sample": "Chronological test window strictly unseen during parameter selection. Reveals whether edge persists beyond fitting data.",
-    "walk_forward": "Sequential rolling or expanding train/test windows verifying parameter stability over changing market regimes.",
-    "overfitting": "Excessive tuning to historical noise, flagged by strong in-sample metrics collapsing out-of-sample or sharp parameter cliffs.",
-    "look_ahead_bias": "Using future bar prices or unclosed higher-timeframe candles in signal decisions. NexusTrade enforces closed candles and next-bar-open fills.",
+    "win_rate": (
+        "Percentage of closed trades with positive net P&L. High win rate alone does not guarantee "
+        "profitability if average loss exceeds average win."
+    ),
+    "expectancy": (
+        "Average net profit or loss expected per trade: (win_rate * avg_win) - (loss_rate * "
+        "avg_loss). Positive expectancy after costs is required for edge."
+    ),
+    "profit_factor": (
+        "Gross winning P&L divided by absolute gross losing P&L. Above 1.0 indicates net profit; "
+        "values below 1.2 are often fragile after slippage."
+    ),
+    "max_drawdown": (
+        "Largest peak-to-trough decline in portfolio equity during the test period. Measures worst "
+        "historical capital loss before recovery."
+    ),
+    "sharpe_ratio": (
+        "Annualized excess return over risk-free rate divided by total return volatility. Rewards "
+        "consistent risk-adjusted returns."
+    ),
+    "sortino_ratio": (
+        "Annualized excess return divided by downside deviation only, avoiding penalizing upside "
+        "volatility."
+    ),
+    "calmar_ratio": (
+        "Annualized return divided by maximum drawdown percentage. Highlights return achieved per "
+        "unit of peak-to-trough drawdown."
+    ),
+    "trade_frequency": (
+        "Annualized number of completed trades per year. Too few trades causes insufficient "
+        "statistical sample size."
+    ),
+    "transaction_costs": (
+        "Commissions, spread, and slippage applied to simulated fills. Unrealistically low costs "
+        "inflate backtest performance."
+    ),
+    "out_of_sample": (
+        "Chronological test window strictly unseen during parameter selection. Reveals whether "
+        "edge persists beyond fitting data."
+    ),
+    "walk_forward": (
+        "Sequential rolling or expanding train/test windows verifying parameter stability over "
+        "changing market regimes."
+    ),
+    "overfitting": (
+        "Excessive tuning to historical noise, flagged by strong in-sample metrics collapsing "
+        "out-of-sample or sharp parameter cliffs."
+    ),
+    "look_ahead_bias": (
+        "Using future bar prices or unclosed higher-timeframe candles in signal decisions. "
+        "NexusTrade enforces closed candles and next-bar-open fills."
+    ),
 }
 
 _STRATEGY_SUPPORTED_MARKETS: dict[str, list[str]] = {}
@@ -721,13 +816,17 @@ async def _handle_get_system_health(_args: _EmptyInput, ctx: ToolContext) -> Sys
     }
     notes = []
     if loop is None:
-        notes.append("Trading runtime is stopped/uninitialized (read-only operations remain available).")
+        notes.append(
+            "Trading runtime is stopped/uninitialized (read-only operations remain available)."
+        )
     elif not loop_running:
         notes.append("Trading runtime is initialized with automated loop disabled.")
     if state.kill_switch_engaged:
         notes.append("Kill switch is ENGAGED; all order actions are blocked.")
 
-    status = "kill_switch_engaged" if state.kill_switch_engaged else ("ready" if loop is not None else "standalone_readonly")
+    status = (
+        "kill_switch_engaged"
+    ) if state.kill_switch_engaged else ("ready" if loop is not None else "standalone_readonly")
     return SystemHealthOutput(
         status=status,
         loop_initialized=loop is not None,
@@ -746,10 +845,14 @@ async def _handle_get_system_health(_args: _EmptyInput, ctx: ToolContext) -> Sys
     )
 
 
-async def _handle_explain_workspace(args: WorkspaceExplainInput, ctx: ToolContext) -> WorkspaceExplainOutput:
+async def _handle_explain_workspace(
+    args: WorkspaceExplainInput, ctx: ToolContext
+) -> WorkspaceExplainOutput:
     if args.workspace:
         key = args.workspace.strip().lower().replace(" ", "_").replace("-", "_")
-        matched = {k: v for k, v in _WORKSPACES_GUIDE.items() if key in k or key in v["title"].lower()}
+        matched = {
+            k: v for k, v in _WORKSPACES_GUIDE.items() if key in k or key in v["title"].lower()
+        }
         workspaces = matched or _WORKSPACES_GUIDE
     else:
         workspaces = _WORKSPACES_GUIDE
@@ -764,7 +867,9 @@ async def _handle_explain_workspace(args: WorkspaceExplainInput, ctx: ToolContex
     return WorkspaceExplainOutput(workspaces=workspaces, safe_settings_summary=safe_summary)
 
 
-async def _handle_explain_metrics_guide(args: MetricsGuideInput, _ctx: ToolContext) -> MetricsGuideOutput:
+async def _handle_explain_metrics_guide(
+    args: MetricsGuideInput, _ctx: ToolContext
+) -> MetricsGuideOutput:
     if args.metric:
         key = args.metric.strip().lower().replace(" ", "_").replace("-", "_")
         matched = {k: v for k, v in _METRICS_GUIDE.items() if key in k}
@@ -772,35 +877,72 @@ async def _handle_explain_metrics_guide(args: MetricsGuideInput, _ctx: ToolConte
     return MetricsGuideOutput(metrics=dict(_METRICS_GUIDE), found=True)
 
 
-async def _handle_navigation_guidance(args: NavigationGuidanceInput, _ctx: ToolContext) -> NavigationGuidanceOutput:
+async def _handle_navigation_guidance(
+    args: NavigationGuidanceInput, _ctx: ToolContext
+) -> NavigationGuidanceOutput:
     g = args.goal.lower()
     if any(w in g for w in ("backtest", "strategy", "compare", "sharpe", "robust", "walk")):
         key = "strategy_lab"
-        steps = ["Open Strategy Lab", "Pick built-in strategy or saved config", "Run Backtest or Robustness check", "Inspect out-of-sample metrics before paper testing"]
+        steps = [
+            "Open Strategy Lab",
+            "Pick built-in strategy or saved config",
+            "Run Backtest or Robustness check",
+            "Inspect out-of-sample metrics before paper testing",
+        ]
     elif any(w in g for w in ("scan", "opportunit", "setup idea", "find trade")):
         key = "opportunity_scanner"
-        steps = ["Open Opportunity Scanner", "Select symbols, timeframes, and strategies", "Inspect candidate scores and rejection reasons"]
+        steps = [
+            "Open Opportunity Scanner",
+            "Select symbols, timeframes, and strategies",
+            "Inspect candidate scores and rejection reasons",
+        ]
     elif any(w in g for w in ("committee", "opinion", "disagree", "agent", "escalat")):
         key = "ai_committee"
-        steps = ["Open AI Committee", "Review Stage 1 and Stage 2 verdicts", "Check upstream providers and escalation reasons"]
+        steps = [
+            "Open AI Committee",
+            "Review Stage 1 and Stage 2 verdicts",
+            "Check upstream providers and escalation reasons",
+        ]
     elif any(w in g for w in ("paper", "order", "approv", "position", "fill")):
         key = "paper_trading"
-        steps = ["Open Paper Trading", "Review pending manual approvals", "Confirm risk checks before approving any paper order"]
+        steps = [
+            "Open Paper Trading",
+            "Review pending manual approvals",
+            "Confirm risk checks before approving any paper order",
+        ]
     elif any(w in g for w in ("risk", "drawdown", "exposure", "audit", "equity", "pnl")):
         key = "performance_risk"
-        steps = ["Open Performance & Risk", "Review equity curve, drawdown, and exposure", "Inspect Phase 9 risk decision audit trail"]
+        steps = [
+            "Open Performance & Risk",
+            "Review equity curve, drawdown, and exposure",
+            "Inspect Phase 9 risk decision audit trail",
+        ]
     elif any(w in g for w in ("health", "freellm", "model", "status", "config", "runtime")):
         key = "system_health"
-        steps = ["Open System Health", "Verify FreeLLMAPI authenticated readiness and runtime status"]
+        steps = [
+            "Open System Health",
+            "Verify FreeLLMAPI authenticated readiness and runtime status",
+        ]
     elif any(w in g for w in ("validate", "stop loss", "target", "entry", "plan")):
         key = "trade_setup"
-        steps = ["Open Trade Setup Validation", "Validate structural stop-loss, targets, and costs", "Run Phase 9 risk evaluation"]
+        steps = [
+            "Open Trade Setup Validation",
+            "Validate structural stop-loss, targets, and costs",
+            "Run Phase 9 risk evaluation",
+        ]
     elif any(w in g for w in ("chart", "candle", "indicator", "price", "ohlcv")):
         key = "market_terminal"
-        steps = ["Open Market Terminal", "Select symbol and timeframe", "Toggle overlays and oscillators"]
+        steps = [
+            "Open Market Terminal",
+            "Select symbol and timeframe",
+            "Toggle overlays and oscillators",
+        ]
     else:
         key = "trading_dashboard"
-        steps = ["Open Trading Dashboard", "Review portfolio KPIs, pending approvals, and runtime status"]
+        steps = [
+            "Open Trading Dashboard",
+            "Review portfolio KPIs, pending approvals, and runtime status",
+        ]
     info = _WORKSPACES_GUIDE[key]
     return NavigationGuidanceOutput(
         recommended_workspace=key,
@@ -810,7 +952,9 @@ async def _handle_navigation_guidance(args: NavigationGuidanceInput, _ctx: ToolC
     )
 
 
-async def _handle_explain_rejection(args: ExplainRejectionInput, ctx: ToolContext) -> ExplainRejectionOutput:
+async def _handle_explain_rejection(
+    args: ExplainRejectionInput, ctx: ToolContext
+) -> ExplainRejectionOutput:
     state = get_runtime_state()
     plan_dict: dict[str, Any] | None = None
     risk_dict: dict[str, Any] | None = None
@@ -916,7 +1060,9 @@ async def _handle_list_strategies(_args: _EmptyInput, _ctx: ToolContext) -> List
     return ListStrategiesOutput(count=len(items), strategies=items)
 
 
-async def _handle_get_strategy_details(args: StrategyDetailsInput, _ctx: ToolContext) -> StrategyDetailsOutput:
+async def _handle_get_strategy_details(
+    args: StrategyDetailsInput, _ctx: ToolContext
+) -> StrategyDetailsOutput:
     reg = StrategyRegistry.default()
     cls = reg.get_class(args.strategy_type)
     defaults = cls.default_params()
@@ -938,7 +1084,9 @@ async def _handle_get_strategy_details(args: StrategyDetailsInput, _ctx: ToolCon
         description=doc,
         default_params=defaults,
         parameter_schema=schema,
-        supported_markets=_STRATEGY_SUPPORTED_MARKETS.get(cls.strategy_type, list(_DEFAULT_MARKETS)),
+        supported_markets=_STRATEGY_SUPPORTED_MARKETS.get(
+            cls.strategy_type, list(_DEFAULT_MARKETS)
+        ),
         supported_timeframes=list(_SUPPORTED_TIMEFRAMES),
     )
 
@@ -991,7 +1139,9 @@ async def _handle_list_compatible_strategies(
     )
 
 
-async def _handle_get_saved_strategy_configs(_args: _EmptyInput, _ctx: ToolContext) -> SavedStrategyConfigsOutput:
+async def _handle_get_saved_strategy_configs(
+    _args: _EmptyInput, _ctx: ToolContext
+) -> SavedStrategyConfigsOutput:
     store = StrategyConfigStore(default_strategy_config_db_path())
     recs = store.list_all()
     return SavedStrategyConfigsOutput(count=len(recs), configs=recs)
@@ -1004,7 +1154,8 @@ async def _handle_run_backtest(args: RunBacktestInput, ctx: ToolContext) -> Back
         )
     if args.days > ctx.config.max_backtest_days:
         raise ValueError(
-            f"Requested {args.days} days exceeds Command Center limit of {ctx.config.max_backtest_days} days."
+            f"Requested {args.days} days exceeds Command Center limit of "
+            f"{ctx.config.max_backtest_days} days."
         )
     if args.timeframe not in TIMEFRAME_SECONDS:
         raise ValueError(f"Unsupported timeframe {args.timeframe!r}")
@@ -1066,7 +1217,8 @@ async def _handle_compare_strategies(
         )
     if args.days > ctx.config.max_backtest_days:
         raise ValueError(
-            f"Requested {args.days} days exceeds Command Center limit of {ctx.config.max_backtest_days} days."
+            f"Requested {args.days} days exceeds Command Center limit of "
+            f"{ctx.config.max_backtest_days} days."
         )
     if args.timeframe not in TIMEFRAME_SECONDS:
         raise ValueError(f"Unsupported timeframe {args.timeframe!r}")
@@ -1120,7 +1272,9 @@ async def _handle_compare_strategies(
     )
 
 
-async def _handle_backtest_history(args: BacktestHistoryInput, _ctx: ToolContext) -> BacktestHistoryOutput:
+async def _handle_backtest_history(
+    args: BacktestHistoryInput, _ctx: ToolContext
+) -> BacktestHistoryOutput:
     store = _evaluation_store()
     evals = store.list_evaluations(
         symbol=args.symbol.upper() if args.symbol else None,
@@ -1151,7 +1305,9 @@ async def _handle_backtest_history(args: BacktestHistoryInput, _ctx: ToolContext
                 "comparison_id": c.comparison_id,
                 "instruments": c.instruments,
                 "timeframes": c.timeframes,
-                "top_strategy": c.ranked_strategies[0].strategy_type if c.ranked_strategies else None,
+                "top_strategy": c.ranked_strategies[0].strategy_type
+                if c.ranked_strategies
+                else None,
                 "created_at": c.created_at.isoformat(),
             }
             for c in comps
@@ -1160,17 +1316,23 @@ async def _handle_backtest_history(args: BacktestHistoryInput, _ctx: ToolContext
     )
 
 
-async def _handle_get_evaluation(args: GetEvaluationInput, _ctx: ToolContext) -> GetEvaluationOutput:
+async def _handle_get_evaluation(
+    args: GetEvaluationInput, _ctx: ToolContext
+) -> GetEvaluationOutput:
     store = _evaluation_store()
     if args.comparison_id:
         comp = store.load_comparison(args.comparison_id)
         if comp is None:
-            return GetEvaluationOutput(found=False, note=f"Comparison {args.comparison_id!r} not found.")
+            return GetEvaluationOutput(
+                found=False, note=f"Comparison {args.comparison_id!r} not found."
+            )
         return GetEvaluationOutput(found=True, comparison=comp.model_dump(mode="json"))
     if args.evaluation_id:
         ev = store.load_evaluation(args.evaluation_id)
         if ev is None:
-            return GetEvaluationOutput(found=False, note=f"Evaluation {args.evaluation_id!r} not found.")
+            return GetEvaluationOutput(
+                found=False, note=f"Evaluation {args.evaluation_id!r} not found."
+            )
         return GetEvaluationOutput(
             found=True,
             evaluation=ev.model_dump(mode="json"),
@@ -1182,7 +1344,9 @@ async def _handle_get_evaluation(args: GetEvaluationInput, _ctx: ToolContext) ->
         limit=1,
     )
     if not evals:
-        return GetEvaluationOutput(found=False, note="No persisted strategy evaluations matched the filter.")
+        return GetEvaluationOutput(
+            found=False, note="No persisted strategy evaluations matched the filter."
+        )
     ev = evals[0]
     return GetEvaluationOutput(
         found=True,
@@ -1191,12 +1355,16 @@ async def _handle_get_evaluation(args: GetEvaluationInput, _ctx: ToolContext) ->
     )
 
 
-async def _handle_get_robustness(args: GetRobustnessInput, _ctx: ToolContext) -> GetRobustnessOutput:
+async def _handle_get_robustness(
+    args: GetRobustnessInput, _ctx: ToolContext
+) -> GetRobustnessOutput:
     store = _robustness_store()
     if args.report_id:
         rep = store.load_report(args.report_id)
         if rep is None:
-            return GetRobustnessOutput(available=False, note=f"Robustness report {args.report_id!r} not found.")
+            return GetRobustnessOutput(
+                available=False, note=f"Robustness report {args.report_id!r} not found."
+            )
         return GetRobustnessOutput(available=True, report=rep.model_dump(mode="json"))
     reps = store.list_reports(
         symbol=args.symbol.upper() if args.symbol else None,
@@ -1204,7 +1372,9 @@ async def _handle_get_robustness(args: GetRobustnessInput, _ctx: ToolContext) ->
         limit=1,
     )
     if not reps:
-        return GetRobustnessOutput(available=False, note="No persisted robustness reports matched the filter.")
+        return GetRobustnessOutput(
+            available=False, note="No persisted robustness reports matched the filter."
+        )
     return GetRobustnessOutput(available=True, report=reps[0].model_dump(mode="json"))
 
 
@@ -1215,7 +1385,8 @@ async def _handle_run_robustness(args: RunRobustnessInput, ctx: ToolContext) -> 
         )
     if args.days > ctx.config.max_backtest_days:
         raise ValueError(
-            f"Requested {args.days} days exceeds Command Center limit of {ctx.config.max_backtest_days} days."
+            f"Requested {args.days} days exceeds Command Center limit of "
+            f"{ctx.config.max_backtest_days} days."
         )
     reg = StrategyRegistry.default()
     merged, errors = validate_strategy_params(reg, args.strategy_type, args.params)
@@ -1225,7 +1396,11 @@ async def _handle_run_robustness(args: RunRobustnessInput, ctx: ToolContext) -> 
     bars, data_source = await _load_historical_bars_for_tool(sym, args.timeframe, args.days, ctx)
     if not bars:
         raise ValueError(f"No historical OHLCV bars available for {sym} ({args.timeframe}).")
-    spec = StrategySpec(strategy_type=args.strategy_type.strip().lower(), name=args.strategy_type.strip().lower(), params=merged)
+    spec = StrategySpec(
+        strategy_type=args.strategy_type.strip().lower(),
+        name=args.strategy_type.strip().lower(),
+        params=merged,
+    )
     tester = RobustnessTester(store=_robustness_store())
     report = tester.evaluate(
         spec,
@@ -1263,7 +1438,10 @@ async def _handle_get_scanner_results(
             available=False,
             candidates=[],
             rejected_candidates=[],
-            note="No Phase 5 opportunity scan result is cached in the current runtime. Run run_opportunity_scan first (requires initialized runtime).",
+            note=(
+                "No Phase 5 opportunity scan result is cached in the current runtime. Run "
+                "run_opportunity_scan first (requires initialized runtime)."
+            ),
         )
 
     def _matches(item: dict[str, Any]) -> bool:
@@ -1273,7 +1451,11 @@ async def _handle_get_scanner_results(
             return False
         if args.timeframe and str(item.get("timeframe", "")) != args.timeframe:
             return False
-        if args.strategy and args.strategy.lower() not in str(item.get("strategy_name", item.get("strategy", ""))).lower():
+        if (
+            args.strategy
+            and args.strategy.lower()
+            not in str(item.get("strategy_name", item.get("strategy", ""))).lower()
+        ):
             return False
         return True
 
@@ -1292,7 +1474,10 @@ async def _handle_run_scanner(args: RunScannerInput, ctx: ToolContext) -> Scanne
             available=False,
             candidates=[],
             rejected_candidates=[],
-            note="Runtime data provider is not initialized; initialize the runtime before running live opportunity scans.",
+            note=(
+                "Runtime data provider is not initialized; initialize the runtime before running "
+                "live opportunity scans."
+            ),
         )
 
     all_wl = watchlist_from_config(loop.config)
@@ -1369,7 +1554,9 @@ async def _handle_list_bot_configs(_args: _EmptyInput, ctx: ToolContext) -> BotC
     )
 
 
-def _validate_strategy_config_payload(args: StrategyConfigChangeInput) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+def _validate_strategy_config_payload(
+    args: StrategyConfigChangeInput,
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     reg = StrategyRegistry.default()
     merged, errors = validate_strategy_params(reg, args.strategy_type, args.params)
     if args.timeframe not in TIMEFRAME_SECONDS:
@@ -1378,7 +1565,11 @@ def _validate_strategy_config_payload(args: StrategyConfigChangeInput) -> tuple[
         errors.append(f"Unsupported higher_timeframe {args.higher_timeframe!r}")
     if not args.name.strip():
         errors.append("Configuration name must not be empty.")
-    cfg_id = args.config_id.strip() if args.config_id and args.config_id.strip() else f"sc_{uuid.uuid4().hex[:12]}"
+    cfg_id = (
+        args.config_id.strip()
+        if args.config_id and args.config_id.strip()
+        else f"sc_{uuid.uuid4().hex[:12]}"
+    )
     record = {
         "config_id": cfg_id,
         "name": args.name.strip(),
@@ -1472,7 +1663,9 @@ def _collect_nested_protected_keys(payload: Any, *, prefix: str = "") -> list[st
     return found
 
 
-def _validate_safe_config_patch(patch: dict[str, Any], ctx: ToolContext) -> tuple[list[str], list[str]]:
+def _validate_safe_config_patch(
+    patch: dict[str, Any], ctx: ToolContext
+) -> tuple[list[str], list[str]]:
     from nexustrade.core.config import NexusTradeConfig
     from nexustrade.web.api.config import _NON_RELOADABLE_SECTIONS, _deep_merge, _has_sensitive_keys
 
@@ -1482,7 +1675,9 @@ def _validate_safe_config_patch(patch: dict[str, Any], ctx: ToolContext) -> tupl
         errors.append("Configuration patch must not be empty.")
         return errors, blocked
 
-    allowed_top_level = frozenset(str(name).lower() for name in NexusTradeConfig.model_fields.keys())
+    allowed_top_level = frozenset(
+        str(name).lower() for name in NexusTradeConfig.model_fields.keys()
+    )
     normalized_top_keys: list[str] = []
     for raw_key in patch.keys():
         if not isinstance(raw_key, str) or not raw_key.strip():
@@ -1497,19 +1692,19 @@ def _validate_safe_config_patch(patch: dict[str, Any], ctx: ToolContext) -> tupl
             if raw_key not in blocked:
                 blocked.append(raw_key)
             errors.append(
-                f"Section '{norm}' cannot be modified through Command Center; use the authorized config workflow."
+                f"Section '{norm}' cannot be modified through Command Center; use the authorized "
+                "config workflow."
             )
         elif norm not in allowed_top_level:
             if raw_key not in blocked:
                 blocked.append(raw_key)
-            errors.append(
-                f"Unknown top-level configuration section '{raw_key}' is not permitted."
-            )
+            errors.append(f"Unknown top-level configuration section '{raw_key}' is not permitted.")
         elif raw_key != norm:
             if raw_key not in blocked:
                 blocked.append(raw_key)
             errors.append(
-                f"Top-level configuration key '{raw_key}' must use canonical lowercase name '{norm}'."
+                f"Top-level configuration key '{raw_key}' must use canonical lowercase name "
+                f"'{norm}'."
             )
 
     nested_protected = _collect_nested_protected_keys(patch)
@@ -1517,7 +1712,8 @@ def _validate_safe_config_patch(patch: dict[str, Any], ctx: ToolContext) -> tupl
         if path not in blocked:
             blocked.append(path)
         errors.append(
-            f"Nested protected configuration key '{path}' cannot be modified through Command Center."
+            f"Nested protected configuration key '{path}' cannot be modified through Command "
+            "Center."
         )
 
     if _has_sensitive_keys(patch):
@@ -1571,12 +1767,20 @@ async def _handle_apply_config_patch(
         raise PermissionError("; ".join(errors)) if blocked else ValueError("; ".join(errors))
     base = _load_real_config_base(ctx)
     if base is None:
-        raise PermissionError("Refusing to apply in-memory config patch: unredacted base configuration unavailable.")
+        raise PermissionError(
+            "Refusing to apply in-memory config patch: unredacted base configuration unavailable."
+        )
     if _contains_redacted_placeholder(base):
-        raise PermissionError("Refusing to apply in-memory config patch: base snapshot contains redacted placeholders.")
+        raise PermissionError(
+            "Refusing to apply in-memory config patch: base snapshot contains redacted "
+            "placeholders."
+        )
     merged = _deep_merge(base, args.patch)
     if _contains_redacted_placeholder(merged):
-        raise PermissionError("Refusing to apply in-memory config patch: merged snapshot contains redacted placeholders.")
+        raise PermissionError(
+            "Refusing to apply in-memory config patch: merged snapshot contains redacted "
+            "placeholders."
+        )
     state = get_runtime_state()
     state.config_snapshot = merged
     state.record_audit(
@@ -1600,7 +1804,12 @@ async def _handle_get_paper_portfolio(_args: _EmptyInput, ctx: ToolContext) -> P
     open_orders = [
         o.model_dump(mode="json")
         for o in engine.list_orders(limit=200)
-        if o.status in (PaperOrderStatus.OPEN, PaperOrderStatus.PARTIALLY_FILLED, PaperOrderStatus.PENDING_APPROVAL)
+        if o.status
+        in (
+            PaperOrderStatus.OPEN,
+            PaperOrderStatus.PARTIALLY_FILLED,
+            PaperOrderStatus.PENDING_APPROVAL,
+        )
     ]
     return PaperPortfolioOutput(
         cash=pstate.cash,
@@ -1630,7 +1839,9 @@ async def _handle_get_paper_portfolio(_args: _EmptyInput, ctx: ToolContext) -> P
     )
 
 
-async def _handle_get_paper_history(args: PaperHistoryInput, ctx: ToolContext) -> PaperHistoryOutput:
+async def _handle_get_paper_history(
+    args: PaperHistoryInput, ctx: ToolContext
+) -> PaperHistoryOutput:
     engine = _resolve_paper_engine(ctx)
     sym_u = args.symbol.upper() if args.symbol else None
 
@@ -1656,7 +1867,9 @@ async def _handle_get_paper_history(args: PaperHistoryInput, ctx: ToolContext) -
     )
 
 
-async def _handle_get_risk_decisions(args: RiskDecisionsInput, _ctx: ToolContext) -> RiskDecisionsOutput:
+async def _handle_get_risk_decisions(
+    args: RiskDecisionsInput, _ctx: ToolContext
+) -> RiskDecisionsOutput:
     decs = _risk_decision_store().list_decisions(
         symbol=args.symbol.upper() if args.symbol else None,
         limit=args.limit,
@@ -1687,7 +1900,9 @@ async def _handle_get_risk_decisions(args: RiskDecisionsInput, _ctx: ToolContext
 async def _handle_prepare_paper_order(
     args: PreparePaperOrderInput, ctx: ToolContext
 ) -> PreparePaperOrderOutput:
-    """Queue a PENDING_APPROVAL paper order after deterministic risk checks. NEVER executes fills."""
+    """
+    Queue a PENDING_APPROVAL paper order after deterministic risk checks. NEVER executes fills.
+    """
     from nexustrade.execution.approval_auth import strip_untrusted_approval_metadata
 
     if get_runtime_state().kill_switch_engaged:
@@ -1718,23 +1933,28 @@ async def _handle_prepare_paper_order(
     plan_timeframe = plan.timeframe.strip().lower()
     if args.symbol.strip().upper() != plan_symbol:
         raise PermissionError(
-            f"Order symbol ({args.symbol}) does not match validated trade plan symbol ({plan_symbol})."
+            f"Order symbol ({args.symbol}) does not match validated trade plan symbol "
+            f"({plan_symbol})."
         )
     if args.market.strip().lower() != plan_market:
         raise PermissionError(
-            f"Order market ({args.market}) does not match validated trade plan market ({plan_market})."
+            f"Order market ({args.market}) does not match validated trade plan market "
+            f"({plan_market})."
         )
     if args.side != plan_side:
         raise PermissionError(
-            f"Order side ({args.side}) contradicts validated trade plan direction ({plan.direction})."
+            f"Order side ({args.side}) contradicts validated trade plan direction "
+            f"({plan.direction})."
         )
     if args.timeframe.strip().lower() != plan_timeframe:
         raise PermissionError(
-            f"Order timeframe ({args.timeframe}) does not match validated trade plan timeframe ({plan_timeframe})."
+            f"Order timeframe ({args.timeframe}) does not match validated trade plan timeframe "
+            f"({plan_timeframe})."
         )
     if plan.stop_loss is None:
         raise PermissionError(
-            f"NEEDS_REVIEW: Validated trade plan {args.plan_id!r} is missing a structural stop-loss."
+            f"NEEDS_REVIEW: Validated trade plan {args.plan_id!r} is missing a structural "
+            "stop-loss."
         )
     raw_plan_sl = plan.stop_loss.stop_loss_price
     if (
@@ -1758,21 +1978,26 @@ async def _handle_prepare_paper_order(
     plan_target_legs = [
         t
         for t in (plan.targets or [])
-        if math.isfinite(float(t.price)) and float(t.price) > 0.0 and 0.0 < float(t.partial_exit_pct) <= 1.0
+        if math.isfinite(float(t.price))
+        and float(t.price) > 0.0
+        and 0.0 < float(t.partial_exit_pct) <= 1.0
     ]
     eff_take_profit: float | None = (
         float(plan_target_legs[0].price)
         if plan_target_legs
         else (
             float(plan.targets[0].price)
-            if plan.targets and math.isfinite(float(plan.targets[0].price)) and float(plan.targets[0].price) > 0.0
+            if plan.targets
+            and math.isfinite(float(plan.targets[0].price))
+            and float(plan.targets[0].price) > 0.0
             else None
         )
     )
     if args.take_profit is not None:
         if eff_take_profit is None:
             raise PermissionError(
-                "Order take_profit was supplied, but validated trade plan defines no profit targets."
+                "Order take_profit was supplied, but validated trade plan defines no profit "
+                "targets."
             )
         if not math.isclose(
             float(args.take_profit), eff_take_profit, rel_tol=1e-9, abs_tol=1e-6
@@ -1783,7 +2008,11 @@ async def _handle_prepare_paper_order(
             )
 
     loop = _resolve_loop(ctx)
-    if loop is None or getattr(loop, "config", None) is None or not callable(getattr(loop, "_portfolio_snapshot", None)):
+    if (
+        loop is None
+        or getattr(loop, "config", None) is None
+        or not callable(getattr(loop, "_portfolio_snapshot", None))
+    ):
         raise PermissionError(
             "NEEDS_REVIEW: Paper trading runtime is not initialized; "
             "cannot obtain a fresh portfolio snapshot for mandatory Phase 9 risk evaluation."
@@ -1791,11 +2020,15 @@ async def _handle_prepare_paper_order(
 
     risk_cfg = PortfolioRiskConfig.from_nexus_risk_config(loop.config.risk)
     cb = getattr(getattr(loop, "risk_engine", None), "circuit_breaker", None)
-    manager = PortfolioRiskManager(config=risk_cfg, circuit_breaker=cb, store=_risk_decision_store())
+    manager = PortfolioRiskManager(
+        config=risk_cfg, circuit_breaker=cb, store=_risk_decision_store()
+    )
     portfolio = await loop._portfolio_snapshot()
     is_fno = bool(args.is_fno) or plan_market == "india_fno"
     if plan_market == "india_fno" and args.is_fno is False:
-        raise PermissionError("Contradictory input: is_fno=false cannot override india_fno validation.")
+        raise PermissionError(
+            "Contradictory input: is_fno=false cannot override india_fno validation."
+        )
     constraint_kwargs: dict[str, Any] = {
         "market": plan_market,
         "shortable": False,
@@ -1841,7 +2074,9 @@ async def _handle_prepare_paper_order(
     )
 
 
-async def _handle_get_committee_evals(args: CommitteeEvalsInput, _ctx: ToolContext) -> CommitteeEvalsOutput:
+async def _handle_get_committee_evals(
+    args: CommitteeEvalsInput, _ctx: ToolContext
+) -> CommitteeEvalsOutput:
     store = _committee_eval_store()
     reps = store.list_reports(limit=args.limit, data_origin=args.data_origin)
     return CommitteeEvalsOutput(
@@ -1850,7 +2085,9 @@ async def _handle_get_committee_evals(args: CommitteeEvalsInput, _ctx: ToolConte
     )
 
 
-async def _handle_explain_committee(args: ExplainCommitteeInput, _ctx: ToolContext) -> ExplainCommitteeOutput:
+async def _handle_explain_committee(
+    args: ExplainCommitteeInput, _ctx: ToolContext
+) -> ExplainCommitteeOutput:
     if args.evaluation_id:
         reps = _committee_eval_store().list_reports(limit=50)
         matched = [r for r in reps if r.evaluation_id == args.evaluation_id]
@@ -1890,7 +2127,10 @@ async def _handle_explain_committee(args: ExplainCommitteeInput, _ctx: ToolConte
     if plan is None and args.symbol:
         plans = val_store.list_plans(symbol=args.symbol.upper(), limit=5)
         for cand in plans:
-            if getattr(cand, "committee", None) is not None or getattr(cand, "committee_summary", None) is not None:
+            if (
+                getattr(cand, "committee", None) is not None
+                or getattr(cand, "committee_summary", None) is not None
+            ):
                 plan = cand
                 break
     committee_obj = (
@@ -1900,7 +2140,11 @@ async def _handle_explain_committee(args: ExplainCommitteeInput, _ctx: ToolConte
     )
     if plan is not None and committee_obj is not None:
         cs = committee_obj.model_dump(mode="json")
-        failed = list(cs.get("failed_agents", [])) + list(cs.get("skipped_agents", [])) + list(cs.get("deferred_models", []))
+        failed = (
+            list(cs.get("failed_agents", []))
+            + list(cs.get("skipped_agents", []))
+            + list(cs.get("deferred_models", []))
+        )
         return ExplainCommitteeOutput(
             found=True,
             source="trade_validation_store",
@@ -1909,12 +2153,18 @@ async def _handle_explain_committee(args: ExplainCommitteeInput, _ctx: ToolConte
             escalation_reasons=list(cs.get("escalation_reasons", [])),
             failed_or_skipped_models=list(dict.fromkeys(failed)),
             correlated_provider_warning=str(cs.get("correlated_provider_warning", "")),
-            note="Persisted trade validation stores the committee summary; per-agent raw opinions are only retained when recorded in committee evaluations.",
+            note=(
+                "Persisted trade validation stores the committee summary; per-agent raw opinions "
+                "are only retained when recorded in committee evaluations."
+            ),
         )
 
     return ExplainCommitteeOutput(
         found=False,
-        note="No persisted committee decision matched the requested plan_id, evaluation_id, or symbol. Missing evidence is never fabricated.",
+        note=(
+            "No persisted committee decision matched the requested plan_id, evaluation_id, or "
+            "symbol. Missing evidence is never fabricated."
+        ),
     )
 
 
@@ -1940,33 +2190,47 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_system_health",
             category="application",
-            description="Retrieve runtime initialization state, kill-switch state, pending approvals, store availability, and configured Command Center models (no secrets).",
+            description=(
+                "Retrieve runtime initialization state, kill-switch state, pending approvals, "
+                "store availability, and configured Command Center models (no secrets)."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=SystemHealthOutput,
             handler=_handle_get_system_health,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"status={d.get('status')}, loop_running={d.get('loop_running')}, kill_switch={d.get('kill_switch_engaged')}",
+            summarizer=lambda d: (
+                f"status={d.get('status')}, loop_running={d.get('loop_running')}, "
+                f"kill_switch={d.get('kill_switch_engaged')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="explain_workspace",
             category="application",
-            description="Explain NexusTrade workstation workspaces and safe redacted configuration settings.",
+            description=(
+                "Explain NexusTrade workstation workspaces and safe redacted configuration "
+                "settings."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=WorkspaceExplainInput,
             output_model=WorkspaceExplainOutput,
             handler=_handle_explain_workspace,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"Returned {len(d.get('workspaces', {}))} workspace description(s).",
+            summarizer=lambda d: (
+                f"Returned {len(d.get('workspaces', {}))} workspace description(s)."
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="explain_metrics_guide",
             category="application",
-            description="Explain strategy evaluation metrics and dashboard indicators (Sharpe, Sortino, Calmar, PF, expectancy, IS/OOS, walk-forward, overfitting, look-ahead bias).",
+            description=(
+                "Explain strategy evaluation metrics and dashboard indicators (Sharpe, Sortino, "
+                "Calmar, PF, expectancy, IS/OOS, walk-forward, overfitting, look-ahead bias)."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=MetricsGuideInput,
             output_model=MetricsGuideOutput,
@@ -1979,7 +2243,10 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_navigation_guidance",
             category="application",
-            description="Recommend the appropriate NexusTrade workstation workspace and manual steps for a user goal.",
+            description=(
+                "Recommend the appropriate NexusTrade workstation workspace and manual steps for a "
+                "user goal."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=NavigationGuidanceInput,
             output_model=NavigationGuidanceOutput,
@@ -1992,13 +2259,20 @@ def build_default_tool_registry(
         RegisteredTool(
             name="explain_rejection",
             category="application",
-            description="Retrieve actual trade plan, risk decision, order, and kill-switch records to explain why an operation or trade was rejected.",
+            description=(
+                "Retrieve actual trade plan, risk decision, order, and kill-switch records to "
+                "explain why an operation or trade was rejected."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=ExplainRejectionInput,
             output_model=ExplainRejectionOutput,
             handler=_handle_explain_rejection,
             timeout_seconds=15.0,
-            summarizer=lambda d: f"found_evidence={d.get('found_evidence')}, reasons={len(d.get('rejection_reasons', []))}",
+            summarizer=lambda d: (
+                f"found_evidence={d.get('found_evidence')}, reasons={len(d.get((
+                    'rejection_reasons'
+                ), []))}"
+            ),
         )
     )
 
@@ -2007,7 +2281,10 @@ def build_default_tool_registry(
         RegisteredTool(
             name="list_strategies",
             category="strategy",
-            description="List all 13 built-in Phase 4 strategies with defaults, descriptions, supported markets, and timeframes.",
+            description=(
+                "List all 13 built-in Phase 4 strategies with defaults, descriptions, supported "
+                "markets, and timeframes."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=ListStrategiesOutput,
@@ -2020,7 +2297,10 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_strategy_details",
             category="strategy",
-            description="Retrieve parameter schema, defaults, types, description, and market compatibility for one built-in strategy.",
+            description=(
+                "Retrieve parameter schema, defaults, types, description, and market compatibility "
+                "for one built-in strategy."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=StrategyDetailsInput,
             output_model=StrategyDetailsOutput,
@@ -2033,13 +2313,20 @@ def build_default_tool_registry(
         RegisteredTool(
             name="list_compatible_strategies",
             category="strategy",
-            description="Identify built-in and saved strategies compatible with a requested market, timeframe, or symbol.",
+            description=(
+                "Identify built-in and saved strategies compatible with a requested market, "
+                "timeframe, or symbol."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=CompatibleStrategiesInput,
             output_model=CompatibleStrategiesOutput,
             handler=_handle_list_compatible_strategies,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"{len(d.get('builtin_strategies', []))} built-in, {len(d.get('saved_compatible_configs', []))} saved compatible for {d.get('market')}.",
+            summarizer=lambda d: (
+                f"{len(d.get('builtin_strategies', []))} built-in, {len(d.get((
+                    'saved_compatible_configs'
+                ), []))} saved compatible for {d.get('market')}."
+            ),
         )
     )
     reg.register(
@@ -2061,39 +2348,59 @@ def build_default_tool_registry(
         RegisteredTool(
             name="run_strategy_backtest",
             category="backtest",
-            description="Validate parameters and run an existing built-in strategy backtest using the Phase 1/10 engines on real historical OHLCV data.",
+            description=(
+                "Validate parameters and run an existing built-in strategy backtest using the "
+                "Phase 1/10 engines on real historical OHLCV data."
+            ),
             permission=ToolPermission.ANALYSIS,
             input_model=RunBacktestInput,
             output_model=BacktestResultOutput,
             handler=_handle_run_backtest,
             timeout_seconds=30.0,
-            summarizer=lambda d: f"Backtest {d.get('strategy_type')} on {d.get('symbol')} ({d.get('timeframe')}): eval_id={d.get('evaluation_id')}",
+            summarizer=lambda d: (
+                f"Backtest {d.get(
+                    'strategy_type'
+                )} on {d.get('symbol')} ({d.get('timeframe')}): eval_id={d.get('evaluation_id')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="compare_strategies",
             category="backtest",
-            description="Compare 2 to 6 built-in strategy configurations on identical real historical data, costs, and ranking criteria.",
+            description=(
+                "Compare 2 to 6 built-in strategy configurations on identical real historical "
+                "data, costs, and ranking criteria."
+            ),
             permission=ToolPermission.ANALYSIS,
             input_model=CompareStrategiesInput,
             output_model=CompareStrategiesOutput,
             handler=_handle_compare_strategies,
             timeout_seconds=45.0,
-            summarizer=lambda d: f"Compared {len(d.get('ranked_strategies', []))} strategies on {d.get('symbol')} ({d.get('timeframe')}): comparison_id={d.get('comparison_id')}",
+            summarizer=lambda d: (
+                f"Compared {len(d.get('ranked_strategies', []))} strategies on {d.get('symbol')} "
+                f"({d.get('timeframe')}): comparison_id={d.get('comparison_id')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="get_backtest_history",
             category="backtest",
-            description="Retrieve recent persisted backtest evaluations, comparison summaries, and runtime backtest names.",
+            description=(
+                "Retrieve recent persisted backtest evaluations, comparison summaries, and runtime "
+                "backtest names."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=BacktestHistoryInput,
             output_model=BacktestHistoryOutput,
             handler=_handle_backtest_history,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"Retrieved {len(d.get('evaluations', []))} evaluation(s), {len(d.get('comparisons', []))} comparison(s).",
+            summarizer=lambda d: (
+                f"Retrieved {len(d.get((
+                    'evaluations'
+                ), []))} evaluation(s), {len(d.get('comparisons', []))} comparison(s)."
+            ),
         )
     )
 
@@ -2102,7 +2409,10 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_strategy_evaluation",
             category="evaluation",
-            description="Retrieve persisted evaluation metrics (win rate, expectancy, PF, max DD, Sharpe, Sortino, Calmar, costs, slippage, unavailable metrics).",
+            description=(
+                "Retrieve persisted evaluation metrics (win rate, expectancy, PF, max DD, Sharpe, "
+                "Sortino, Calmar, costs, slippage, unavailable metrics)."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=GetEvaluationInput,
             output_model=GetEvaluationOutput,
@@ -2115,7 +2425,10 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_robustness_report",
             category="evaluation",
-            description="Retrieve persisted Phase 11 robustness report (IS/OOS, walk-forward, overfitting/look-ahead checks, cost stress).",
+            description=(
+                "Retrieve persisted Phase 11 robustness report (IS/OOS, walk-forward, "
+                "overfitting/look-ahead checks, cost stress)."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=GetRobustnessInput,
             output_model=GetRobustnessOutput,
@@ -2128,13 +2441,20 @@ def build_default_tool_registry(
         RegisteredTool(
             name="run_robustness_check",
             category="evaluation",
-            description="Run Phase 11 chronological IS/OOS and optional walk-forward validation on real historical data for one built-in strategy.",
+            description=(
+                "Run Phase 11 chronological IS/OOS and optional walk-forward validation on real "
+                "historical data for one built-in strategy."
+            ),
             permission=ToolPermission.ANALYSIS,
             input_model=RunRobustnessInput,
             output_model=RunRobustnessOutput,
             handler=_handle_run_robustness,
             timeout_seconds=45.0,
-            summarizer=lambda d: f"Robustness {d.get('strategy_type')} on {d.get('symbol')}: verdict={d.get('verdict')}",
+            summarizer=lambda d: (
+                f"Robustness {d.get(
+                    'strategy_type'
+                )} on {d.get('symbol')}: verdict={d.get('verdict')}"
+            ),
         )
     )
 
@@ -2143,39 +2463,57 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_scanner_results",
             category="scanner",
-            description="Retrieve existing Phase 5 opportunity scanner candidates and rejected candidates filtered by market, strategy, symbol, or timeframe.",
+            description=(
+                "Retrieve existing Phase 5 opportunity scanner candidates and rejected candidates "
+                "filtered by market, strategy, symbol, or timeframe."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=ScannerResultsFilterInput,
             output_model=ScannerResultsOutput,
             handler=_handle_get_scanner_results,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"available={d.get('available')}, candidates={len(d.get('candidates', []))}",
+            summarizer=lambda d: (
+                f"available={d.get('available')}, candidates={len(d.get('candidates', []))}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="run_opportunity_scan",
             category="scanner",
-            description="Run a read-only closed-candle Phase 5 opportunity scan against the initialized runtime data provider.",
+            description=(
+                "Run a read-only closed-candle Phase 5 opportunity scan against the initialized "
+                "runtime data provider."
+            ),
             permission=ToolPermission.ANALYSIS,
             input_model=RunScannerInput,
             output_model=ScannerResultsOutput,
             handler=_handle_run_scanner,
             timeout_seconds=30.0,
-            summarizer=lambda d: f"Scan produced {len(d.get('candidates', []))} candidate(s), {len(d.get('rejected_candidates', []))} rejected.",
+            summarizer=lambda d: (
+                f"Scan produced {len(d.get('candidates', []))} candidate(s), {len(d.get((
+                    'rejected_candidates'
+                ), []))} rejected."
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="get_market_bars_summary",
             category="scanner",
-            description="Retrieve a read-only summary of recent closed OHLCV bars and source provenance for a symbol.",
+            description=(
+                "Retrieve a read-only summary of recent closed OHLCV bars and source provenance "
+                "for a symbol."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=MarketBarsSummaryInput,
             output_model=MarketBarsSummaryOutput,
             handler=_handle_market_bars_summary,
             timeout_seconds=20.0,
-            summarizer=lambda d: f"{d.get('symbol')} ({d.get('timeframe')}): {d.get('bar_count', 0)} bars from {d.get('data_source')}",
+            summarizer=lambda d: (
+                f"{d.get('symbol')} ({d.get('timeframe')}): {d.get('bar_count', 0)} bars from "
+                f"{d.get('data_source')}"
+            ),
         )
     )
 
@@ -2184,67 +2522,102 @@ def build_default_tool_registry(
         RegisteredTool(
             name="list_bot_configs",
             category="configuration",
-            description="Return redacted active runtime configuration and saved StrategyConfigStore bot/strategy configs.",
+            description=(
+                "Return redacted active runtime configuration and saved StrategyConfigStore "
+                "bot/strategy configs."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=BotConfigsOutput,
             handler=_handle_list_bot_configs,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"Retrieved active config + {len(d.get('saved_strategy_configs', []))} saved strategy config(s).",
+            summarizer=lambda d: (
+                f"Retrieved active config + {len(d.get((
+                    'saved_strategy_configs'
+                ), []))} saved strategy config(s)."
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="propose_strategy_config",
             category="configuration",
-            description="Validate a proposed strategy configuration against existing Phase 4 rules without applying or saving it.",
+            description=(
+                "Validate a proposed strategy configuration against existing Phase 4 rules without "
+                "applying or saving it."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=StrategyConfigChangeInput,
             output_model=ProposeStrategyConfigOutput,
             handler=_handle_propose_strategy_config,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"validation_passed={d.get('validation_passed')}, errors={len(d.get('errors', []))}",
+            summarizer=lambda d: (
+                f"validation_passed={d.get('validation_passed')}, errors={len(d.get('errors', []))}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="apply_strategy_config",
             category="configuration",
-            description="Persist a validated strategy configuration to StrategyConfigStore. ALWAYS requires explicit user confirmation.",
+            description=(
+                "Persist a validated strategy configuration to StrategyConfigStore. ALWAYS "
+                "requires explicit user confirmation."
+            ),
             permission=ToolPermission.CONFIG_CHANGE,
             input_model=StrategyConfigChangeInput,
             output_model=ApplyStrategyConfigOutput,
             handler=_handle_apply_strategy_config,
             timeout_seconds=10.0,
             requires_confirmation=True,
-            summarizer=lambda d: f"applied={d.get('applied')}, config_id={(d.get('saved_config') or {}).get('config_id')}",
+            summarizer=lambda d: (
+                f"applied={d.get('applied')}, config_id={(d.get(
+                    'saved_config'
+                ) or {}).get('config_id')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="propose_config_change",
             category="configuration",
-            description="Validate a proposed safe runtime configuration patch without mutating active config. Blocks secrets, risk, and execution/live-broker changes.",
+            description=(
+                "Validate a proposed safe runtime configuration patch without mutating active "
+                "config. Blocks secrets, risk, and execution/live-broker changes."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=ConfigPatchInput,
             output_model=ProposeConfigPatchOutput,
             handler=_handle_propose_config_patch,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"validation_passed={d.get('validation_passed')}, blocked={d.get('blocked_keys', [])}",
+            summarizer=lambda d: (
+                f"validation_passed={d.get(
+                    'validation_passed'
+                )}, blocked={d.get('blocked_keys', [])}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="apply_safe_config_change",
             category="configuration",
-            description="Apply a validated safe configuration patch to the IN-MEMORY session snapshot only (not persisted to disk; resets on restart; does not reload an initialized runtime loop). Blocks secrets, risk, execution, committee, command_center, and broker changes. ALWAYS requires explicit user confirmation.",
+            description=(
+                "Apply a validated safe configuration patch to the IN-MEMORY session snapshot only "
+                "(not persisted to disk; resets on restart; does not reload an initialized runtime "
+                "loop). Blocks secrets, risk, execution, committee, command_center, and broker "
+                "changes. ALWAYS requires explicit user confirmation."
+            ),
             permission=ToolPermission.CONFIG_CHANGE,
             input_model=ConfigPatchInput,
             output_model=ApplyConfigPatchOutput,
             handler=_handle_apply_config_patch,
             timeout_seconds=10.0,
             requires_confirmation=True,
-            summarizer=lambda d: f"Applied in-memory only (not persisted; resets on restart): {d.get('updated_sections', [])}",
+            summarizer=lambda d: (
+                f"Applied in-memory only (not persisted; resets on restart): {d.get((
+                    'updated_sections'
+                ), [])}"
+            ),
         )
     )
 
@@ -2253,53 +2626,81 @@ def build_default_tool_registry(
         RegisteredTool(
             name="get_paper_portfolio",
             category="paper_trading",
-            description="Retrieve authoritative paper-trading cash, equity, P&L, open positions, open orders, circuit breaker, and kill-switch status.",
+            description=(
+                "Retrieve authoritative paper-trading cash, equity, P&L, open positions, open "
+                "orders, circuit breaker, and kill-switch status."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=PaperPortfolioOutput,
             handler=_handle_get_paper_portfolio,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"equity={d.get('total_value')}, positions={d.get('num_positions')}, kill_switch={d.get('kill_switch_engaged')}",
+            summarizer=lambda d: (
+                f"equity={d.get('total_value')}, positions={d.get('num_positions')}, "
+                f"kill_switch={d.get('kill_switch_engaged')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="get_paper_orders_and_history",
             category="paper_trading",
-            description="Retrieve paper orders, pending manual approvals, executions/fills, closed trades, and recent paper audit records.",
+            description=(
+                "Retrieve paper orders, pending manual approvals, executions/fills, closed trades, "
+                "and recent paper audit records."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=PaperHistoryInput,
             output_model=PaperHistoryOutput,
             handler=_handle_get_paper_history,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"orders={len(d.get('orders', []))}, pending={len(d.get('pending_approvals', []))}, fills={len(d.get('executions', []))}",
+            summarizer=lambda d: (
+                f"orders={len(d.get('orders', []))}, pending={len(d.get((
+                    'pending_approvals'
+                ), []))}, fills={len(d.get('executions', []))}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="get_risk_decisions",
             category="paper_trading",
-            description="Retrieve persisted Phase 9 deterministic risk decisions and recent runtime risk assessments.",
+            description=(
+                "Retrieve persisted Phase 9 deterministic risk decisions and recent runtime risk "
+                "assessments."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=RiskDecisionsInput,
             output_model=RiskDecisionsOutput,
             handler=_handle_get_risk_decisions,
             timeout_seconds=10.0,
-            summarizer=lambda d: f"decisions={len(d.get('persisted_decisions', []))}, kill_switch={d.get('kill_switch_engaged')}",
+            summarizer=lambda d: (
+                f"decisions={len(d.get((
+                    'persisted_decisions'
+                ), []))}, kill_switch={d.get('kill_switch_engaged')}"
+            ),
         )
     )
     reg.register(
         RegisteredTool(
             name="prepare_paper_order_proposal",
             category="paper_trading",
-            description="Queue a paper-only order into PENDING_APPROVAL after deterministic risk and kill-switch checks. Requires explicit user confirmation and separate manual order approval. Never executes live orders or direct fills.",
+            description=(
+                "Queue a paper-only order into PENDING_APPROVAL after deterministic risk and "
+                "kill-switch checks. Requires explicit user confirmation and separate manual order "
+                "approval. Never executes live orders or direct fills."
+            ),
             permission=ToolPermission.PAPER_ACTION,
             input_model=PreparePaperOrderInput,
             output_model=PreparePaperOrderOutput,
             handler=_handle_prepare_paper_order,
             timeout_seconds=15.0,
             requires_confirmation=True,
-            summarizer=lambda d: f"Queued paper order {((d.get('order') or {}).get('order_id'))} with status={d.get('order_status')} (not executed).",
+            summarizer=lambda d: (
+                f"Queued paper order {((d.get('order') or {}).get('order_id'))} with status={d.get(
+                    'order_status'
+                )} (not executed)."
+            ),
         )
     )
 
@@ -2321,7 +2722,11 @@ def build_default_tool_registry(
         RegisteredTool(
             name="explain_committee_decision",
             category="committee",
-            description="Retrieve actual committee decisions, reviewer opinions, disagreements, escalation reasons, failed/skipped/deferred models, and correlated provider warnings without fabricating missing evidence.",
+            description=(
+                "Retrieve actual committee decisions, reviewer opinions, disagreements, escalation "
+                "reasons, failed/skipped/deferred models, and correlated provider warnings without "
+                "fabricating missing evidence."
+            ),
             permission=ToolPermission.READ_ONLY,
             input_model=ExplainCommitteeInput,
             output_model=ExplainCommitteeOutput,
@@ -2334,11 +2739,20 @@ def build_default_tool_registry(
     # Explicitly prohibited policy sentinels (visible in /command-center/tools, always DENIED)
     for blocked_name, blocked_desc in (
         ("execute_live_order", "PROHIBITED: Live broker order execution is permanently forbidden."),
-        ("execute_shell", "PROHIBITED: Arbitrary shell/command execution is permanently forbidden."),
+        (
+            "execute_shell",
+            "PROHIBITED: Arbitrary shell/command execution is permanently forbidden.",
+        ),
         ("run_python", "PROHIBITED: Arbitrary Python code execution is permanently forbidden."),
         ("execute_sql", "PROHIBITED: Arbitrary SQL query execution is permanently forbidden."),
-        ("filesystem_access", "PROHIBITED: Unrestricted filesystem access is permanently forbidden."),
-        ("unrestricted_http", "PROHIBITED: Unrestricted outbound HTTP requests are permanently forbidden."),
+        (
+            "filesystem_access",
+            "PROHIBITED: Unrestricted filesystem access is permanently forbidden.",
+        ),
+        (
+            "unrestricted_http",
+            "PROHIBITED: Unrestricted outbound HTTP requests are permanently forbidden.",
+        ),
     ):
         reg.register(
             RegisteredTool(

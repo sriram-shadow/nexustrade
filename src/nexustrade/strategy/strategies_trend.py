@@ -17,7 +17,9 @@ from nexustrade.strategy.base import (
 )
 
 
-def _validate_fast_slow(fast: int, slow: int, name_fast: str = "fast_period", name_slow: str = "slow_period") -> None:
+def _validate_fast_slow(
+    fast: int, slow: int, name_fast: str = "fast_period", name_slow: str = "slow_period"
+) -> None:
     if isinstance(fast, bool) or isinstance(slow, bool) or int(fast) < 1 or int(slow) < 2:
         raise ValueError(f"{name_fast} must be >= 1 and {name_slow} >= 2")
     if int(fast) >= int(slow):
@@ -91,8 +93,12 @@ class _MACrossoverBase(BaseStrategy):
 
         htf_dir: int | None = None
         if self._config.higher_timeframe is not None:
-            htf_fast = f"{self._ma_type}_{int(self.param('htf_fast_period', self.param('fast_period')))}"
-            htf_slow = f"{self._ma_type}_{int(self.param('htf_slow_period', self.param('slow_period')))}"
+            htf_fast = (
+                f"{self._ma_type}_{int(self.param('htf_fast_period', self.param('fast_period')))}"
+            )
+            htf_slow = f"{self._ma_type}_{int(self.param((
+                'htf_slow_period'
+            ), self.param('slow_period')))}"
             htf_dir = latest_htf_trend(higher_result, fast_col=htf_fast, slow_col=htf_slow)
             evidence["htf_trend"] = float(htf_dir) if htf_dir is not None else None
 
@@ -141,9 +147,19 @@ class _MACrossoverBase(BaseStrategy):
 
         if crossed_up:
             if htf_dir == -1 or (self._config.higher_timeframe is not None and htf_dir is None):
-                return self._hold_signal(bar, "Bullish cross blocked by HTF filter/warm-up", evidence)
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+                return self._hold_signal(
+                    bar, "Bullish cross blocked by HTF filter/warm-up", evidence
+                )
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -158,9 +174,19 @@ class _MACrossoverBase(BaseStrategy):
 
         if crossed_down:
             if htf_dir == 1 or (self._config.higher_timeframe is not None and htf_dir is None):
-                return self._hold_signal(bar, "Bearish cross blocked by HTF filter/warm-up", evidence)
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+                return self._hold_signal(
+                    bar, "Bearish cross blocked by HTF filter/warm-up", evidence
+                )
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -259,7 +285,12 @@ class MACDCrossoverStrategy(BaseStrategy):
         hist = primary_result.series["macd_histogram"]
         atr_val = primary_result.latest("atr")
 
-        if not (is_finite_num(m[-2]) and is_finite_num(sig[-2]) and is_finite_num(m[-1]) and is_finite_num(sig[-1])):
+        if not (
+            is_finite_num(m[-2])
+            and is_finite_num(sig[-2])
+            and is_finite_num(m[-1])
+            and is_finite_num(sig[-1])
+        ):
             return self._hold_signal(bar, "MACD warm-up incomplete")
 
         pm, ps = float(m[-2]), float(sig[-2])  # type: ignore[arg-type]
@@ -297,8 +328,16 @@ class MACDCrossoverStrategy(BaseStrategy):
         target_mult = float(self.param("target_atr_mult", 3.0))
 
         if cross_up and (not zero_filter or cm > 0.0):
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -311,8 +350,16 @@ class MACDCrossoverStrategy(BaseStrategy):
             )
 
         if cross_down and (not zero_filter or cm < 0.0):
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -338,7 +385,9 @@ class SupertrendStrategy(BaseStrategy):
         p = int(self.param("period", 10))
         return {
             self._config.primary_timeframe: (
-                IndicatorSpec("supertrend", {"period": p, "multiplier": float(self.param("multiplier", 3.0))}),
+                IndicatorSpec(
+                    "supertrend", {"period": p, "multiplier": float(self.param("multiplier", 3.0))}
+                ),
                 IndicatorSpec("atr", {"period": p}),
             )
         }
@@ -358,7 +407,9 @@ class SupertrendStrategy(BaseStrategy):
         st_dir = primary_result.series["supertrend_direction"]
         atr_val = primary_result.latest("atr")
 
-        if not (is_finite_num(st_dir[-2]) and is_finite_num(st_dir[-1]) and is_finite_num(st_line[-1])):
+        if not (
+            is_finite_num(st_dir[-2]) and is_finite_num(st_dir[-1]) and is_finite_num(st_line[-1])
+        ):
             return self._hold_signal(bar, "Supertrend warm-up incomplete")
 
         prev_d, curr_d = float(st_dir[-2]), float(st_dir[-1])  # type: ignore[arg-type]
@@ -389,7 +440,11 @@ class SupertrendStrategy(BaseStrategy):
 
         target_mult = float(self.param("target_atr_mult", 4.0))
         if prev_d < 0.0 and curr_d > 0.0:
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -403,7 +458,11 @@ class SupertrendStrategy(BaseStrategy):
             )
 
         if prev_d > 0.0 and curr_d < 0.0:
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,
@@ -437,7 +496,9 @@ class TrendFollowingStrategy(BaseStrategy):
         }
 
     def _validate_params(self) -> None:
-        _validate_fast_slow(int(self.param("ema_fast")), int(self.param("ema_slow")), "ema_fast", "ema_slow")
+        _validate_fast_slow(int(self.param(
+            "ema_fast"
+        )), int(self.param("ema_slow")), "ema_fast", "ema_slow")
 
     def required_indicators(self) -> dict[str, tuple[IndicatorSpec, ...]]:
         fast = int(self.param("ema_fast", 9))
@@ -550,8 +611,16 @@ class TrendFollowingStrategy(BaseStrategy):
         if bullish_aligned:
             if htf_dir == -1 or (self._config.higher_timeframe is not None and htf_dir is None):
                 return self._hold_signal(bar, "Long trend blocked by HTF filter", evidence)
-            sl = (bar.close - stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close + target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close - stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close + target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_LONG,
@@ -567,8 +636,16 @@ class TrendFollowingStrategy(BaseStrategy):
         if bearish_aligned:
             if htf_dir == 1 or (self._config.higher_timeframe is not None and htf_dir is None):
                 return self._hold_signal(bar, "Short trend blocked by HTF filter", evidence)
-            sl = (bar.close + stop_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
-            tp = (bar.close - target_mult * atr_val) if (is_finite_num(atr_val) and atr_val > 0) else None  # type: ignore[operator]
+            sl = (
+                (bar.close + stop_mult * atr_val)
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )  # type: ignore[operator]
+            tp = (
+                bar.close - target_mult * atr_val  # type: ignore[operator]
+                if (is_finite_num(atr_val) and atr_val > 0)
+                else None
+            )
             return self._make_signal(
                 bar,
                 StrategyAction.ENTRY_SHORT,

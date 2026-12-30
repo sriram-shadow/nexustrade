@@ -79,7 +79,10 @@ def classify_market_trend(
     ema_bear = close < ema9 and ema9 < ema21 and (ema50 is None or ema21 <= ema50 or close < ema50)
 
     if adx_val is not None and adx_val < adx_trend_threshold:
-        reasons.append(f"ADX(14)={adx_val:.1f} < {adx_trend_threshold:.1f} indicates range-bound/sideways structure")
+        reasons.append(
+            f"ADX(14)={adx_val:.1f} < {adx_trend_threshold:.1f} indicates range-bound/sideways "
+            "structure"
+        )
         trend = MarketTrend.SIDEWAYS
     elif ema_bull:
         reasons.append(f"Price ({close:.4f}) > EMA(9) ({ema9:.4f}) > EMA(21) ({ema21:.4f})")
@@ -96,7 +99,9 @@ def classify_market_trend(
             reasons.append(f"ADX(14)={adx_val:.1f} confirms directional strength")
         trend = MarketTrend.BEARISH
     else:
-        reasons.append(f"Mixed moving averages: close={close:.4f}, EMA(9)={ema9:.4f}, EMA(21)={ema21:.4f}")
+        reasons.append(
+            f"Mixed moving averages: close={close:.4f}, EMA(9)={ema9:.4f}, EMA(21)={ema21:.4f}"
+        )
         trend = MarketTrend.SIDEWAYS
 
     return TrendClassification(

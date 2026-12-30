@@ -54,17 +54,23 @@ _ROLE_INSTRUCTIONS: dict[CommitteeRole, str] = {
         "volatility traps, conflicting timeframes, and missing-data hazards."
     ),
     CommitteeRole.MARKET_ANALYST: (
-        "AI 1 — Market Analyst: Analyse primary trend, market structure, momentum, indicator readings, "
-        "multi-timeframe alignment, and objective entry/invalidation evidence from closed candles only."
+        "AI 1 — Market Analyst: Analyse primary trend, market structure, momentum, indicator "
+        "readings, "
+        "multi-timeframe alignment, and objective entry/invalidation evidence from closed candles "
+        "only."
     ),
     CommitteeRole.INDEPENDENT_CRITIC: (
-        "AI 2 — Independent Critic: Do NOT repeat the bull/base case. Focus strictly on counter-trend "
-        "evidence, conflicting indicators/timeframes, false breakouts, misleading setups, and concrete "
+        "AI 2 — Independent Critic: Do NOT repeat the bull/base case. Focus strictly on "
+        "counter-trend "
+        "evidence, conflicting indicators/timeframes, false breakouts, misleading setups, and "
+        "concrete "
         "reasons the proposed trade might fail."
     ),
     CommitteeRole.RISK_REVIEWER: (
-        "AI 3 — Risk Reviewer: Audit position sizing, exposure, stop-loss and take-profit validity, "
-        "risk/reward ratio, available capital, and any limit violations. Your suggestions are strictly "
+        "AI 3 — Risk Reviewer: Audit position sizing, exposure, stop-loss and take-profit "
+        "validity, "
+        "risk/reward ratio, available capital, and any limit violations. Your suggestions are "
+        "strictly "
         "advisory — the deterministic risk engine remains authoritative."
     ),
     CommitteeRole.DECISION_REVIEWER: (
@@ -223,7 +229,9 @@ def build_evidence_packet(
             max_stale_age_seconds=analyzer.config.max_stale_age_seconds,
         )
         if rej is not None or closed is None:
-            missing_fields.append(f"timeframe:{tf}:{rej.reason_code.value if rej else 'unavailable'}")
+            missing_fields.append(f"timeframe:{tf}:{rej.reason_code.value if rej else (
+                'unavailable'
+            )}")
             continue
         closed_by_tf[tf] = closed
         candle_payload[tf] = [
@@ -310,7 +318,9 @@ def render_committee_prompt(
                 member.agent_name,
                 symbol=evidence.symbol,
                 market=evidence.market,
-                current_price=evidence.current_price if evidence.current_price is not None else "N/A",
+                current_price=evidence.current_price
+                if evidence.current_price is not None
+                else "N/A",
                 technicals=first_tech,
                 fundamentals=evidence.fundamentals,
                 news=[],
@@ -354,8 +364,10 @@ def render_committee_prompt(
         f"Committee Role: {member.role.value} (Agent: {member.agent_name})\n"
         f"Role Directive: {role_focus}\n"
         "STRICT RULES:\n"
-        "1. Rely ONLY on the JSON evidence below. Do not fabricate fundamentals, news, or price history.\n"
-        "2. If price history is missing/insufficient or critical data is absent, return verdict 'INSUFFICIENT_DATA'.\n"
+        "1. Rely ONLY on the JSON evidence below. Do not fabricate fundamentals, news, or price "
+        "history.\n"
+        "2. If price history is missing/insufficient or critical data is absent, return verdict "
+        "'INSUFFICIENT_DATA'.\n"
         "3. This analysis is strictly advisory; deterministic risk controls have final veto.\n"
         f"{prior_block}"
         f"Evidence JSON: {evidence_json}\n"
@@ -416,7 +428,8 @@ def aggregate_opinions(
         )
     elif len(unique_verdicts) > 1:
         disagree_parts.append(
-            f"Split verdicts: BUY={buy_votes}, SELL={sell_votes}, HOLD={hold_votes}, INSUFFICIENT={insuff_votes}"
+            f"Split verdicts: BUY={buy_votes}, SELL={sell_votes}, HOLD={hold_votes}, "
+            f"INSUFFICIENT={insuff_votes}"
         )
     if failed_agents:
         disagree_parts.append(f"Non-responding/failed agents excluded: {failed_agents}")
@@ -425,7 +438,12 @@ def aggregate_opinions(
         (
             op
             for op in valid_opinions
-            if op.role in {CommitteeRole.RISK_CHALLENGE, CommitteeRole.RISK_REVIEWER, CommitteeRole.INDEPENDENT_CRITIC}
+            if op.role
+            in {
+                CommitteeRole.RISK_CHALLENGE,
+                CommitteeRole.RISK_REVIEWER,
+                CommitteeRole.INDEPENDENT_CRITIC,
+            }
             and op.verdict == CommitteeVerdict.HOLD
         ),
         None,
@@ -448,16 +466,20 @@ def aggregate_opinions(
         if op.verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL}
         and (op.upstream_provider or op.provider).strip()
     ]
-    if len(directional_upstreams) >= 2 and len(set(directional_upstreams)) < len(directional_upstreams):
+    if len(directional_upstreams) >= 2 and len(set(directional_upstreams)) < len(
+        directional_upstreams
+    ):
         correlated_warning = (
             "Multiple directional confirmations share the same upstream provider "
-            f"({sorted(set(directional_upstreams))}); not counted as independent provider confirmations."
+            f"({sorted(set(directional_upstreams))}); not counted as independent provider "
+            "confirmations."
         )
     deferred_models = sorted(
         {
             f"{op.provider}/{op.model}"
             for op in opinions
-            if op.deferred_reason is not None or op.status in {AgentCallStatus.RATE_LIMITED, AgentCallStatus.COOLDOWN_SKIPPED}
+            if op.deferred_reason is not None
+            or op.status in {AgentCallStatus.RATE_LIMITED, AgentCallStatus.COOLDOWN_SKIPPED}
         }
     )
     effective_min_valid = (
@@ -474,7 +496,11 @@ def aggregate_opinions(
     ):
         final_verdict = CommitteeVerdict.INSUFFICIENT_DATA
         avg_conf = (
-            sum(op.confidence or 0.0 for op in valid_opinions if op.verdict == CommitteeVerdict.INSUFFICIENT_DATA)
+            sum(
+                op.confidence or 0.0
+                for op in valid_opinions
+                if op.verdict == CommitteeVerdict.INSUFFICIENT_DATA
+            )
             / max(insuff_count, 1)
             if insuff_count
             else 0.0
@@ -490,15 +516,28 @@ def aggregate_opinions(
         final_verdict = CommitteeVerdict.HOLD
         avg_conf = 0.0
         consensus_ratio = 0.0
-        summary = f"No directional consensus due to BUY ({buy_votes}) vs SELL ({sell_votes}) opposition."
+        summary = (
+            f"No directional consensus due to BUY ({buy_votes}) vs SELL ({sell_votes}) opposition."
+        )
     else:
         non_insuff = [
             op for op in valid_opinions if op.verdict != CommitteeVerdict.INSUFFICIENT_DATA
         ]
-        buy_w = sum(weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0) for op in non_insuff if op.verdict == CommitteeVerdict.BUY)
-        sell_w = sum(weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0) for op in non_insuff if op.verdict == CommitteeVerdict.SELL)
-        hold_w = sum(weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0) for op in non_insuff if op.verdict == CommitteeVerdict.HOLD)
-        total_w = sum(weight_map.get(op.agent_name, 1.0) for op in valid_opinions)
+        buy_w = sum(
+            weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0)
+            for op in non_insuff
+            if op.verdict == CommitteeVerdict.BUY
+        )
+        sell_w = sum(
+            weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0)
+            for op in non_insuff
+            if op.verdict == CommitteeVerdict.SELL
+        )
+        hold_w = sum(
+            weight_map.get(op.agent_name, 1.0) * (op.confidence or 0.0)
+            for op in non_insuff
+            if op.verdict == CommitteeVerdict.HOLD
+        )
 
         if len(buy_votes) > len(hold_votes) + insuff_count and buy_w > hold_w:
             cand_verdict = CommitteeVerdict.BUY
@@ -529,22 +568,32 @@ def aggregate_opinions(
             )
             else 1.0
         )
-        adj_conf = round(min(1.0, max(0.0, raw_conf * participation_factor * agreement_factor * risk_penalty)), 4)
+        adj_conf = round(
+            min(1.0, max(0.0, raw_conf * participation_factor * agreement_factor * risk_penalty)), 4
+        )
 
-        if cand_verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL} and adj_conf < config.min_confidence:
+        if (
+            cand_verdict in {CommitteeVerdict.BUY, CommitteeVerdict.SELL}
+            and adj_conf < config.min_confidence
+        ):
             final_verdict = CommitteeVerdict.HOLD
             avg_conf = adj_conf
             consensus_ratio = agreement_factor
             disagree_parts.append(
-                f"Weighted adjusted confidence {adj_conf:.2f} < min_confidence {config.min_confidence:.2f}"
+                f"Weighted adjusted confidence {adj_conf:.2f} < min_confidence "
+                f"{config.min_confidence:.2f}"
             )
-            summary = f"Directional lean ({cand_verdict.value}) downgraded to HOLD due to low confidence/consensus."
+            summary = (
+                f"Directional lean ({cand_verdict.value}) downgraded to HOLD due to low "
+                "confidence/consensus."
+            )
         else:
             final_verdict = cand_verdict
             avg_conf = adj_conf
             consensus_ratio = round(agree_count / max(len(opinions), 1), 4)
             summary = (
-                f"Committee verdict {final_verdict.value} ({agree_count}/{valid_count} valid votes agree, "
+                f"Committee verdict {final_verdict.value} ({agree_count}/{valid_count} valid votes "
+                "agree, "
                 f"failed={failed_count}, evidence={evidence.evidence_quality})."
             )
 
@@ -553,7 +602,10 @@ def aggregate_opinions(
             "case_id": evidence.case_id,
             "symbol": evidence.symbol,
             "verdict": final_verdict.value,
-            "opinions": [(o.agent_name, o.status.value, o.verdict.value if o.verdict else None) for o in opinions],
+            "opinions": [
+                (o.agent_name, o.status.value, o.verdict.value if o.verdict else None)
+                for o in opinions
+            ],
         },
         sort_keys=True,
     )
@@ -577,7 +629,9 @@ def aggregate_opinions(
         insufficient_votes=insuff_votes,
         failed_agents=failed_agents,
         disagreement_detected=disagreement_detected,
-        disagreement_summary=" | ".join(disagree_parts) if disagree_parts else "Full valid agreement",
+        disagreement_summary=" | ".join(disagree_parts)
+        if disagree_parts
+        else "Full valid agreement",
         evidence_quality=evidence.evidence_quality,
         review_mode=review_mode,  # type: ignore[arg-type]
         escalated=escalated,
@@ -586,7 +640,9 @@ def aggregate_opinions(
         independent_provider_count=len(distinct_upstreams),
         correlated_provider_warning=correlated_warning,
         deferred_models=deferred_models,
-        invoked_agents=list(invoked_agents) if invoked_agents is not None else [o.agent_name for o in opinions],
+        invoked_agents=list(invoked_agents)
+        if invoked_agents is not None
+        else [o.agent_name for o in opinions],
         skipped_agents=list(skipped_agents or []),
         opinions=list(opinions),
         summary_reasoning=summary,
@@ -723,7 +779,9 @@ class AICommittee:
                     "agent_overrides": call_overrides or None,
                     # Role-level fallback is handled explicitly below so we preserve
                     # exact provider/model identity and never double-count votes.
-                    "allow_fallback": False if member.fallback_model else self._config.allow_fallback,
+                    "allow_fallback": False
+                    if member.fallback_model
+                    else self._config.allow_fallback,
                     "response_format": {"type": "json_object"},
                 }
                 if provider:
@@ -781,10 +839,19 @@ class AICommittee:
                         if tot is None and isinstance(inp, int) and isinstance(out_t, int):
                             tot = inp + out_t
                         usage = TokenUsage(
-                            input_tokens=inp if isinstance(inp, int) and not isinstance(inp, bool) else None,
-                            output_tokens=out_t if isinstance(out_t, int) and not isinstance(out_t, bool) else None,
-                            total_tokens=tot if isinstance(tot, int) and not isinstance(tot, bool) else None,
-                            usage_available=any(isinstance(x, int) and not isinstance(x, bool) for x in (inp, out_t, tot)),
+                            input_tokens=inp
+                            if isinstance(inp, int) and not isinstance(inp, bool)
+                            else None,
+                            output_tokens=out_t
+                            if isinstance(out_t, int) and not isinstance(out_t, bool)
+                            else None,
+                            total_tokens=tot
+                            if isinstance(tot, int) and not isinstance(tot, bool)
+                            else None,
+                            usage_available=any(
+                                isinstance(x, int) and not isinstance(x, bool)
+                                for x in (inp, out_t, tot)
+                            ),
                         )
                     else:
                         usage = TokenUsage(usage_available=False)
@@ -795,9 +862,16 @@ class AICommittee:
                     usage = TokenUsage(usage_available=False)
 
                 try:
-                    verdict, conf, evidence_list, counter_list, risks, invalidations, missing_list, reasoning = (
-                        parse_structured_opinion_extended(content)
-                    )
+                    (
+                        verdict,
+                        conf,
+                        evidence_list,
+                        counter_list,
+                        risks,
+                        invalidations,
+                        missing_list,
+                        reasoning,
+                    ) = parse_structured_opinion_extended(content)
                 except Exception as parse_exc:
                     last_status = AgentCallStatus.MALFORMED_OUTPUT
                     last_error = f"Structured response invalid: {parse_exc}"
@@ -847,7 +921,10 @@ class AICommittee:
                 last_error = str(exc)[:400] or type(exc).__name__
                 retry_after = (
                     extract_retry_after_seconds(exc)
-                    if (self._config.respect_retry_after and last_status == AgentCallStatus.RATE_LIMITED)
+                    if (
+                        self._config.respect_retry_after
+                        and last_status == AgentCallStatus.RATE_LIMITED
+                    )
                     else None
                 )
                 self._tracker.record_failure(
@@ -963,7 +1040,9 @@ class AICommittee:
         """Decide deterministically whether Stage 2 reviewers must be invoked."""
         reasons: list[str] = []
         valid = [
-            op for op in stage1_opinions if op.status == AgentCallStatus.SUCCEEDED and op.verdict is not None
+            op
+            for op in stage1_opinions
+            if op.status == AgentCallStatus.SUCCEEDED and op.verdict is not None
         ]
         if len(valid) < len(stage1_opinions):
             reasons.append("stage1_reviewer_failed_or_missing")

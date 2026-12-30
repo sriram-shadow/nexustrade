@@ -8,7 +8,6 @@ orchestrated orders.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,7 +15,6 @@ from pydantic import BaseModel, Field
 
 from nexustrade.paper_trading import PaperOrderStatus
 from nexustrade.runtime.paper_loop import get_running_loop, submit_manual_order
-from nexustrade.runtime.state import get_runtime_state
 from nexustrade.web.api.paper_trading import _paper_engine
 from nexustrade.web.auth import get_authenticated_identity, require_api_auth
 

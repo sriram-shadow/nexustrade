@@ -149,7 +149,9 @@ async def health_freellmapi() -> dict[str, Any]:
     try:
         fast = _configured_fast_model()
     except Exception as exc:
-        return {"status": "provider_unavailable", "error": f"Could not load config: {type(exc).__name__}"}
+        return {"status": (
+            "provider_unavailable"
+        ), "error": f"Could not load config: {type(exc).__name__}"}
 
     if not is_freellmapi_url(fast.base_url):
         return {
@@ -200,7 +202,15 @@ async def health_providers() -> dict[str, Any]:
             try:
                 caps = cap_fn()
                 if isinstance(caps, dict):
-                    for k in ("feed", "feed_coverage", "feed_entitled", "configured", "historical_bars", "latest_quotes", "live_streaming"):
+                    for k in (
+                        "feed",
+                        "feed_coverage",
+                        "feed_entitled",
+                        "configured",
+                        "historical_bars",
+                        "latest_quotes",
+                        "live_streaming",
+                    ):
                         if k in caps:
                             enriched[k] = caps[k]
             except Exception:
@@ -258,7 +268,9 @@ async def health_brokers() -> dict[str, Any]:
         if callable(snap_fn):
             snap = snap_fn()
             snap["enabled"] = True
-            snap["registered"] = bname in getattr(getattr(loop, "execution_engine", None), "brokers", {})
+            snap["registered"] = bname in getattr(getattr(loop, (
+                "execution_engine"
+            ), None), "brokers", {})
             snap["authoritative"] = False
             brokers[bname] = snap
     return {

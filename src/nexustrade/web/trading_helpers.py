@@ -123,7 +123,9 @@ def extract_configured_watchlist(config_payload: Any) -> list[dict[str, str]]:
     """Extract configured watchlist instruments from GET /config response."""
     if not isinstance(config_payload, Mapping) or "_error" in config_payload:
         return []
-    root = config_payload.get("config") if isinstance(config_payload.get("config"), Mapping) else config_payload
+    root = config_payload.get(
+        "config"
+    ) if isinstance(config_payload.get("config"), Mapping) else config_payload
     markets = root.get("markets") if isinstance(root, Mapping) else None
     if not isinstance(markets, Mapping):
         return []
@@ -176,7 +178,17 @@ def parse_bars_to_ohlcv(
             c = safe_float(item.get("close"))
             v = safe_float(item.get("volume"))
             ts_raw = item.get("timestamp")
-            if None in (o, h, low, c) or o <= 0 or h <= 0 or low <= 0 or c <= 0 or not ts_raw:
+            if (
+                o is None
+                or h is None
+                or low is None
+                or c is None
+                or o <= 0
+                or h <= 0
+                or low <= 0
+                or c <= 0
+                or not ts_raw
+            ):
                 continue
             ts = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
             ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
@@ -683,7 +695,8 @@ def classify_system_state(
         return (
             "BACKEND UNREACHABLE",
             "red",
-            "FastAPI backend could not be reached. Start the API server or check NEXUSTRADE_API_URL.",
+            "FastAPI backend could not be reached. Start the API server or check "
+            "NEXUSTRADE_API_URL.",
         )
     if not isinstance(runtime_snap, Mapping) or "_error" in runtime_snap:
         return (
@@ -712,7 +725,8 @@ def classify_system_state(
     return (
         "RUNTIME STOPPED",
         "blue",
-        "Backend is healthy. Automated trading loop is stopped; charts and research remain available.",
+        "Backend is healthy. Automated trading loop is stopped; charts and research remain "
+        "available.",
     )
 
 
@@ -759,10 +773,18 @@ def compute_daily_pnl_series(
             df = pd.DataFrame(rows).groupby("day", as_index=False)["pnl"].sum().sort_values("day")
             df["cum_pnl"] = df["pnl"].cumsum()
             return df
-    if equity_df is not None and not equity_df.empty and {"timestamp", "equity"}.issubset(equity_df.columns):
+    if (
+        equity_df is not None
+        and not equity_df.empty
+        and {"timestamp", "equity"}.issubset(equity_df.columns)
+    ):
         work = equity_df.copy()
-        work["day"] = pd.to_datetime(work["timestamp"], utc=True, errors="coerce").dt.strftime("%Y-%m-%d")
-        daily = work.dropna(subset=["day"]).groupby("day", as_index=False)["equity"].last().sort_values("day")
+        work["day"] = pd.to_datetime(work["timestamp"], utc=True, errors="coerce").dt.strftime(
+            "%Y-%m-%d"
+        )
+        daily = work.dropna(subset=["day"]).groupby("day", as_index=False)[(
+            "equity"
+        )].last().sort_values("day")
         if len(daily) >= 2:
             daily["pnl"] = daily["equity"].diff().fillna(0.0)
             daily["cum_pnl"] = daily["pnl"].cumsum()
@@ -782,7 +804,13 @@ def compute_position_exposure(positions: Any) -> dict[str, Any]:
         px = safe_float(p.get("current_price")) or safe_float(p.get("avg_entry_price")) or 0.0
         notional = qty * px
         if notional > 0:
-            items.append({"symbol": str(p.get("symbol") or "UNKNOWN"), "notional": notional, "market": str(p.get("market") or "unknown")})
+            items.append(
+                {
+                    "symbol": str(p.get("symbol") or "UNKNOWN"),
+                    "notional": notional,
+                    "market": str(p.get("market") or "unknown"),
+                }
+            )
     gross = sum(i["notional"] for i in items)
     if gross <= 0:
         return {"gross_exposure": 0.0, "top_symbol": None, "top_weight_pct": None, "items": []}
@@ -819,11 +847,26 @@ def build_equity_drawdown_option(df_eq: pd.DataFrame) -> dict[str, Any]:
         ],
         "xAxis": [
             {"type": "category", "gridIndex": 0, "axisLabel": {"show": False}},
-            {"type": "category", "gridIndex": 1, "axisLabel": {"hideOverlap": True, "color": "#94A3B8", "fontSize": 10}},
+            {
+                "type": "category",
+                "gridIndex": 1,
+                "axisLabel": {"hideOverlap": True, "color": "#94A3B8", "fontSize": 10},
+            },
         ],
         "yAxis": [
-            {"scale": True, "gridIndex": 0, "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
-            {"scale": True, "gridIndex": 1, "splitNumber": 2, "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"}},
+            {
+                "scale": True,
+                "gridIndex": 0,
+                "splitLine": {"lineStyle": {"color": "#1E293B"}},
+                "axisLabel": {"color": "#94A3B8"},
+            },
+            {
+                "scale": True,
+                "gridIndex": 1,
+                "splitNumber": 2,
+                "splitLine": {"lineStyle": {"color": "#1E293B"}},
+                "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"},
+            },
         ],
         "dataZoom": [{"type": "inside", "xAxisIndex": [0, 1]}],
         "dataset": {"source": work[["label", "equity", "drawdown_pct"]]},
@@ -869,12 +912,34 @@ def build_daily_pnl_option(daily_df: pd.DataFrame) -> dict[str, Any]:
         "legend": {"top": 2, "textStyle": {"color": "#94A3B8", "fontSize": 11}},
         "grid": {"left": 58, "right": 20, "top": 32, "bottom": 28},
         "xAxis": {"type": "category", "axisLabel": {"color": "#94A3B8", "fontSize": 10}},
-        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
+        "yAxis": {
+            "type": "value",
+            "splitLine": {"lineStyle": {"color": "#1E293B"}},
+            "axisLabel": {"color": "#94A3B8"},
+        },
         "dataset": {"source": work[["day", "pos_pnl", "neg_pnl", "cum_pnl"]]},
         "series": [
-            {"name": "Gain", "type": "bar", "stack": "pnl", "encode": {"x": "day", "y": "pos_pnl"}, "itemStyle": {"color": "#10B981"}},
-            {"name": "Loss", "type": "bar", "stack": "pnl", "encode": {"x": "day", "y": "neg_pnl"}, "itemStyle": {"color": "#EF4444"}},
-            {"name": "Cumulative", "type": "line", "encode": {"x": "day", "y": "cum_pnl"}, "showSymbol": False, "lineStyle": {"color": "#60A5FA", "width": 2}},
+            {
+                "name": "Gain",
+                "type": "bar",
+                "stack": "pnl",
+                "encode": {"x": "day", "y": "pos_pnl"},
+                "itemStyle": {"color": "#10B981"},
+            },
+            {
+                "name": "Loss",
+                "type": "bar",
+                "stack": "pnl",
+                "encode": {"x": "day", "y": "neg_pnl"},
+                "itemStyle": {"color": "#EF4444"},
+            },
+            {
+                "name": "Cumulative",
+                "type": "line",
+                "encode": {"x": "day", "y": "cum_pnl"},
+                "showSymbol": False,
+                "lineStyle": {"color": "#60A5FA", "width": 2},
+            },
         ],
     }
 
@@ -897,7 +962,11 @@ def build_exposure_breakdown_option(positions: Any, cash: float | None = None) -
             "borderColor": "#2D3B52",
             "textStyle": {"color": "#E6EDF5"},
         },
-        "legend": {"bottom": 0, "type": "scroll", "textStyle": {"color": "#94A3B8", "fontSize": 11}},
+        "legend": {
+            "bottom": 0,
+            "type": "scroll",
+            "textStyle": {"color": "#94A3B8", "fontSize": 11},
+        },
         "series": [
             {
                 "name": "Allocation",
@@ -938,16 +1007,46 @@ def build_committee_votes_option(opinions: Sequence[Mapping[str, Any]]) -> dict[
     return {
         "animation": False,
         "backgroundColor": "transparent",
-        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "backgroundColor": "#111827", "borderColor": "#2D3B52", "textStyle": {"color": "#E6EDF5"}},
+        "tooltip": {
+            "trigger": "axis",
+            "axisPointer": {"type": "shadow"},
+            "backgroundColor": "#111827",
+            "borderColor": "#2D3B52",
+            "textStyle": {"color": "#E6EDF5"},
+        },
         "legend": {"top": 0, "textStyle": {"color": "#94A3B8", "fontSize": 11}},
         "grid": {"left": 180, "right": 24, "top": 28, "bottom": 24},
-        "xAxis": {"type": "value", "min": -100, "max": 100, "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"}, "splitLine": {"lineStyle": {"color": "#1E293B"}}},
+        "xAxis": {
+            "type": "value",
+            "min": -100,
+            "max": 100,
+            "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"},
+            "splitLine": {"lineStyle": {"color": "#1E293B"}},
+        },
         "yAxis": {"type": "category", "axisLabel": {"color": "#CBD5E1", "fontSize": 11}},
         "dataset": {"source": df},
         "series": [
-            {"name": "Bullish (BUY)", "type": "bar", "stack": "vote", "encode": {"x": "buy_conf", "y": "agent"}, "itemStyle": {"color": "#10B981"}},
-            {"name": "Bearish (SELL)", "type": "bar", "stack": "vote", "encode": {"x": "sell_conf", "y": "agent"}, "itemStyle": {"color": "#EF4444"}},
-            {"name": "Neutral (HOLD)", "type": "bar", "stack": "vote", "encode": {"x": "hold_conf", "y": "agent"}, "itemStyle": {"color": "#64748B"}},
+            {
+                "name": "Bullish (BUY)",
+                "type": "bar",
+                "stack": "vote",
+                "encode": {"x": "buy_conf", "y": "agent"},
+                "itemStyle": {"color": "#10B981"},
+            },
+            {
+                "name": "Bearish (SELL)",
+                "type": "bar",
+                "stack": "vote",
+                "encode": {"x": "sell_conf", "y": "agent"},
+                "itemStyle": {"color": "#EF4444"},
+            },
+            {
+                "name": "Neutral (HOLD)",
+                "type": "bar",
+                "stack": "vote",
+                "encode": {"x": "hold_conf", "y": "agent"},
+                "itemStyle": {"color": "#64748B"},
+            },
         ],
     }
 
@@ -976,14 +1075,35 @@ def build_trade_distribution_option(trades: Any) -> dict[str, Any]:
     return {
         "animation": False,
         "backgroundColor": "transparent",
-        "tooltip": {"trigger": "axis", "backgroundColor": "#111827", "borderColor": "#2D3B52", "textStyle": {"color": "#E6EDF5"}},
+        "tooltip": {
+            "trigger": "axis",
+            "backgroundColor": "#111827",
+            "borderColor": "#2D3B52",
+            "textStyle": {"color": "#E6EDF5"},
+        },
         "grid": {"left": 56, "right": 18, "top": 24, "bottom": 28},
         "xAxis": {"type": "category", "axisLabel": {"color": "#94A3B8", "fontSize": 10}},
-        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
+        "yAxis": {
+            "type": "value",
+            "splitLine": {"lineStyle": {"color": "#1E293B"}},
+            "axisLabel": {"color": "#94A3B8"},
+        },
         "dataset": {"source": df},
         "series": [
-            {"name": "Win P&L", "type": "bar", "stack": "t", "encode": {"x": "trade", "y": "win"}, "itemStyle": {"color": "#10B981"}},
-            {"name": "Loss P&L", "type": "bar", "stack": "t", "encode": {"x": "trade", "y": "loss"}, "itemStyle": {"color": "#EF4444"}},
+            {
+                "name": "Win P&L",
+                "type": "bar",
+                "stack": "t",
+                "encode": {"x": "trade", "y": "win"},
+                "itemStyle": {"color": "#10B981"},
+            },
+            {
+                "name": "Loss P&L",
+                "type": "bar",
+                "stack": "t",
+                "encode": {"x": "trade", "y": "loss"},
+                "itemStyle": {"color": "#EF4444"},
+            },
         ],
     }
 
@@ -1002,15 +1122,33 @@ def build_series_comparison_option(series_map: Mapping[str, Sequence[float]]) ->
     return {
         "animation": False,
         "backgroundColor": "transparent",
-        "tooltip": {"trigger": "axis", "backgroundColor": "#111827", "borderColor": "#2D3B52", "textStyle": {"color": "#E6EDF5"}},
+        "tooltip": {
+            "trigger": "axis",
+            "backgroundColor": "#111827",
+            "borderColor": "#2D3B52",
+            "textStyle": {"color": "#E6EDF5"},
+        },
         "legend": {"top": 2, "type": "scroll", "textStyle": {"color": "#94A3B8", "fontSize": 11}},
         "grid": {"left": 66, "right": 20, "top": 34, "bottom": 32},
-        "xAxis": {"type": "category", "axisLabel": {"hideOverlap": True, "color": "#94A3B8", "fontSize": 10}},
-        "yAxis": {"scale": True, "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
+        "xAxis": {
+            "type": "category",
+            "axisLabel": {"hideOverlap": True, "color": "#94A3B8", "fontSize": 10},
+        },
+        "yAxis": {
+            "scale": True,
+            "splitLine": {"lineStyle": {"color": "#1E293B"}},
+            "axisLabel": {"color": "#94A3B8"},
+        },
         "dataZoom": [{"type": "inside"}],
         "dataset": {"source": df},
         "series": [
-            {"name": name, "type": "line", "encode": {"x": "step", "y": name}, "showSymbol": False, "lineStyle": {"width": 2}}
+            {
+                "name": name,
+                "type": "line",
+                "encode": {"x": "step", "y": name},
+                "showSymbol": False,
+                "lineStyle": {"width": 2},
+            }
             for name in valid
         ],
     }
@@ -1063,7 +1201,16 @@ def filter_audit_records(
         if q:
             haystack = " ".join(
                 str(rec.get(k) or "")
-                for k in ("symbol", "event_type", "category", "detail", "message", "order_id", "source", "verdict")
+                for k in (
+                    "symbol",
+                    "event_type",
+                    "category",
+                    "detail",
+                    "message",
+                    "order_id",
+                    "source",
+                    "verdict",
+                )
             ).lower()
             if q not in haystack:
                 continue

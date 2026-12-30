@@ -95,10 +95,9 @@ def _build_channel(spec: dict[str, Any]) -> NotificationAdapter | None:
             return EmailNotifier(
                 smtp_host=host,
                 smtp_port=port,
-                username=user,
+                from_addr=sender,
+                to_addr=to,
                 password=pwd,
-                from_address=sender,
-                to_address=to,
             )
     except Exception:
         logger.exception("Failed to build notification channel for %s", spec)

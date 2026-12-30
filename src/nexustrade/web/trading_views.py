@@ -101,7 +101,9 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
         key="p13_mkt_filter",
     )
     filtered_watchlist = [
-        item for item in watchlist if not selected_markets or item["market_label"] in selected_markets
+        item
+        for item in watchlist
+        if not selected_markets or item["market_label"] in selected_markets
     ]
 
     with st.container(horizontal=True, vertical_alignment="bottom"):
@@ -145,7 +147,9 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
                     {
                         "Symbol": sym,
                         "Market": item["market_label"],
-                        "Last": format_optional_metric(quote.get("last"), kind="number", decimals=4),
+                        "Last": format_optional_metric(
+                            quote.get("last"), kind="number", decimals=4
+                        ),
                         "Bid": format_optional_metric(quote.get("bid"), kind="number", decimals=4),
                         "Ask": format_optional_metric(quote.get("ask"), kind="number", decimals=4),
                         "Volume": format_optional_metric(quote.get("volume"), kind="int"),
@@ -160,7 +164,9 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
 
     rows = st.session_state.get("p13_watchlist_rows", [])
     if rows:
-        st.caption(f"Last watchlist update: {st.session_state.get('p13_watchlist_updated_at', '—')}")
+        st.caption(f"Last watchlist update: {st.session_state.get((
+            'p13_watchlist_updated_at'
+        ), '—')}")
         df_wl = pd.DataFrame(rows)
         st.dataframe(
             df_wl,
@@ -261,7 +267,8 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
             st.metric("Data source", last_bar.source, border=True)
 
         st.markdown(
-            f"Feed status: {_status_badge(bar_status)} · Latest candle: `{last_bar.timestamp.isoformat()}`"
+            f"Feed status: {_status_badge(bar_status)} · Latest candle: "
+            f"`{last_bar.timestamp.isoformat()}`"
         )
 
         option = build_candlestick_option(
@@ -273,7 +280,10 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
         st.echarts_chart(
             option,
             height=460,
-            alt=f"Candlestick chart with volume and technical indicators for {selected_symbol} {timeframe}",
+            alt=(
+                f"Candlestick chart with volume and technical indicators for {selected_symbol} "
+                f"{timeframe}"
+            ),
         )
 
         if "RSI 14" in oscillators and "rsi_14" in df_chart.columns:
@@ -292,7 +302,9 @@ def render_market_overview(api_get: ApiGet, api_post: ApiPost) -> None:
 
         if "MACD" in oscillators and "macd" in df_chart.columns:
             st.caption("MACD")
-            macd_cols = [c for c in ("macd", "macd_signal", "macd_histogram") if c in df_chart.columns]
+            macd_cols = [c for c in ("macd", "macd_signal", (
+                "macd_histogram"
+            )) if c in df_chart.columns]
             macd_df = df_chart[["timestamp", *macd_cols]].dropna(how="all", subset=macd_cols).copy()
             macd_df["timestamp"] = pd.to_datetime(macd_df["timestamp"], utc=True)
             if not macd_df.empty:
@@ -375,7 +387,9 @@ def render_opportunity_scanner(api_get: ApiGet, api_post: ApiPost) -> None:
     with st.container(horizontal=True):
         st.metric("Qualified candidates", f"{len(candidates):,}", border=True)
         st.metric("Rejected setups", f"{len(rejected):,}", border=True)
-        st.metric("Symbols scanned", format_optional_metric(scan.get("symbols_scanned"), kind="int"), border=True)
+        st.metric((
+            "Symbols scanned"
+        ), format_optional_metric(scan.get("symbols_scanned"), kind="int"), border=True)
 
     if candidates:
         rows = [
@@ -403,7 +417,9 @@ def render_opportunity_scanner(api_get: ApiGet, api_post: ApiPost) -> None:
 
         st.subheader("Inspect opportunity")
         labels = [
-            f"#{i + 1} · {c.get('symbol')} {str(c.get('direction') or '').upper()} ({c.get('strategy_name') or c.get('strategy')} · {c.get('timeframe')})"
+            f"#{i + 1} · {c.get('symbol')} {str(c.get('direction') or '').upper()} ({c.get(
+                'strategy_name'
+            ) or c.get('strategy')} · {c.get('timeframe')})"
             for i, c in enumerate(candidates)
         ]
         idx = st.selectbox(
@@ -501,8 +517,14 @@ def render_ai_committee(api_get: ApiGet, api_post: ApiPost) -> None:
                 format_optional_metric(comm.get("confidence"), decimals=2),
                 border=True,
             )
-            st.metric("Valid agents", format_optional_metric(comm.get("valid_agent_count"), kind="int"), border=True)
-            st.metric("Failed agents", format_optional_metric(comm.get("failed_agent_count"), kind="int"), border=True)
+            st.metric(
+                "Valid agents",
+                format_optional_metric(comm.get("valid_agent_count"), kind="int"),
+                border=True,
+            )
+            st.metric("Failed agents", format_optional_metric(comm.get(
+                "failed_agent_count"
+            ), kind="int"), border=True)
 
         if comm.get("disagreement_detected"):
             st.warning(
@@ -521,11 +543,15 @@ def render_ai_committee(api_get: ApiGet, api_post: ApiPost) -> None:
             for idx, op in enumerate(opinions):
                 with cols[idx % len(cols)]:
                     with st.container(border=True):
-                        st.markdown(f"**{op.get('agent_name') or op.get('role') or f'Agent {idx + 1}'}**")
+                        st.markdown(f"**{op.get(
+                            'agent_name'
+                        ) or op.get('role') or f'Agent {idx + 1}'}**")
                         verdict = str(op.get("verdict") or "INSUFFICIENT_DATA")
                         st.markdown(f"Verdict: `{verdict}`")
                         st.caption(
-                            f"Confidence (self-assessed): {format_optional_metric(op.get('confidence'), decimals=2)}"
+                            f"Confidence (self-assessed): {format_optional_metric(op.get(
+                                'confidence'
+                            ), decimals=2)}"
                         )
                         provider = op.get("provider_used") or op.get("provider") or "unavailable"
                         model = op.get("model_used") or op.get("model") or "unavailable"
@@ -607,7 +633,14 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
         sym = c1.text_input("Symbol", value=str(staged.get("symbol") or "AAPL"))
         market = c2.selectbox(
             "Market",
-            options=["us_equity", "india_equity", "india_fno", "forex", "precious_metals", "crypto"],
+            options=[
+                "us_equity",
+                "india_equity",
+                "india_fno",
+                "forex",
+                "precious_metals",
+                "crypto",
+            ],
             index=0,
         )
         direction = c3.segmented_control(
@@ -621,9 +654,15 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
             index=3,
         )
         c5, c6, c7 = st.columns(3)
-        entry_px = c5.number_input("Entry price (0 = use latest close)", min_value=0.0, value=0.0, step=0.5)
-        stop_px = c6.number_input("Stop-loss price (0 = derive from structure)", min_value=0.0, value=0.0, step=0.5)
-        port_val = c7.number_input("Portfolio equity for sizing (0 = omit)", min_value=0.0, value=0.0, step=1000.0)
+        entry_px = c5.number_input(
+            "Entry price (0 = use latest close)", min_value=0.0, value=0.0, step=0.5
+        )
+        stop_px = c6.number_input(
+            "Stop-loss price (0 = derive from structure)", min_value=0.0, value=0.0, step=0.5
+        )
+        port_val = c7.number_input((
+            "Portfolio equity for sizing (0 = omit)"
+        ), min_value=0.0, value=0.0, step=1000.0)
         run_comm = st.checkbox("Include advisory 4-agent AI committee review", value=False)
         submit_val = st.form_submit_button(":material/verified: Validate setup", type="primary")
 
@@ -656,7 +695,9 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
         return
 
     plan_labels = [
-        f"{p.get('plan_id')} · {p.get('status')} · {p.get('direction')} {p.get('symbol')} ({p.get('timeframe')})"
+        f"{p.get('plan_id')} · {p.get('status')} · {p.get(
+            'direction'
+        )} {p.get('symbol')} ({p.get('timeframe')})"
         for p in plans
     ]
     selected_idx = st.selectbox(
@@ -680,10 +721,24 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
 
     with st.container(horizontal=True):
         st.metric("Entry", format_optional_metric(plan.get("entry_price"), decimals=4), border=True)
-        st.metric("Stop-loss", format_optional_metric(stop_info.get("stop_loss_price"), decimals=4), border=True)
-        st.metric("Quantity", format_optional_metric(sizing.get("estimated_quantity"), decimals=4), border=True)
-        st.metric("Capital required", format_optional_metric(sizing.get("estimated_notional"), kind="money"), border=True)
-        st.metric("Est. costs", format_optional_metric(cost_info.get("estimated_total_cost"), kind="money"), border=True)
+        st.metric(
+            "Stop-loss",
+            format_optional_metric(stop_info.get("stop_loss_price"), decimals=4),
+            border=True,
+        )
+        st.metric(
+            "Quantity",
+            format_optional_metric(sizing.get("estimated_quantity"), decimals=4),
+            border=True,
+        )
+        st.metric(
+            "Capital required",
+            format_optional_metric(sizing.get("estimated_notional"), kind="money"),
+            border=True,
+        )
+        st.metric("Est. costs", format_optional_metric(cost_info.get(
+            "estimated_total_cost"
+        ), kind="money"), border=True)
 
     targets = plan.get("targets") or []
     if targets:
@@ -694,8 +749,8 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
                         "Target": t.get("label"),
                         "Price": format_optional_metric(t.get("price"), decimals=4),
                         "Exit %": format_optional_metric(
-                            safe_float(t.get("partial_exit_pct")) * 100.0
-                            if safe_float(t.get("partial_exit_pct")) is not None
+                            exit_pct * 100.0
+                            if (exit_pct := safe_float(t.get("partial_exit_pct"))) is not None
                             else None,
                             kind="percent",
                         ),
@@ -722,9 +777,15 @@ def render_trade_setup(api_get: ApiGet, api_post: ApiPost) -> None:
         if warns:
             st.warning("; ".join(str(w) for w in warns), title="Warnings")
         if not cost_info.get("cost_data_available"):
-            st.caption("Cost data unavailable — costs are explicitly left unestimated rather than assumed zero.")
+            st.caption(
+                "Cost data unavailable — costs are explicitly left unestimated rather than assumed "
+                "zero."
+            )
 
-    if st.button(":material/shield: Evaluate Phase 9 portfolio risk", key=f"p13_eval_risk_{plan.get('plan_id')}"):
+    if st.button(
+        ":material/shield: Evaluate Phase 9 portfolio risk",
+        key=f"p13_eval_risk_{plan.get('plan_id')}",
+    ):
         r_dec = api_post("/risk/evaluate-plan", {"plan_id": plan.get("plan_id")})
         if not _render_api_error(r_dec, title="Phase 9 risk evaluation failed"):
             st.session_state["p13_last_risk_decision"] = r_dec
@@ -806,26 +867,40 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
     )
     with st.container(horizontal=True):
         st.metric("Cash", format_optional_metric(port.get("cash"), kind="money"), border=True)
-        st.metric("Total equity", format_optional_metric(port.get("total_value"), kind="money"), border=True)
+        st.metric(
+            "Total equity",
+            format_optional_metric(port.get("total_value"), kind="money"),
+            border=True,
+        )
         st.metric("Gross exposure", format_optional_metric(exposure, kind="money"), border=True)
-        st.metric("Daily P&L", format_optional_metric(port.get("daily_pnl"), kind="money"), border=True)
+        st.metric(
+            "Daily P&L", format_optional_metric(port.get("daily_pnl"), kind="money"), border=True
+        )
         st.metric(
             "Realized P&L",
-            format_optional_metric(perf.get("realized_pnl") if not _is_error(perf) else None, kind="money"),
+            format_optional_metric(
+                perf.get("realized_pnl") if not _is_error(perf) else None, kind="money"
+            ),
             border=True,
         )
         st.metric(
             "Unrealized P&L",
-            format_optional_metric(perf.get("unrealized_pnl") if not _is_error(perf) else None, kind="money"),
+            format_optional_metric(
+                perf.get("unrealized_pnl") if not _is_error(perf) else None, kind="money"
+            ),
             border=True,
         )
 
     if port.get("circuit_breaker_active"):
-        st.error("Circuit breaker is ACTIVE — new entry orders will be blocked.", title="Circuit breaker")
+        st.error((
+            "Circuit breaker is ACTIVE — new entry orders will be blocked."
+        ), title="Circuit breaker")
 
     # Quick operational actions (trusted provider ONLY — zero caller-supplied prices)
     with st.container(horizontal=True, vertical_alignment="bottom"):
-        proc_sym = st.text_input("Process trusted quote for symbol", value="AAPL", key="p13_proc_sym")
+        proc_sym = st.text_input((
+            "Process trusted quote for symbol"
+        ), value="AAPL", key="p13_proc_sym")
         if st.button(":material/sync: Process trusted quote", key="p13_proc_btn"):
             res = api_post("/paper-trading/process-quote", {"symbol": proc_sym.strip().upper()})
             if not _render_api_error(res, title="Quote processing failed"):
@@ -843,7 +918,9 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                     )
                 else:
                     st.error(
-                        f"Discrepancy: {rec.get('equity_discrepancy')} · Mismatches: {rec.get('order_fill_mismatches')}",
+                        f"Discrepancy: {rec.get('equity_discrepancy')} · Mismatches: {rec.get(
+                            'order_fill_mismatches'
+                        )}",
                         title="Reconciliation mismatch",
                     )
 
@@ -858,21 +935,27 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                     c1, c2, c3 = st.columns([4, 1, 1])
                     reapp = " · RE-APPROVAL REQUIRED" if order.get("reapproval_required") else ""
                     c1.markdown(
-                        f"**{str(order.get('side')).upper()} {order.get('remaining_qty')} {order.get('symbol')}** "
+                        f"**{str(order.get('side')).upper()} {order.get(
+                            'remaining_qty'
+                        )} {order.get('symbol')}** "
                         f"(`{order.get('order_type')}` · SL: `{order.get('stop_loss')}`){reapp}"
                     )
                     c1.caption(
                         f"Order `{oid}` · Plan: `{order.get('plan_id') or 'direct'}` · "
                         f"Risk decision: `{order.get('risk_decision_id') or '—'}`"
                     )
-                    if c2.button(":material/check_circle: Approve", key=f"p13_apr_{oid}", type="primary"):
+                    if c2.button(
+                        ":material/check_circle: Approve", key=f"p13_apr_{oid}", type="primary"
+                    ):
                         res = api_post(f"/paper-trading/orders/{oid}/approve", {})
                         if not _render_api_error(res, title="Approval blocked"):
                             st.success(
                                 f"Approved {oid} · status: {res.get('order', {}).get('status')}"
                             )
                     if c3.button(":material/cancel: Cancel", key=f"p13_can_{oid}"):
-                        res = api_post(f"/paper-trading/orders/{oid}/cancel", {"reason": "Cancelled from dashboard"})
+                        res = api_post(f"/paper-trading/orders/{oid}/cancel", {"reason": (
+                            "Cancelled from dashboard"
+                        )})
                         if not _render_api_error(res, title="Cancel failed"):
                             st.info(f"Cancelled {oid}.")
         else:
@@ -883,21 +966,34 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
         with st.form("p13_submit_paper_form"):
             c1, c2, c3, c4 = st.columns(4)
             s_sym = c1.text_input("Symbol", value="AAPL", key="p13_ord_sym")
-            s_side = c2.segmented_control("Side", options=["buy", "sell"], default="buy", key="p13_ord_side") or "buy"
-            s_type = c3.selectbox("Order type", ["market", "limit", "stop", "stop_limit"], key="p13_ord_type")
+            s_side = (
+                c2.segmented_control(
+                    "Side", options=["buy", "sell"], default="buy", key="p13_ord_side"
+                )
+                or "buy"
+            )
+            s_type = c3.selectbox(
+                "Order type", ["market", "limit", "stop", "stop_limit"], key="p13_ord_type"
+            )
             s_mkt = c4.selectbox(
-                "Market", ["us_equity", "india_equity", "india_fno", "forex", "precious_metals", "crypto"], key="p13_ord_mkt"
+                "Market",
+                ["us_equity", "india_equity", "india_fno", "forex", "precious_metals", "crypto"],
+                key="p13_ord_mkt",
             )
             c5, c6, c7, c8 = st.columns(4)
             s_qty = c5.number_input("Quantity (0 = risk-sized)", min_value=0.0, value=0.0, step=1.0)
-            s_ref = c6.number_input("Reference price (0 = omit)", min_value=0.0, value=0.0, step=0.5)
+            s_ref = c6.number_input((
+                "Reference price (0 = omit)"
+            ), min_value=0.0, value=0.0, step=0.5)
             s_lim = c7.number_input("Limit price (0 = omit)", min_value=0.0, value=0.0, step=0.5)
             s_stp = c8.number_input("Stop trigger (0 = omit)", min_value=0.0, value=0.0, step=0.5)
             c9, c10, c11 = st.columns(3)
             s_sl = c9.number_input("Protective stop-loss", min_value=0.0, value=0.0, step=0.5)
             s_tp = c10.number_input("Take-profit (optional)", min_value=0.0, value=0.0, step=0.5)
             s_plan = c11.text_input("Validated plan ID (optional)", value="")
-            submitted = st.form_submit_button(":material/send: Submit for manual approval", type="primary")
+            submitted = st.form_submit_button((
+                ":material/send: Submit for manual approval"
+            ), type="primary")
         if submitted:
             payload, err = build_paper_order_payload(
                 symbol=s_sym,
@@ -919,7 +1015,11 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                 if not _render_api_error(res, title="Order submission failed"):
                     st.info(
                         f"Order `{res.get('order_id')}` status: **{res.get('status')}**"
-                        + (f" — {res.get('rejection_reason')}" if res.get("rejection_reason") else "")
+                        + (
+                            f" — {res.get('rejection_reason')}"
+                            if res.get("rejection_reason")
+                            else ""
+                        )
                     )
 
     section = st.segmented_control(
@@ -946,8 +1046,12 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                             "Remaining": o.get("remaining_qty"),
                             "Avg fill": format_optional_metric(o.get("avg_fill_price"), decimals=4),
                             "Fees": format_optional_metric(o.get("total_fees"), kind="money"),
-                            "Slippage": format_optional_metric(o.get("total_slippage"), kind="money"),
-                            "Spread": format_optional_metric(o.get("total_spread_cost"), kind="money"),
+                            "Slippage": format_optional_metric(
+                                o.get("total_slippage"), kind="money"
+                            ),
+                            "Spread": format_optional_metric(
+                                o.get("total_spread_cost"), kind="money"
+                            ),
                             "Reason": o.get("rejection_reason") or o.get("cancel_reason") or "—",
                         }
                         for o in orders
@@ -969,11 +1073,19 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                             "Symbol": p.get("symbol"),
                             "Side": p.get("side"),
                             "Qty": p.get("quantity"),
-                            "Avg entry": format_optional_metric(p.get("avg_entry_price"), decimals=4),
+                            "Avg entry": format_optional_metric(
+                                p.get("avg_entry_price"), decimals=4
+                            ),
                             "Current": format_optional_metric(p.get("current_price"), decimals=4),
-                            "Unrealized P&L": format_optional_metric(p.get("unrealized_pnl"), kind="money"),
-                            "Realized P&L": format_optional_metric(p.get("realized_pnl"), kind="money"),
-                            "Costs": format_optional_metric(p.get("accumulated_costs"), kind="money"),
+                            "Unrealized P&L": format_optional_metric(
+                                p.get("unrealized_pnl"), kind="money"
+                            ),
+                            "Realized P&L": format_optional_metric(
+                                p.get("realized_pnl"), kind="money"
+                            ),
+                            "Costs": format_optional_metric(
+                                p.get("accumulated_costs"), kind="money"
+                            ),
                             "Stop": format_optional_metric(p.get("stop_loss"), decimals=4),
                             "Target": format_optional_metric(p.get("take_profit"), decimals=4),
                             "Source": p.get("provider_source") or "—",
@@ -1000,10 +1112,16 @@ def render_paper_trading(api_get: ApiGet, api_post: ApiPost) -> None:
                             "Side": e.get("side"),
                             "Qty": e.get("filled_qty"),
                             "Fill price": format_optional_metric(e.get("fill_price"), decimals=4),
-                            "Ref price": format_optional_metric(e.get("reference_price"), decimals=4),
+                            "Ref price": format_optional_metric(
+                                e.get("reference_price"), decimals=4
+                            ),
                             "Spread": format_optional_metric(e.get("spread_cost"), kind="money"),
-                            "Slippage": format_optional_metric(e.get("slippage_cost"), kind="money"),
-                            "Brokerage": format_optional_metric(e.get("brokerage_fee"), kind="money"),
+                            "Slippage": format_optional_metric(
+                                e.get("slippage_cost"), kind="money"
+                            ),
+                            "Brokerage": format_optional_metric(
+                                e.get("brokerage_fee"), kind="money"
+                            ),
                             "Exchange": format_optional_metric(e.get("exchange_fee"), kind="money"),
                             "Tax": format_optional_metric(e.get("tax_fee"), kind="money"),
                             "Latency (ms)": e.get("latency_ms"),
@@ -1065,20 +1183,60 @@ def render_performance_and_risk(api_get: ApiGet, api_post: ApiPost) -> None:
     risk = api_get("/risk")
     if not _render_api_error(perf, title="Performance summary unavailable"):
         with st.container(horizontal=True):
-            st.metric("Total return", format_optional_metric(perf.get("total_return_pct"), kind="percent"), border=True)
-            st.metric("Win rate", format_optional_metric(perf.get("win_rate_pct"), kind="percent"), border=True)
-            st.metric("Profit factor", format_optional_metric(perf.get("profit_factor"), decimals=2), border=True)
-            st.metric("Expectancy / trade", format_optional_metric(perf.get("expectancy_per_trade"), kind="money"), border=True)
-            st.metric("Total costs", format_optional_metric(perf.get("total_costs_paid"), kind="money"), border=True)
-            st.metric("Closed trades", format_optional_metric(perf.get("closed_trades"), kind="int"), border=True)
+            st.metric(
+                "Total return",
+                format_optional_metric(perf.get("total_return_pct"), kind="percent"),
+                border=True,
+            )
+            st.metric(
+                "Win rate",
+                format_optional_metric(perf.get("win_rate_pct"), kind="percent"),
+                border=True,
+            )
+            st.metric(
+                "Profit factor",
+                format_optional_metric(perf.get("profit_factor"), decimals=2),
+                border=True,
+            )
+            st.metric(
+                "Expectancy / trade",
+                format_optional_metric(perf.get("expectancy_per_trade"), kind="money"),
+                border=True,
+            )
+            st.metric(
+                "Total costs",
+                format_optional_metric(perf.get("total_costs_paid"), kind="money"),
+                border=True,
+            )
+            st.metric((
+                "Closed trades"
+            ), format_optional_metric(perf.get("closed_trades"), kind="int"), border=True)
 
         with st.container(horizontal=True):
-            st.metric("Avg win", format_optional_metric(perf.get("avg_win"), kind="money"), border=True)
-            st.metric("Avg loss", format_optional_metric(perf.get("avg_loss"), kind="money"), border=True)
-            st.metric("Brokerage", format_optional_metric(perf.get("total_brokerage_fees"), kind="money"), border=True)
-            st.metric("Slippage", format_optional_metric(perf.get("total_slippage_cost"), kind="money"), border=True)
-            st.metric("Spread", format_optional_metric(perf.get("total_spread_cost"), kind="money"), border=True)
-            st.metric("Provider errors", format_optional_metric(perf.get("provider_failures_count"), kind="int"), border=True)
+            st.metric(
+                "Avg win", format_optional_metric(perf.get("avg_win"), kind="money"), border=True
+            )
+            st.metric(
+                "Avg loss", format_optional_metric(perf.get("avg_loss"), kind="money"), border=True
+            )
+            st.metric(
+                "Brokerage",
+                format_optional_metric(perf.get("total_brokerage_fees"), kind="money"),
+                border=True,
+            )
+            st.metric(
+                "Slippage",
+                format_optional_metric(perf.get("total_slippage_cost"), kind="money"),
+                border=True,
+            )
+            st.metric(
+                "Spread",
+                format_optional_metric(perf.get("total_spread_cost"), kind="money"),
+                border=True,
+            )
+            st.metric("Provider errors", format_optional_metric(perf.get(
+                "provider_failures_count"
+            ), kind="int"), border=True)
 
     st.subheader("Equity curve & drawdown")
     equity_pts = api_get("/audit/equity", limit=2000)
@@ -1094,7 +1252,9 @@ def render_performance_and_risk(api_get: ApiGet, api_post: ApiPost) -> None:
         with c2:
             with st.container(border=True):
                 st.caption("Drawdown (%)")
-                st.area_chart(df_eq, x="timestamp", y="drawdown_pct", alt="Portfolio drawdown percentage")
+                st.area_chart(df_eq, x="timestamp", y="drawdown_pct", alt=(
+                    "Portfolio drawdown percentage"
+                ))
     else:
         st.info("No historical equity snapshots recorded yet.")
 
@@ -1173,10 +1333,14 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
     readiness = api_get("/runtime/readiness")
 
     with st.container(horizontal=True):
-        st.metric("API health", str(health.get("status") if not _is_error(health) else "unreachable"), border=True)
+        st.metric("API health", str(health.get("status") if not _is_error(health) else (
+            "unreachable"
+        )), border=True)
         services = health.get("services") if isinstance(health, dict) else {}
         st.metric("Redis", str((services or {}).get("redis", "unavailable")), border=True)
-        st.metric("LLM", str(llm_health.get("llm") if not _is_error(llm_health) else "unavailable"), border=True)
+        st.metric("LLM", str(llm_health.get("llm") if not _is_error(llm_health) else (
+            "unavailable"
+        )), border=True)
         st.metric(
             "Data providers",
             str(prov_health.get("status") if not _is_error(prov_health) else "unavailable"),
@@ -1186,7 +1350,11 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
     if isinstance(llm_health, dict) and llm_health.get("error"):
         st.warning(str(llm_health["error"]), title="LLM health notice")
 
-    if not _is_error(prov_health) and isinstance(prov_health.get("providers"), dict) and prov_health["providers"]:
+    if (
+        not _is_error(prov_health)
+        and isinstance(prov_health.get("providers"), dict)
+        and prov_health["providers"]
+    ):
         st.subheader("Market-data provider health")
         st.dataframe(
             pd.DataFrame(
@@ -1196,10 +1364,13 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
                         "Status": details.get("status", "unknown"),
                         "Feed": details.get("feed") or "—",
                         "Entitled": (
-                            "yes" if details.get("feed_entitled") is True
+                            "yes"
+                            if details.get("feed_entitled") is True
                             else ("no" if details.get("feed_entitled") is False else "—")
                         ),
-                        "Failures": details.get("consecutive_failures", details.get("failures", "—")),
+                        "Failures": details.get(
+                            "consecutive_failures", details.get("failures", "—")
+                        ),
                         "Cooldown until": details.get("cooldown_until") or "—",
                         "Last error": details.get("last_error") or "—",
                     }
@@ -1211,10 +1382,16 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
             alt="Registered market-data provider health status",
         )
 
-    if not _is_error(broker_health) and isinstance(broker_health.get("brokers"), dict) and broker_health["brokers"]:
+    if (
+        not _is_error(broker_health)
+        and isinstance(broker_health.get("brokers"), dict)
+        and broker_health["brokers"]
+    ):
         st.subheader("Broker & paper-account status")
         st.caption(
-            f"Authoritative internal ledger: {broker_health.get('authoritative_ledger', 'realistic_paper_engine')} "
+            f"Authoritative internal ledger: {broker_health.get('authoritative_ledger', (
+                'realistic_paper_engine'
+            ))} "
             "(paper-only, manual approval mandatory)"
         )
         st.dataframe(
@@ -1223,7 +1400,9 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
                     {
                         "Broker": name,
                         "Mode": "paper_only" if details.get("paper", True) else "blocked",
-                        "Authoritative": "yes" if details.get("authoritative") else "external_adapter",
+                        "Authoritative": "yes"
+                        if details.get("authoritative")
+                        else "external_adapter",
                         "Configured": "yes" if details.get("configured", True) else "no",
                         "Endpoint": details.get("endpoint") or "internal_sqlite",
                         "Last error": details.get("last_error") or "—",
@@ -1269,8 +1448,12 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
                     "source": "runtime",
                     "level": ev.get("level", "info"),
                     "event_type": ev.get("category"),
-                    "symbol": (ev.get("metadata") or {}).get("symbol") if isinstance(ev.get("metadata"), dict) else None,
-                    "order_id": (ev.get("metadata") or {}).get("order_id") if isinstance(ev.get("metadata"), dict) else None,
+                    "symbol": (ev.get("metadata") or {}).get("symbol")
+                    if isinstance(ev.get("metadata"), dict)
+                    else None,
+                    "order_id": (ev.get("metadata") or {}).get("order_id")
+                    if isinstance(ev.get("metadata"), dict)
+                    else None,
                     "detail": ev.get("message") or ev.get("detail"),
                 }
             )
@@ -1293,7 +1476,9 @@ def render_audit_and_status(api_get: ApiGet, api_post: ApiPost) -> None:
     c1, c2, c3 = st.columns([3, 1, 1])
     search_q = c1.text_input("Search symbol, event, order ID, or message", key="p13_audit_q")
     lvl_filter = c2.selectbox("Level", ["all", "info", "warn", "error"], key="p13_audit_lvl")
-    src_filter = c3.selectbox("Source", ["all", "paper_trading", "risk_engine", "runtime"], key="p13_audit_src")
+    src_filter = c3.selectbox("Source", ["all", (
+        "paper_trading"
+    ), "risk_engine", "runtime"], key="p13_audit_src")
 
     filtered = filter_audit_records(combined, query=search_q, level=lvl_filter, source=src_filter)
     filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
@@ -1336,7 +1521,9 @@ def render_strategy_lab(
     selected_type = st.selectbox(
         "Built-in strategy",
         options=sorted(by_type.keys()),
-        format_func=lambda k: f"{k} — {by_type[k].get('description') or by_type[k].get('class_name')}",
+        format_func=lambda k: (
+            f"{k} — {by_type[k].get('description') or by_type[k].get('class_name')}"
+        ),
         key="p16_strat_select",
     )
     meta = by_type[selected_type]
@@ -1364,17 +1551,29 @@ def render_strategy_lab(
             col = p_cols[idx % 3]
             ptype = (schema.get(pname) or {}).get("type", "string")
             if ptype == "boolean":
-                edited_params[pname] = col.checkbox(pname, value=bool(default_val), key=f"p16_p_{selected_type}_{pname}")
+                edited_params[pname] = col.checkbox(pname, value=bool(default_val), key=(
+                    f"p16_p_{selected_type}_{pname}"
+                ))
             elif ptype == "integer":
                 edited_params[pname] = int(
-                    col.number_input(pname, value=int(default_val), step=1, key=f"p16_p_{selected_type}_{pname}")
+                    col.number_input(
+                        pname, value=int(default_val), step=1, key=f"p16_p_{selected_type}_{pname}"
+                    )
                 )
             elif ptype == "number":
                 edited_params[pname] = float(
-                    col.number_input(pname, value=float(default_val), step=0.1, format="%.4f", key=f"p16_p_{selected_type}_{pname}")
+                    col.number_input(
+                        pname,
+                        value=float(default_val),
+                        step=0.1,
+                        format="%.4f",
+                        key=f"p16_p_{selected_type}_{pname}",
+                    )
                 )
             else:
-                edited_params[pname] = col.text_input(pname, value=str(default_val), key=f"p16_p_{selected_type}_{pname}")
+                edited_params[pname] = col.text_input(pname, value=str(default_val), key=(
+                    f"p16_p_{selected_type}_{pname}"
+                ))
 
         b1, b2, b3 = st.columns(3)
         btn_validate = b1.form_submit_button(":material/check: Validate parameters")
@@ -1382,12 +1581,16 @@ def render_strategy_lab(
         btn_save = b3.form_submit_button(":material/save: Save configuration", type="primary")
 
     if btn_validate:
-        v = api_post("/strategies/validate", {"strategy_type": selected_type, "params": edited_params})
+        v = api_post((
+            "/strategies/validate"
+        ), {"strategy_type": selected_type, "params": edited_params})
         if not _render_api_error(v, title="Validation failed"):
             if v.get("valid"):
                 st.success("Configuration is valid.", title="Valid")
             else:
-                st.error("; ".join(str(e) for e in (v.get("errors") or [])), title="Invalid parameters")
+                st.error("; ".join(str(e) for e in (v.get("errors") or [])), title=(
+                    "Invalid parameters"
+                ))
 
     if btn_export:
         exp = api_post(

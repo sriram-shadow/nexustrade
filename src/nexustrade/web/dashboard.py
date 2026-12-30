@@ -173,7 +173,12 @@ def _format_backtest_summary_cards(metrics: dict[str, Any]) -> list[tuple[str, s
         ("Sortino", _fmt_metric(metrics.get("sortino_ratio"))),
         ("Calmar", _fmt_metric(metrics.get("calmar_ratio"))),
         ("Max DD", _fmt_metric(metrics.get("max_drawdown_pct"), "%")),
-        ("Expectancy", _fmt_money(metrics.get("expectancy")) if metrics.get("expectancy") is not None else "N/A"),
+        (
+            "Expectancy",
+            _fmt_money(metrics.get("expectancy"))
+            if metrics.get("expectancy") is not None
+            else "N/A",
+        ),
         ("Profit Factor", _fmt_metric(metrics.get("profit_factor"))),
         ("Win rate", _fmt_metric(metrics.get("win_rate_pct"), "%", 1)),
         ("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0)))),
@@ -234,16 +239,56 @@ def _ws_command_center() -> None:
 
 
 WORKSPACES: dict[str, tuple[str, str, Callable[[], None]]] = {
-    "Trading Dashboard": (":material/dashboard:", "Portfolio, markets, opportunities & status", _ws_dashboard),
-    "AI Command Center": (":material/smart_toy:", "Operational Copilot, tools, confirmations & audit", _ws_command_center),
-    "Market Terminal": (":material/candlestick_chart:", "Interactive candlestick charts & indicators", _ws_market_terminal),
-    "Opportunity Scanner": (":material/radar:", "Closed-candle strategy screening & ranking", _ws_scanner),
-    "AI Committee": (":material/groups:", "Advisory 4-agent verdicts & reasoning traces", _ws_ai_committee),
-    "Strategy Lab": (":material/science:", "Backtesting, comparisons, OOS & walk-forward", _ws_strategy_lab),
-    "Trade Setup": (":material/fact_check:", "Entry, stop-loss, targets & risk preview", _ws_trade_setup),
-    "Paper Trading": (":material/receipt_long:", "Approvals, orders, positions & ledger", _ws_paper_trading),
-    "Performance & Risk": (":material/analytics:", "Equity, drawdown, exposure & kill switch", _ws_performance_risk),
-    "System Health": (":material/health_and_safety:", "Backend, runtime, providers, audit & config", _ws_system_health),
+    "Trading Dashboard": (
+        ":material/dashboard:",
+        "Portfolio, markets, opportunities & status",
+        _ws_dashboard,
+    ),
+    "AI Command Center": (
+        ":material/smart_toy:",
+        "Operational Copilot, tools, confirmations & audit",
+        _ws_command_center,
+    ),
+    "Market Terminal": (
+        ":material/candlestick_chart:",
+        "Interactive candlestick charts & indicators",
+        _ws_market_terminal,
+    ),
+    "Opportunity Scanner": (
+        ":material/radar:",
+        "Closed-candle strategy screening & ranking",
+        _ws_scanner,
+    ),
+    "AI Committee": (
+        ":material/groups:",
+        "Advisory 4-agent verdicts & reasoning traces",
+        _ws_ai_committee,
+    ),
+    "Strategy Lab": (
+        ":material/science:",
+        "Backtesting, comparisons, OOS & walk-forward",
+        _ws_strategy_lab,
+    ),
+    "Trade Setup": (
+        ":material/fact_check:",
+        "Entry, stop-loss, targets & risk preview",
+        _ws_trade_setup,
+    ),
+    "Paper Trading": (
+        ":material/receipt_long:",
+        "Approvals, orders, positions & ledger",
+        _ws_paper_trading,
+    ),
+    "Performance & Risk": (
+        ":material/analytics:",
+        "Equity, drawdown, exposure & kill switch",
+        _ws_performance_risk,
+    ),
+    "System Health": (
+        ":material/health_and_safety:",
+        "Backend, runtime, providers, audit & config",
+        _ws_system_health,
+    ),
 }
 
 # Backward-compatible alias dictionary referenced by existing unit tests.
@@ -392,7 +437,9 @@ def _top_bar(page: str, health: Any, snap: Any, port: Any) -> None:
                 text_alignment="right",
             )
         with c3:
-            if st.button(":material/refresh:", key="top_refresh", help="Refresh workspace", width="stretch"):
+            if st.button(
+                ":material/refresh:", key="top_refresh", help="Refresh workspace", width="stretch"
+            ):
                 st.rerun()
 
 

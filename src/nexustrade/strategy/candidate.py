@@ -124,7 +124,7 @@ class StrategyCandidate:
         return data
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "StrategyCandidate":
+    def from_dict(cls, raw: dict[str, Any]) -> StrategyCandidate:
         data = dict(raw)
         data["symbols"] = tuple(data["symbols"])
         data["entry_rules"] = tuple(data["entry_rules"])

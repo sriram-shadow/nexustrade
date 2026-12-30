@@ -52,7 +52,11 @@ def classify_call_exception(exc: Exception) -> AgentCallStatus:
 
 
 def is_retryable_status(status: AgentCallStatus) -> bool:
-    return status in {AgentCallStatus.RATE_LIMITED, AgentCallStatus.TIMEOUT, AgentCallStatus.PROVIDER_ERROR}
+    return status in {
+        AgentCallStatus.RATE_LIMITED,
+        AgentCallStatus.TIMEOUT,
+        AgentCallStatus.PROVIDER_ERROR,
+    }
 
 
 @dataclass

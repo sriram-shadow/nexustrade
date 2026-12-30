@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
 from collections import defaultdict
 from collections.abc import Iterable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -107,7 +107,10 @@ def resample_ohlcv(
     source_tf = next(iter(timeframes))
     calendar_aggregation = source_tf == "1d" and target_timeframe in {"1w", "1M"}
     if source_tf not in _FIXED_SECONDS and not calendar_aggregation:
-        raise ValueError("Resampling source must be intraday, except daily bars may be aggregated weekly or monthly")
+        raise ValueError(
+            "Resampling source must be intraday, except daily bars may be aggregated weekly or "
+            "monthly"
+        )
     if target_timeframe in _FIXED_SECONDS:
         if _FIXED_SECONDS[target_timeframe] <= _FIXED_SECONDS[source_tf]:
             raise ValueError("Target timeframe must be larger than source timeframe")

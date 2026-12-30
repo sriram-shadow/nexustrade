@@ -11,7 +11,6 @@ Contains zero mock/placeholder data and preserves every safety boundary:
 
 from __future__ import annotations
 
-import json
 import os
 from collections import Counter
 from collections.abc import Callable
@@ -229,9 +228,15 @@ def _render_backtest_metrics_panel(result: dict[str, Any], *, title_prefix: str 
         st.markdown(f"**{title_prefix}**")
 
     with st.container(horizontal=True):
-        st.metric("Total return", _fmt_metric_plain(metrics.get("total_return_pct"), "%"), border=True)
-        st.metric("Annualized", _fmt_metric_plain(metrics.get("annualized_return_pct"), "%"), border=True)
-        st.metric("Max drawdown", _fmt_metric_plain(metrics.get("max_drawdown_pct"), "%"), border=True)
+        st.metric(
+            "Total return", _fmt_metric_plain(metrics.get("total_return_pct"), "%"), border=True
+        )
+        st.metric(
+            "Annualized", _fmt_metric_plain(metrics.get("annualized_return_pct"), "%"), border=True
+        )
+        st.metric("Max drawdown", _fmt_metric_plain(metrics.get(
+            "max_drawdown_pct"
+        ), "%"), border=True)
         st.metric("Sharpe", _fmt_metric_plain(metrics.get("sharpe_ratio")), border=True)
         st.metric("Sortino", _fmt_metric_plain(metrics.get("sortino_ratio")), border=True)
         st.metric("Profit factor", _fmt_metric_plain(metrics.get("profit_factor")), border=True)
@@ -244,10 +249,18 @@ def _render_backtest_metrics_panel(result: dict[str, Any], *, title_prefix: str 
             format_optional_metric(exp_val, kind="money") if exp_val is not None else "Unavailable",
             border=True,
         )
-        st.metric("Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0))), border=True)
+        st.metric(
+            "Trades", str(metrics.get("total_trades", metrics.get("num_trades", 0))), border=True
+        )
         st.metric("Calmar", _fmt_metric_plain(metrics.get("calmar_ratio")), border=True)
-        st.metric("Freq / yr", _fmt_metric_plain(metrics.get("trade_frequency_per_year"), "", 1), border=True)
-        st.metric("Excess vs B&H", _fmt_metric_plain(metrics.get("excess_return_pct"), "%"), border=True)
+        st.metric(
+            "Freq / yr",
+            _fmt_metric_plain(metrics.get("trade_frequency_per_year"), "", 1),
+            border=True,
+        )
+        st.metric("Excess vs B&H", _fmt_metric_plain(metrics.get(
+            "excess_return_pct"
+        ), "%"), border=True)
 
     periods = metrics.get("periods_per_year")
     if periods is not None:
@@ -263,8 +276,7 @@ def _render_backtest_metrics_panel(result: dict[str, Any], *, title_prefix: str 
     eq = result.get("equity_curve") or []
     trades = result.get("trades") or []
     if eq:
-        eq_vals = [safe_float(v) for v in eq]
-        eq_vals = [v for v in eq_vals if v is not None]
+        eq_vals = [v for raw_v in eq if (v := safe_float(raw_v)) is not None]
         if eq_vals:
             c1, c2 = st.columns([3, 2])
             with c1:
@@ -276,12 +288,25 @@ def _render_backtest_metrics_panel(result: dict[str, Any], *, title_prefix: str 
                         if v > peak:
                             peak = v
                         dd = ((v - peak) / peak * 100.0) if peak > 0 else 0.0
-                        rows.append({"timestamp": f"2000-01-01", "idx": str(i), "equity": v, "drawdown_pct": round(dd, 2)})
+                        rows.append(
+                            {
+                                "timestamp": "2000-01-01",
+                                "idx": str(i),
+                                "equity": v,
+                                "drawdown_pct": round(dd, 2),
+                            }
+                        )
                     df_bt = pd.DataFrame(rows)
                     opt = {
                         "animation": False,
                         "backgroundColor": "transparent",
-                        "tooltip": {"trigger": "axis", "axisPointer": {"type": "cross"}, "backgroundColor": "#111827", "borderColor": "#2D3B52", "textStyle": {"color": "#E6EDF5"}},
+                        "tooltip": {
+                            "trigger": "axis",
+                            "axisPointer": {"type": "cross"},
+                            "backgroundColor": "#111827",
+                            "borderColor": "#2D3B52",
+                            "textStyle": {"color": "#E6EDF5"},
+                        },
                         "axisPointer": {"link": [{"xAxisIndex": "all"}]},
                         "legend": {"top": 0, "textStyle": {"color": "#94A3B8", "fontSize": 11}},
                         "grid": [
@@ -290,33 +315,78 @@ def _render_backtest_metrics_panel(result: dict[str, Any], *, title_prefix: str 
                         ],
                         "xAxis": [
                             {"type": "category", "gridIndex": 0, "axisLabel": {"show": False}},
-                            {"type": "category", "gridIndex": 1, "axisLabel": {"hideOverlap": True, "color": "#94A3B8", "fontSize": 10}},
+                            {
+                                "type": "category",
+                                "gridIndex": 1,
+                                "axisLabel": {
+                                    "hideOverlap": True,
+                                    "color": "#94A3B8",
+                                    "fontSize": 10,
+                                },
+                            },
                         ],
                         "yAxis": [
-                            {"scale": True, "gridIndex": 0, "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
-                            {"scale": True, "gridIndex": 1, "splitNumber": 2, "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"}},
+                            {
+                                "scale": True,
+                                "gridIndex": 0,
+                                "splitLine": {"lineStyle": {"color": "#1E293B"}},
+                                "axisLabel": {"color": "#94A3B8"},
+                            },
+                            {
+                                "scale": True,
+                                "gridIndex": 1,
+                                "splitNumber": 2,
+                                "splitLine": {"lineStyle": {"color": "#1E293B"}},
+                                "axisLabel": {"color": "#94A3B8", "formatter": "{value}%"},
+                            },
                         ],
                         "dataZoom": [{"type": "inside", "xAxisIndex": [0, 1]}],
                         "dataset": {"source": df_bt[["idx", "equity", "drawdown_pct"]]},
                         "series": [
-                            {"name": "Equity", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "encode": {"x": "idx", "y": "equity"}, "showSymbol": False, "lineStyle": {"color": "#3B82F6", "width": 2}, "areaStyle": {"color": "rgba(59,130,246,0.12)"}},
-                            {"name": "Drawdown %", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "encode": {"x": "idx", "y": "drawdown_pct"}, "showSymbol": False, "lineStyle": {"color": "#EF4444", "width": 1.4}, "areaStyle": {"color": "rgba(239,68,68,0.16)"}},
+                            {
+                                "name": "Equity",
+                                "type": "line",
+                                "xAxisIndex": 0,
+                                "yAxisIndex": 0,
+                                "encode": {"x": "idx", "y": "equity"},
+                                "showSymbol": False,
+                                "lineStyle": {"color": "#3B82F6", "width": 2},
+                                "areaStyle": {"color": "rgba(59,130,246,0.12)"},
+                            },
+                            {
+                                "name": "Drawdown %",
+                                "type": "line",
+                                "xAxisIndex": 1,
+                                "yAxisIndex": 1,
+                                "encode": {"x": "idx", "y": "drawdown_pct"},
+                                "showSymbol": False,
+                                "lineStyle": {"color": "#EF4444", "width": 1.4},
+                                "areaStyle": {"color": "rgba(239,68,68,0.16)"},
+                            },
                         ],
                     }
-                    st.echarts_chart(opt, height=310, alt="Backtest equity curve and drawdown percentage")
+                    st.echarts_chart(opt, height=310, alt=(
+                        "Backtest equity curve and drawdown percentage"
+                    ))
             with c2:
                 with st.container(border=True):
                     st.caption("Trade P&L distribution")
                     dist_opt = build_trade_distribution_option(trades)
                     if dist_opt:
-                        st.echarts_chart(dist_opt, height=310, alt="Distribution of backtest trade profit and loss")
+                        st.echarts_chart(dist_opt, height=310, alt=(
+                            "Distribution of backtest trade profit and loss"
+                        ))
                     else:
                         st.info("No closed trades to visualize distribution.")
 
     if trades:
-        exp = st.expander(f"Trade ledger ({len(trades)} trades)", icon=":material/list_alt:", on_change="rerun")
+        exp = st.expander(
+            f"Trade ledger ({len(trades)} trades)", icon=":material/list_alt:", on_change="rerun"
+        )
         if exp.open:
-            st.dataframe(pd.DataFrame(trades), width="stretch", hide_index=True, alt="Backtest trade ledger")
+            st.dataframe(pd.DataFrame(trades), width="stretch", hide_index=True, alt=(
+                "Backtest trade ledger"
+            ))
 
 
 # ---------------------------------------------------------------------------
@@ -354,11 +424,27 @@ def render_trading_dashboard(
     # Primary KPI row (6 core portfolio metrics from authoritative SQLite ledger)
     positions = port.get("positions") if isinstance(port, dict) and not _is_error(port) else []
     exp_info = compute_position_exposure(positions)
-    total_eq = safe_float(port.get("total_value")) if isinstance(port, dict) and not _is_error(port) else None
-    cash_val = safe_float(port.get("cash")) if isinstance(port, dict) and not _is_error(port) else None
-    daily_pnl = safe_float(port.get("daily_pnl")) if isinstance(port, dict) and not _is_error(port) else None
-    realized = safe_float(perf.get("realized_pnl")) if isinstance(perf, dict) and not _is_error(perf) else None
-    unrealized = safe_float(perf.get("unrealized_pnl")) if isinstance(perf, dict) and not _is_error(perf) else None
+    total_eq = (
+        safe_float(port.get("total_value"))
+        if isinstance(port, dict) and not _is_error(port)
+        else None
+    )
+    cash_val = (
+        safe_float(port.get("cash")) if isinstance(port, dict) and not _is_error(port) else None
+    )
+    daily_pnl = (
+        safe_float(port.get("daily_pnl"))
+        if isinstance(port, dict) and not _is_error(port)
+        else None
+    )
+    realized = (
+        safe_float(perf.get("realized_pnl"))
+        if isinstance(perf, dict) and not _is_error(perf)
+        else None
+    )
+    unrealized = safe_float(perf.get(
+        "unrealized_pnl"
+    )) if isinstance(perf, dict) and not _is_error(perf) else None
     gross_exp = exp_info["gross_exposure"]
     exp_pct = (gross_exp / total_eq * 100.0) if (total_eq and total_eq > 0) else None
 
@@ -371,7 +457,11 @@ def render_trading_dashboard(
     k6.metric(
         "Gross exposure",
         format_optional_metric(gross_exp, kind="money"),
-        delta=(f"{exp_pct:.1f}% of eq" if exp_pct is not None and gross_exp > 0 else f"{len(positions or [])} open"),
+        delta=(
+            f"{exp_pct:.1f}% of eq"
+            if exp_pct is not None and gross_exp > 0
+            else f"{len(positions or [])} open"
+        ),
         delta_color="off",
         border=True,
     )
@@ -387,7 +477,9 @@ def render_trading_dashboard(
     c_eq, c_pnl, c_alloc = st.columns([2.2, 1.5, 1.3])
     with c_eq:
         with st.container(border=True, height="stretch"):
-            _section_header("Equity & drawdown", "Authoritative paper ledger snapshots", icon=":material/show_chart:")
+            _section_header("Equity & drawdown", (
+                "Authoritative paper ledger snapshots"
+            ), icon=":material/show_chart:")
             if not df_eq.empty:
                 st.echarts_chart(
                     build_equity_drawdown_option(df_eq),
@@ -396,12 +488,15 @@ def render_trading_dashboard(
                 )
             else:
                 st.info(
-                    "No historical equity snapshots recorded yet. Run a tick or approve a paper trade to build history.",
+                    "No historical equity snapshots recorded yet. Run a tick or approve a paper "
+                    "trade to build history.",
                     icon=":material/timeline:",
                 )
     with c_pnl:
         with st.container(border=True, height="stretch"):
-            _section_header("Daily P&L", "Closed-trade net P&L or daily equity deltas", icon=":material/bar_chart:")
+            _section_header("Daily P&L", (
+                "Closed-trade net P&L or daily equity deltas"
+            ), icon=":material/bar_chart:")
             if not daily_df.empty:
                 st.echarts_chart(
                     build_daily_pnl_option(daily_df),
@@ -412,10 +507,14 @@ def render_trading_dashboard(
                 st.info("No closed trades or multi-day snapshots yet.", icon=":material/bar_chart:")
     with c_alloc:
         with st.container(border=True, height="stretch"):
-            _section_header("Allocation", "Cash vs open position exposure", icon=":material/donut_large:")
+            _section_header("Allocation", (
+                "Cash vs open position exposure"
+            ), icon=":material/donut_large:")
             alloc_opt = build_exposure_breakdown_option(positions, cash=cash_val)
             if alloc_opt:
-                st.echarts_chart(alloc_opt, height=265, alt="Portfolio cash and position allocation")
+                st.echarts_chart(alloc_opt, height=265, alt=(
+                    "Portfolio cash and position allocation"
+                ))
             else:
                 st.info("Portfolio balance unavailable.", icon=":material/donut_large:")
 
@@ -447,36 +546,54 @@ def render_trading_dashboard(
                 TIMEFRAME_DEFAULT_DAYS.get(quick_tf, 90),
                 runtime_initialized=rt_init,
             )
-            bars = parse_bars_to_ohlcv(raw_bars, symbol=quick_sym, timeframe=quick_tf) if not _is_error(raw_bars) else []
+            bars = (
+                parse_bars_to_ohlcv(raw_bars, symbol=quick_sym, timeframe=quick_tf)
+                if not _is_error(raw_bars)
+                else []
+            )
             if bars:
                 summary = extract_ohlcv_summary(bars)
                 mode_tag = "STANDALONE READ-ONLY" if is_standalone else "RUNTIME ROUTER"
                 st.caption(
-                    f"**{quick_sym}** · Close `{format_optional_metric(summary['close'], decimals=4)}` · "
+                    f"**{quick_sym}** · Close `{format_optional_metric(summary[(
+                        'close'
+                    )], decimals=4)}` · "
                     f"Bar {_fmt_pct_signed(summary['bar_change_pct']) or '—'} · "
                     f"Period {_fmt_pct_signed(summary['period_change_pct']) or '—'} · "
                     f"{_badge(summary['source'].upper(), 'blue')} {_badge(mode_tag, 'gray')}"
                 )
-                df_q = add_volume_direction_columns(compute_indicator_frame(bars, overlays=("EMA 21",)))
+                df_q = add_volume_direction_columns(
+                    compute_indicator_frame(bars, overlays=("EMA 21",))
+                )
                 st.echarts_chart(
-                    build_candlestick_option(df_q, symbol=quick_sym, timeframe=quick_tf, overlays=("EMA 21",)),
+                    build_candlestick_option(
+                        df_q, symbol=quick_sym, timeframe=quick_tf, overlays=("EMA 21",)
+                    ),
                     height=300,
                     alt=f"Quick candlestick chart for {quick_sym} {quick_tf}",
                 )
                 if navigate_to is not None:
-                    if st.button(":material/open_in_new: Open in Market Terminal", key="ws_dash_open_term", width="content"):
+                    if st.button(
+                        ":material/open_in_new: Open in Market Terminal",
+                        key="ws_dash_open_term",
+                        width="content",
+                    ):
                         st.session_state["ws_term_symbol"] = quick_sym
                         st.session_state["ws_term_tf"] = quick_tf
                         navigate_to("Market Terminal")
             else:
-                err_txt = raw_bars["_error"] if _is_error(raw_bars) else f"No OHLCV bars returned for {quick_sym} ({quick_tf})."
+                err_txt = raw_bars["_error"] if _is_error(raw_bars) else (
+                    f"No OHLCV bars returned for {quick_sym} ({quick_tf})."
+                )
                 st.warning(str(err_txt), title="Market snapshot unavailable")
 
     with c_wl:
         with st.container(border=True, height="stretch"):
             wh1, wh2 = st.columns([2, 1], vertical_alignment="center")
             wh1.markdown("**:material/visibility: Active watchlist**")
-            refresh_wl = wh2.button(":material/refresh: Quotes", key="ws_dash_refresh_wl", width="stretch")
+            refresh_wl = wh2.button((
+                ":material/refresh: Quotes"
+            ), key="ws_dash_refresh_wl", width="stretch")
             if refresh_wl:
                 st.session_state.pop("ws_dash_wl_rows", None)
             if watchlist:
@@ -522,7 +639,9 @@ def render_trading_dashboard(
     c_opp, c_sig = st.columns(2)
     with c_opp:
         with st.container(border=True, height="stretch"):
-            _section_header("Latest trading opportunities", "Most recent deterministic scanner output", icon=":material/radar:")
+            _section_header("Latest trading opportunities", (
+                "Most recent deterministic scanner output"
+            ), icon=":material/radar:")
             scan = st.session_state.get("p13_last_scan")
             cands = scan.get("candidates") if isinstance(scan, dict) else []
             if cands:
@@ -534,7 +653,9 @@ def render_trading_dashboard(
                                 "Dir": str(c.get("direction") or "").upper(),
                                 "Strategy": c.get("strategy_name") or c.get("strategy"),
                                 "TF": c.get("timeframe"),
-                                "Score": format_optional_metric(c.get("score") or c.get("quality_score"), decimals=1),
+                                "Score": format_optional_metric(
+                                    c.get("score") or c.get("quality_score"), decimals=1
+                                ),
                             }
                             for c in cands[:8]
                         ]
@@ -545,12 +666,16 @@ def render_trading_dashboard(
                 )
             else:
                 st.caption("No scan run in this session yet.")
-                if navigate_to is not None and st.button(":material/radar: Open Opportunity Scanner", key="ws_dash_go_scan"):
+                if navigate_to is not None and st.button(
+                    ":material/radar: Open Opportunity Scanner", key="ws_dash_go_scan"
+                ):
                     navigate_to("Opportunity Scanner")
 
     with c_sig:
         with st.container(border=True, height="stretch"):
-            _section_header("Recent signals & risk decisions", "Latest committee composites and Phase 9 risk verdicts", icon=":material/history:")
+            _section_header("Recent signals & risk decisions", (
+                "Latest committee composites and Phase 9 risk verdicts"
+            ), icon=":material/history:")
             decisions = api_get("/risk/decisions", limit=8)
             composites = api_get("/agents/composites", limit=8)
             activity_rows: list[dict[str, Any]] = []
@@ -590,7 +715,9 @@ def render_trading_dashboard(
     c_pos, c_hlth = st.columns([1.6, 1.4])
     with c_pos:
         with st.container(border=True, height="stretch"):
-            _section_header("Open positions", "Current paper positions (authoritative SQLite ledger)", icon=":material/work:")
+            _section_header("Open positions", (
+                "Current paper positions (authoritative SQLite ledger)"
+            ), icon=":material/work:")
             if positions:
                 st.dataframe(
                     pd.DataFrame(
@@ -598,9 +725,15 @@ def render_trading_dashboard(
                             {
                                 "Symbol": p.get("symbol"),
                                 "Qty": p.get("quantity"),
-                                "Avg entry": format_optional_metric(p.get("avg_entry_price"), decimals=4),
-                                "Current": format_optional_metric(p.get("current_price"), decimals=4),
-                                "Unrealized P&L": format_optional_metric(p.get("unrealized_pnl"), kind="money"),
+                                "Avg entry": format_optional_metric(
+                                    p.get("avg_entry_price"), decimals=4
+                                ),
+                                "Current": format_optional_metric(
+                                    p.get("current_price"), decimals=4
+                                ),
+                                "Unrealized P&L": format_optional_metric(
+                                    p.get("unrealized_pnl"), kind="money"
+                                ),
                                 "Market": p.get("market"),
                             }
                             for p in positions
@@ -614,20 +747,37 @@ def render_trading_dashboard(
                 st.info("No open paper positions.")
     with c_hlth:
         with st.container(border=True, height="stretch"):
-            _section_header("Market & system status", "Backend, runtime, providers, and LLM at a glance", icon=":material/monitor_heart:")
+            _section_header("Market & system status", (
+                "Backend, runtime, providers, and LLM at a glance"
+            ), icon=":material/monitor_heart:")
             services = health.get("services") if isinstance(health, dict) else {}
             redis_s = str((services or {}).get("redis", "unavailable"))
-            llm_s = str(llm_health.get("llm") if isinstance(llm_health, dict) and not _is_error(llm_health) else "unavailable")
-            prov_s = str(prov_health.get("status") if isinstance(prov_health, dict) and not _is_error(prov_health) else "unavailable")
+            llm_s = str(
+                llm_health.get("llm")
+                if isinstance(llm_health, dict) and not _is_error(llm_health)
+                else "unavailable"
+            )
+            prov_s = str(
+                prov_health.get("status")
+                if isinstance(prov_health, dict) and not _is_error(prov_health)
+                else "unavailable"
+            )
             us_sess, us_det = estimate_market_session_status("us_equity")
             in_sess, in_det = estimate_market_session_status("india_equity")
             fx_sess, _ = estimate_market_session_status("forex")
+            backend_lbl = "OK" if not _is_error(health) else "DOWN"
+            backend_col = "green" if not _is_error(health) else "red"
+            prov_col = (
+                "green" if prov_s == "ok" else ("blue" if prov_s == "not_started" else "orange")
+            )
+            llm_col = "green" if llm_s == "ok" else "orange"
+            redis_col = "green" if redis_s == "ok" else "orange"
             st.markdown(
-                f"Backend: {_badge('OK' if not _is_error(health) else 'DOWN', 'green' if not _is_error(health) else 'red')} · "
+                f"Backend: {_badge(backend_lbl, backend_col)} · "
                 f"Runtime: {_badge(state_label, state_color)}  \n"
-                f"Providers: {_badge(prov_s.upper(), 'green' if prov_s == 'ok' else ('blue' if prov_s == 'not_started' else 'orange'))} · "
-                f"LLM: {_badge(llm_s.upper(), 'green' if llm_s == 'ok' else 'orange')} · "
-                f"Redis: {_badge(redis_s.upper(), 'green' if redis_s == 'ok' else 'orange')}  \n"
+                f"Providers: {_badge(prov_s.upper(), prov_col)} · "
+                f"LLM: {_badge(llm_s.upper(), llm_col)} · "
+                f"Redis: {_badge(redis_s.upper(), redis_col)}  \n"
                 f"US: {_badge(us_sess)} · NSE: {_badge(in_sess)} · FX: {_badge(fx_sess)}"
             )
             st.caption(f"{us_det} · {in_det}")
@@ -659,7 +809,9 @@ def render_market_terminal(
                 placeholder="e.g. AAPL, RELIANCE.NS, EURUSD=X",
                 key="ws_term_search",
             ).strip().upper()
-            load_custom = st.button(":material/candlestick_chart: Load symbol", width="stretch", key="ws_term_load_btn")
+            load_custom = st.button((
+                ":material/candlestick_chart: Load symbol"
+            ), width="stretch", key="ws_term_load_btn")
             if load_custom and custom_sym:
                 st.session_state["ws_term_symbol"] = custom_sym
 
@@ -678,7 +830,9 @@ def render_market_terminal(
                 sym_opts = [w["symbol"] for w in filtered]
                 if custom_sym and custom_sym not in sym_opts:
                     sym_opts.insert(0, custom_sym)
-                default_sym = st.session_state.get("ws_term_symbol") or (sym_opts[0] if sym_opts else "AAPL")
+                default_sym = st.session_state.get(
+                    "ws_term_symbol"
+                ) or (sym_opts[0] if sym_opts else "AAPL")
                 if default_sym not in sym_opts and sym_opts:
                     default_sym = sym_opts[0]
                 chosen_sym = st.radio(
@@ -737,8 +891,12 @@ def render_market_terminal(
                 step=1 if max_days <= 14 else 5,
                 key=f"ws_term_days_{timeframe}",
             )
-            refresh_chart = t3.button(":material/refresh: Refresh", width="stretch", key="ws_term_refresh")
-            if navigate_to is not None and t4.button(":material/fact_check: Trade setup", width="stretch", key="ws_term_to_setup"):
+            refresh_chart = t3.button(
+                ":material/refresh: Refresh", width="stretch", key="ws_term_refresh"
+            )
+            if navigate_to is not None and t4.button(
+                ":material/fact_check: Trade setup", width="stretch", key="ws_term_to_setup"
+            ):
                 st.session_state["selected_opportunity"] = {
                     "symbol": active_sym,
                     "market": active_market,
@@ -782,7 +940,8 @@ def render_market_terminal(
                 )
                 if timeframe in ("1m", "5m"):
                     st.caption(
-                        "Intraday 1m/5m bars have limited lookback on public feeds (Yahoo: 1m ≤ 7d, 5m ≤ 60d). "
+                        "Intraday 1m/5m bars have limited lookback on public feeds (Yahoo: 1m ≤ "
+                        "7d, 5m ≤ 60d). "
                         "Try reducing history days or switching to 1h / 1d."
                     )
                 return
@@ -790,7 +949,8 @@ def render_market_terminal(
             bars = parse_bars_to_ohlcv(raw_bars, symbol=active_sym, timeframe=timeframe)
             if not bars:
                 st.info(
-                    f"No valid OHLCV candles were returned for {active_sym} ({timeframe}, {int(days)}d). "
+                    f"No valid OHLCV candles were returned for {active_sym} ({timeframe}, "
+                    f"{int(days)}d). "
                     "The market or timeframe may be unsupported by the current provider.",
                     title="No candle data",
                 )
@@ -814,7 +974,9 @@ def render_market_terminal(
                 delta=_fmt_pct_signed(summary["bar_change_pct"]),
                 border=True,
             )
-            m2.metric("Period Δ", _fmt_pct_signed(summary["period_change_pct"]) or "Unavailable", border=True)
+            m2.metric("Period Δ", _fmt_pct_signed(summary[(
+                "period_change_pct"
+            )]) or "Unavailable", border=True)
             m3.metric("Period high", _fmt_price(summary["high"]), border=True)
             m4.metric("Period low", _fmt_price(summary["low"]), border=True)
             m5.metric("Last vol", _fmt_compact_vol(summary["volume"]), border=True)
@@ -827,8 +989,10 @@ def render_market_terminal(
             )
             if is_standalone:
                 st.caption(
-                    "Trading runtime is stopped. Showing validated read-only historical candles directly from the "
-                    "public market-data adapter; paper-trading execution remains disabled until runtime initializes."
+                    "Trading runtime is stopped. Showing validated read-only historical candles "
+                    "directly from the "
+                    "public market-data adapter; paper-trading execution remains disabled until "
+                    "runtime initializes."
                 )
 
             df_chart = add_volume_direction_columns(
@@ -844,12 +1008,19 @@ def render_market_terminal(
                     oscillators=oscillators,
                 ),
                 height=chart_height,
-                alt=f"Interactive candlestick chart for {active_sym} on {timeframe} timeframe with volume and indicators",
+                alt=(
+                    f"Interactive candlestick chart for {active_sym} on {timeframe} timeframe with "
+                    "volume and indicators"
+                ),
             )
 
-            ohlcv_exp = st.expander("OHLCV candle table", icon=":material/table_rows:", on_change="rerun")
+            ohlcv_exp = st.expander(
+                "OHLCV candle table", icon=":material/table_rows:", on_change="rerun"
+            )
             if ohlcv_exp.open:
-                display_cols = [c for c in ("timestamp", "open", "high", "low", "close", "volume", "source") if c in df_chart.columns]
+                display_cols = [c for c in ((
+                    "timestamp"
+                ), "open", "high", "low", "close", "volume", "source") if c in df_chart.columns]
                 st.dataframe(
                     df_chart[display_cols].sort_values("timestamp", ascending=False).head(200),
                     width="stretch",
@@ -879,7 +1050,10 @@ def render_opportunity_scanner_ws(
             title="Runtime required for live scanning",
             icon=":material/power_settings_new:",
         )
-        if st.button(":material/power_settings_new: Initialize runtime (read-only/manual mode)", key="ws_scan_init"):
+        if st.button(
+            ":material/power_settings_new: Initialize runtime (read-only/manual mode)",
+            key="ws_scan_init",
+        ):
             r = api_post("/runtime/initialize", {"config_path": DEFAULT_CONFIG_PATH})
             if not _render_error(r, title="Initialization failed"):
                 st.success("Runtime initialized without starting the automated scheduler.")
@@ -904,13 +1078,18 @@ def render_opportunity_scanner_ws(
         )
         c3, c4, c5 = st.columns(3)
         min_score = c3.slider("Min deterministic score (0–100)", 0.0, 100.0, 40.0, 5.0)
-        min_rr_raw = c4.number_input("Min reward:risk (0 = no filter)", min_value=0.0, value=0.0, step=0.25)
+        min_rr_raw = c4.number_input(
+            "Min reward:risk (0 = no filter)", min_value=0.0, value=0.0, step=0.25
+        )
         max_cands = c5.number_input("Max candidates", min_value=1, max_value=100, value=20, step=1)
-        run_scan = st.form_submit_button(":material/search: Scan markets (closed candles)", type="primary")
+        run_scan = st.form_submit_button((
+            ":material/search: Scan markets (closed candles)"
+        ), type="primary")
 
     st.caption(
         "Quality score (0–100) is a deterministic heuristic derived from strategy signal strength, "
-        "market-regime alignment, and indicator confluence — not a calibrated probability of profit."
+        "market-regime alignment, and indicator confluence — not a calibrated probability of "
+        "profit."
     )
 
     if run_scan:
@@ -947,7 +1126,9 @@ def render_opportunity_scanner_ws(
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Qualified", f"{len(candidates):,}", border=True)
     k2.metric("Rejected", f"{len(rejected):,}", border=True)
-    k3.metric("Symbols scanned", format_optional_metric(scan.get("symbols_scanned"), kind="int"), border=True)
+    k3.metric((
+        "Symbols scanned"
+    ), format_optional_metric(scan.get("symbols_scanned"), kind="int"), border=True)
     k4.metric("Last scan", st.session_state.get("p13_last_scan_at", "—"), border=True)
 
     tab_qual, tab_rej = st.tabs([f"Qualified ({len(candidates)})", f"Rejected ({len(rejected)})"])
@@ -959,7 +1140,11 @@ def render_opportunity_scanner_ws(
             rows = []
             for i, c in enumerate(candidates):
                 targets = c.get("targets") or c.get("take_profit_levels") or []
-                t1_px = targets[0].get("price") if (targets and isinstance(targets[0], dict)) else (targets[0] if targets else c.get("take_profit"))
+                t1_px = (
+                    targets[0].get("price")
+                    if (targets and isinstance(targets[0], dict))
+                    else (targets[0] if targets else c.get("take_profit"))
+                )
                 rows.append(
                     {
                         "Rank": i + 1,
@@ -969,10 +1154,16 @@ def render_opportunity_scanner_ws(
                         "Strategy": c.get("strategy_name") or c.get("strategy"),
                         "TF": c.get("timeframe"),
                         "Entry": format_optional_metric(c.get("entry_price"), decimals=4),
-                        "Stop": format_optional_metric(c.get("stop_loss_price") or c.get("stop_loss"), decimals=4),
+                        "Stop": format_optional_metric(
+                            c.get("stop_loss_price") or c.get("stop_loss"), decimals=4
+                        ),
                         "Target 1": format_optional_metric(t1_px, decimals=4),
-                        "R:R": format_optional_metric(c.get("reward_risk") or c.get("risk_reward"), decimals=2),
-                        "Score": format_optional_metric(c.get("score") or c.get("quality_score"), decimals=1),
+                        "R:R": format_optional_metric(
+                            c.get("reward_risk") or c.get("risk_reward"), decimals=2
+                        ),
+                        "Score": format_optional_metric(
+                            c.get("score") or c.get("quality_score"), decimals=1
+                        ),
                         "Regime": c.get("regime") or c.get("market_trend") or "Unknown",
                     }
                 )
@@ -1001,17 +1192,39 @@ def render_opportunity_scanner_ws(
                 st.markdown(
                     f"### {chosen.get('symbol')}  {_badge(direction, dir_color)}  "
                     f"{_badge(str(chosen.get('timeframe') or ''), 'blue')}  "
-                    f"{_badge(str(chosen.get('strategy_name') or chosen.get('strategy') or ''), 'gray')}"
+                    f"{_badge(str(chosen.get(
+                        'strategy_name'
+                    ) or chosen.get('strategy') or ''), 'gray')}"
                 )
                 entry_zone = chosen.get("entry_zone")
                 entry_txt = (
-                    f"{entry_zone}" if entry_zone else format_optional_metric(chosen.get("entry_price"), decimals=4)
+                    f"{entry_zone}"
+                    if entry_zone
+                    else format_optional_metric(chosen.get("entry_price"), decimals=4)
                 )
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric("Entry / zone", entry_txt, border=True)
-                m2.metric("Stop-loss", format_optional_metric(chosen.get("stop_loss_price") or chosen.get("stop_loss"), decimals=4), border=True)
-                m3.metric("R:R", format_optional_metric(chosen.get("reward_risk") or chosen.get("risk_reward"), decimals=2), border=True)
-                m4.metric("Score (0–100)", format_optional_metric(chosen.get("score") or chosen.get("quality_score"), decimals=1), border=True)
+                m2.metric(
+                    "Stop-loss",
+                    format_optional_metric(
+                        chosen.get("stop_loss_price") or chosen.get("stop_loss"), decimals=4
+                    ),
+                    border=True,
+                )
+                m3.metric(
+                    "R:R",
+                    format_optional_metric(
+                        chosen.get("reward_risk") or chosen.get("risk_reward"), decimals=2
+                    ),
+                    border=True,
+                )
+                m4.metric(
+                    "Score (0–100)",
+                    format_optional_metric(
+                        chosen.get("score") or chosen.get("quality_score"), decimals=1
+                    ),
+                    border=True,
+                )
 
                 ev = chosen.get("evidence") or chosen.get("reasons") or []
                 if ev:
@@ -1027,19 +1240,30 @@ def render_opportunity_scanner_ws(
                     st.warning("; ".join(str(w) for w in warns), title="Risk warnings")
 
                 a1, a2, a3 = st.columns(3)
-                if a1.button(":material/fact_check: Stage to Trade Setup", type="primary", width="stretch", key="ws_scan_to_setup"):
+                if a1.button(
+                    ":material/fact_check: Stage to Trade Setup",
+                    type="primary",
+                    width="stretch",
+                    key="ws_scan_to_setup",
+                ):
                     st.session_state["selected_opportunity"] = chosen
                     if navigate_to:
                         navigate_to("Trade Setup")
                     else:
                         st.success("Staged for Trade Setup.")
-                if a2.button(":material/groups: Send to AI Committee", width="stretch", key="ws_scan_to_ai"):
+                if a2.button(
+                    ":material/groups: Send to AI Committee", width="stretch", key="ws_scan_to_ai"
+                ):
                     st.session_state["selected_opportunity"] = chosen
                     if navigate_to:
                         navigate_to("AI Committee")
                     else:
                         st.success("Staged for AI Committee.")
-                if a3.button(":material/candlestick_chart: View chart", width="stretch", key="ws_scan_to_chart"):
+                if a3.button(
+                    ":material/candlestick_chart: View chart",
+                    width="stretch",
+                    key="ws_scan_to_chart",
+                ):
                     st.session_state["ws_term_symbol"] = chosen.get("symbol")
                     st.session_state["ws_term_tf"] = chosen.get("timeframe") or "1h"
                     if navigate_to:
@@ -1083,8 +1307,10 @@ def render_ai_committee_ws(
 ) -> None:
     """Multi-agent advisory analysis with visual vote breakdown and expandable reasoning."""
     st.caption(
-        "Advisory four-agent review only. Model-reported confidence is **self-assessed** (not calibrated). "
-        "Missing or failed agents are never silently treated as HOLD. Deterministic risk retains final veto."
+        "Advisory four-agent review only. Model-reported confidence is **self-assessed** (not "
+        "calibrated). "
+        "Missing or failed agents are never silently treated as HOLD. Deterministic risk retains "
+        "final veto."
     )
 
     tab_review, tab_traces, tab_bench = st.tabs(
@@ -1101,7 +1327,12 @@ def render_ai_committee_ws(
                     f"{_badge(str(staged.get('direction') or 'LONG').upper(), 'blue')} · "
                     f"`{staged.get('timeframe') or '1d'}`"
                 )
-                if c2.button(":material/psychology: Run 4-agent review", type="primary", width="stretch", key="ws_ai_run"):
+                if c2.button(
+                    ":material/psychology: Run 4-agent review",
+                    type="primary",
+                    width="stretch",
+                    key="ws_ai_run",
+                ):
                     with st.spinner("Querying four advisory AI agents…"):
                         plan = api_post(
                             "/trade-plans/validate",
@@ -1110,9 +1341,12 @@ def render_ai_committee_ws(
                                 "market": staged.get("market") or "us_equity",
                                 "direction": str(staged.get("direction") or "LONG").upper(),
                                 "timeframe": staged.get("timeframe") or "1h",
-                                "strategy_name": staged.get("strategy_name") or staged.get("strategy"),
+                                "strategy_name": staged.get("strategy_name")
+                                or staged.get("strategy"),
                                 "entry_price": safe_float(staged.get("entry_price")),
-                                "stop_loss_price": safe_float(staged.get("stop_loss_price") or staged.get("stop_loss")),
+                                "stop_loss_price": safe_float(
+                                    staged.get("stop_loss_price") or staged.get("stop_loss")
+                                ),
                                 "run_committee": True,
                             },
                         )
@@ -1125,8 +1359,10 @@ def render_ai_committee_ws(
 
         if not isinstance(comm, dict):
             st.info(
-                "Stage an opportunity from **Opportunity Scanner** (or run validation with AI committee enabled "
-                "in **Trade Setup**) to view individual agent opinions, disagreements, and voting charts.",
+                "Stage an opportunity from **Opportunity Scanner** (or run validation with AI "
+                "committee enabled "
+                "in **Trade Setup**) to view individual agent opinions, disagreements, and voting "
+                "charts.",
                 title="No active committee review",
                 icon=":material/groups:",
             )
@@ -1139,19 +1375,34 @@ def render_ai_committee_ws(
             )
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Combined verdict", verdict, border=True)
-            k2.metric("Self-assessed conf.", format_optional_metric(comm.get("confidence"), decimals=2), border=True)
-            k3.metric("Valid agents", format_optional_metric(comm.get("valid_agent_count"), kind="int"), border=True)
-            k4.metric("Failed agents", format_optional_metric(comm.get("failed_agent_count"), kind="int"), border=True)
+            k2.metric(
+                "Self-assessed conf.",
+                format_optional_metric(comm.get("confidence"), decimals=2),
+                border=True,
+            )
+            k3.metric(
+                "Valid agents",
+                format_optional_metric(comm.get("valid_agent_count"), kind="int"),
+                border=True,
+            )
+            k4.metric("Failed agents", format_optional_metric(comm.get(
+                "failed_agent_count"
+            ), kind="int"), border=True)
 
             if comm.get("disagreement_detected"):
                 st.warning(
-                    str(comm.get("disagreement_summary") or "Agents expressed conflicting directional views."),
+                    str(
+                        comm.get("disagreement_summary")
+                        or "Agents expressed conflicting directional views."
+                    ),
                     title="Agent disagreement",
                     icon=":material/compare_arrows:",
                 )
             if comm.get("failed_agents"):
                 st.error(
-                    f"Unavailable / failed agents: {', '.join(str(a) for a in comm['failed_agents'])}",
+                    f"Unavailable / failed agents: {', '.join(str(a) for a in comm[(
+                        'failed_agents'
+                    )])}",
                     title="Provider errors",
                 )
 
@@ -1173,12 +1424,18 @@ def render_ai_committee_ws(
                         with st.container(border=True, height="stretch"):
                             name = str(op.get("agent_name") or op.get("role") or f"Agent {idx + 1}")
                             op_v = str(op.get("verdict") or "INSUFFICIENT_DATA").upper()
-                            oc = "green" if "BUY" in op_v else ("red" if "SELL" in op_v else "orange")
+                            oc = "green" if "BUY" in op_v else ("red" if "SELL" in op_v else (
+                                "orange"
+                            ))
                             st.markdown(f"**{name}**")
                             st.markdown(_badge(op_v, oc))
                             st.caption(
-                                f"Conf (self-assessed): `{format_optional_metric(op.get('confidence'), decimals=2)}`  \n"
-                                f"Provider: `{op.get('provider_used') or op.get('provider') or 'unavailable'}` / "
+                                f"Conf (self-assessed): `{format_optional_metric(op.get(
+                                    'confidence'
+                                ), decimals=2)}`  \n"
+                                f"Provider: `{op.get(
+                                    'provider_used'
+                                ) or op.get('provider') or 'unavailable'}` / "
                                 f"`{op.get('model_used') or op.get('model') or 'unavailable'}`"
                             )
                             if op.get("used_fallback") or op.get("fallback_used"):
@@ -1191,10 +1448,14 @@ def render_ai_committee_ws(
                                     st.write(str(op.get("reasoning") or "No reasoning provided."))
                                     ev = op.get("evidence") or op.get("supporting_evidence") or []
                                     if ev:
-                                        st.markdown("**Evidence:** " + "; ".join(str(x) for x in ev))
+                                        st.markdown((
+                                            "**Evidence:** "
+                                        ) + "; ".join(str(x) for x in ev))
                                     risks = op.get("risks") or op.get("risk_factors") or []
                                     if risks:
-                                        st.markdown("**Risks:** " + "; ".join(str(x) for x in risks))
+                                        st.markdown((
+                                            "**Risks:** "
+                                        ) + "; ".join(str(x) for x in risks))
 
             if navigate_to is not None:
                 if st.button(":material/fact_check: Review in Trade Setup", key="ws_ai_to_setup"):
@@ -1222,7 +1483,9 @@ def render_ai_committee_ws(
             )
         f1, f2, f3 = st.columns([2, 2, 1])
         sym_f = f1.text_input("Filter symbol", "", key="ws_ai_sym_f").strip().upper()
-        agent_names = sorted({a.get("name") for a in (agents if isinstance(agents, list) else []) if a.get("name")})
+        agent_names = sorted({a.get(
+            "name"
+        ) for a in (agents if isinstance(agents, list) else []) if a.get("name")})
         ag_f = f2.selectbox("Filter agent", ["(all)", *agent_names], key="ws_ai_ag_f")
         lim = f3.slider("Limit", 10, 200, 50, 10, key="ws_ai_lim")
         params: dict[str, Any] = {"limit": lim}
@@ -1234,7 +1497,9 @@ def render_ai_committee_ws(
         if not _render_error(traces, title="Reasoning traces unavailable"):
             if isinstance(traces, list) and traces:
                 counts = Counter(str(t.get("direction") or "unknown") for t in traces)
-                df_dist = pd.DataFrame({"direction": list(counts.keys()), "count": list(counts.values())})
+                df_dist = pd.DataFrame(
+                    {"direction": list(counts.keys()), "count": list(counts.values())}
+                )
                 st.echarts_chart(
                     {
                         "animation": False,
@@ -1242,9 +1507,19 @@ def render_ai_committee_ws(
                         "tooltip": {"trigger": "axis"},
                         "grid": {"left": 48, "right": 16, "top": 20, "bottom": 28},
                         "xAxis": {"type": "category", "axisLabel": {"color": "#94A3B8"}},
-                        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"color": "#1E293B"}}, "axisLabel": {"color": "#94A3B8"}},
+                        "yAxis": {
+                            "type": "value",
+                            "splitLine": {"lineStyle": {"color": "#1E293B"}},
+                            "axisLabel": {"color": "#94A3B8"},
+                        },
                         "dataset": {"source": df_dist},
-                        "series": [{"type": "bar", "encode": {"x": "direction", "y": "count"}, "itemStyle": {"color": "#3B82F6"}}],
+                        "series": [
+                            {
+                                "type": "bar",
+                                "encode": {"x": "direction", "y": "count"},
+                                "itemStyle": {"color": "#3B82F6"},
+                            }
+                        ],
                     },
                     height=180,
                     alt="Distribution of agent signal directions",
@@ -1253,7 +1528,9 @@ def render_ai_committee_ws(
                     d_str = str(entry.get("direction") or "hold").upper()
                     d_col = "green" if "BUY" in d_str else ("red" if "SELL" in d_str else "gray")
                     exp_t = st.expander(
-                        f"{_ts_short(entry.get('timestamp'))} · {entry.get('symbol')} · {d_str} · {entry.get('agent_name')} (conf {format_optional_metric(entry.get('confidence'), decimals=2)})",
+                        f"{_ts_short(entry.get('timestamp'))} · {entry.get('symbol')} · {d_str} · "
+                        f"{entry.get('agent_name')} (conf "
+                        f"{format_optional_metric(entry.get('confidence'), decimals=2)})",
                         on_change="rerun",
                     )
                     if exp_t.open:
@@ -1272,8 +1549,11 @@ def render_ai_committee_ws(
                             {
                                 "Profile": e.get("profile_name"),
                                 "Data origin": e.get("data_origin"),
-                                "Cases": e.get("cases_evaluated") or len(e.get("case_results") or []),
-                                "Agreement": format_optional_metric(e.get("agreement_rate"), kind="percent"),
+                                "Cases": e.get("cases_evaluated")
+                                or len(e.get("case_results") or []),
+                                "Agreement": format_optional_metric(
+                                    e.get("agreement_rate"), kind="percent"
+                                ),
                                 "Errors": format_optional_metric(e.get("total_errors"), kind="int"),
                                 "Created": _ts_short(e.get("created_at") or e.get("evaluated_at")),
                             }
@@ -1305,7 +1585,9 @@ def render_strategy_lab_ws(
 
     strategies = api_get("/strategies")
     strat_list = strategies if isinstance(strategies, list) else []
-    strat_types = sorted({str(s.get("strategy_type")) for s in strat_list if s.get("strategy_type")})
+    strat_types = sorted({str(s.get(
+        "strategy_type"
+    )) for s in strat_list if s.get("strategy_type")})
 
     # --- Backtest Lab ---
     with tab_bt:
@@ -1313,8 +1595,12 @@ def render_strategy_lab_ws(
             c1, c2, c3, c4 = st.columns(4)
             bt_sym = c1.text_input("Symbol", "AAPL", key="ws_bt_sym")
             bt_tf = c2.selectbox("Timeframe", ["1d", "4h", "1h", "1wk"], key="ws_bt_tf")
-            bt_days = c3.number_input("Days back", min_value=30, max_value=3650, value=365, step=30, key="ws_bt_days")
-            bt_cap = c4.number_input("Initial capital ($)", min_value=1000.0, value=100_000.0, step=5000.0, key="ws_bt_cap")
+            bt_days = c3.number_input(
+                "Days back", min_value=30, max_value=3650, value=365, step=30, key="ws_bt_days"
+            )
+            bt_cap = c4.number_input((
+                "Initial capital ($)"
+            ), min_value=1000.0, value=100_000.0, step=5000.0, key="ws_bt_cap")
             c5, c6, c7 = st.columns(3)
             comm_bps = c5.slider("Commission (bps)", 0, 200, 10, key="ws_bt_comm")
             slip_bps = c6.slider("Slippage (bps)", 0, 200, 10, key="ws_bt_slip")
@@ -1340,7 +1626,9 @@ def render_strategy_lab_ws(
 
         bt_last = st.session_state.get("ws_bt_last")
         if isinstance(bt_last, dict):
-            _render_backtest_metrics_panel(bt_last, title_prefix="Latest backtest result (historical simulation)")
+            _render_backtest_metrics_panel(bt_last, title_prefix=(
+                "Latest backtest result (historical simulation)"
+            ))
 
         saved_bt = api_get("/backtest")
         if isinstance(saved_bt, dict) and saved_bt:
@@ -1353,20 +1641,38 @@ def render_strategy_lab_ws(
     # --- Compare Strategies (Phase 10 /evaluations) ---
     with tab_cmp:
         st.caption(
-            "Evaluates multiple Phase 4 strategies on identical historical data, timeframe, and cost assumptions."
+            "Evaluates multiple Phase 4 strategies on identical historical data, timeframe, and "
+            "cost assumptions."
         )
         if not strat_types:
             st.info("No registered Phase 4 strategies returned by backend.")
         else:
             with st.form("ws_cmp_form", border=True):
                 c1, c2, c3 = st.columns([2, 1, 1])
-                cmp_strats = c1.multiselect("Strategies to compare", options=strat_types, default=strat_types[:2])
+                cmp_strats = c1.multiselect((
+                    "Strategies to compare"
+                ), options=strat_types, default=strat_types[:2])
                 cmp_sym = c2.text_input("Instrument", "AAPL", key="ws_cmp_sym")
                 cmp_tf = c3.selectbox("Timeframe", ["1d", "1h", "4h"], key="ws_cmp_tf")
                 c4, c5 = st.columns(2)
-                cmp_days = c4.number_input("Lookback days", min_value=60, max_value=3650, value=365, step=30, key="ws_cmp_days")
-                cmp_cap = c5.number_input("Starting capital ($)", min_value=1000.0, value=100_000.0, step=5000.0, key="ws_cmp_cap")
-                run_cmp = st.form_submit_button(":material/compare: Run strategy comparison", type="primary")
+                cmp_days = c4.number_input(
+                    "Lookback days",
+                    min_value=60,
+                    max_value=3650,
+                    value=365,
+                    step=30,
+                    key="ws_cmp_days",
+                )
+                cmp_cap = c5.number_input(
+                    "Starting capital ($)",
+                    min_value=1000.0,
+                    value=100_000.0,
+                    step=5000.0,
+                    key="ws_cmp_cap",
+                )
+                run_cmp = st.form_submit_button((
+                    ":material/compare: Run strategy comparison"
+                ), type="primary")
 
             if run_cmp:
                 if len(cmp_strats) < 2:
@@ -1412,7 +1718,9 @@ def render_strategy_lab_ws(
                     eq_curve = e.get("equity_curve") or []
                     if eq_curve:
                         eq_map[label] = eq_curve
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True, alt="Multi-strategy comparison ranking")
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True, alt=(
+                    "Multi-strategy comparison ranking"
+                ))
                 if eq_map:
                     st.echarts_chart(
                         build_series_comparison_option(eq_map),
@@ -1443,7 +1751,8 @@ def render_strategy_lab_ws(
     # --- Robustness & Out-of-Sample / Walk-Forward (Phase 11 /robustness) ---
     with tab_rob:
         st.caption(
-            "Clearly distinguishes **In-Sample (IS)**, **Out-of-Sample (OOS)**, and **Walk-Forward (WF)** results "
+            "Clearly distinguishes **In-Sample (IS)**, **Out-of-Sample (OOS)**, and **Walk-Forward "
+            "(WF)** results "
             "to surface overfitting and cost fragility."
         )
         if not strat_types:
@@ -1454,10 +1763,21 @@ def render_strategy_lab_ws(
                 r_strat = c1.selectbox("Strategy", options=strat_types, key="ws_rob_strat")
                 r_sym = c2.text_input("Symbol", "AAPL", key="ws_rob_sym")
                 r_tf = c3.selectbox("Timeframe", ["1d", "1h", "4h"], key="ws_rob_tf")
-                r_days = c4.number_input("Days back", min_value=120, max_value=3650, value=730, step=30, key="ws_rob_days")
+                r_days = c4.number_input(
+                    "Days back",
+                    min_value=120,
+                    max_value=3650,
+                    value=730,
+                    step=30,
+                    key="ws_rob_days",
+                )
                 b1, b2 = st.columns(2)
-                btn_isoos = b1.form_submit_button(":material/verified: Run IS/OOS robustness check", type="primary")
-                btn_wf = b2.form_submit_button(":material/view_timeline: Run walk-forward validation")
+                btn_isoos = b1.form_submit_button(
+                    ":material/verified: Run IS/OOS robustness check", type="primary"
+                )
+                btn_wf = b2.form_submit_button(
+                    ":material/view_timeline: Run walk-forward validation"
+                )
 
             req_base = {
                 "strategy": {"strategy_type": r_strat, "name": r_strat, "timeframe": r_tf},
@@ -1466,7 +1786,9 @@ def render_strategy_lab_ws(
                 "days": int(r_days),
             }
             if btn_isoos:
-                with st.spinner("Running chronological IS/OOS robustness & cost-stress evaluation…"):
+                with st.spinner(
+                    "Running chronological IS/OOS robustness & cost-stress evaluation…"
+                ):
                     rr = api_post("/robustness/evaluate", req_base)
                 if not _render_error(rr, title="Robustness evaluation failed"):
                     st.session_state["ws_rob_last"] = rr
@@ -1479,8 +1801,12 @@ def render_strategy_lab_ws(
         rob = st.session_state.get("ws_rob_last")
         if isinstance(rob, dict):
             verdict = str(rob.get("verdict") or "insufficient_data").upper()
-            v_col = "green" if verdict == "ROBUST" else ("orange" if verdict == "MODERATE" else "red")
-            st.markdown(f"### Verdict: {_badge(verdict, v_col)}  `{rob.get('strategy_name')}` on `{rob.get('symbol')}` (`{rob.get('timeframe')}`)")
+            v_col = (
+                "green" if verdict == "ROBUST" else ("orange" if verdict == "MODERATE" else "red")
+            )
+            st.markdown(f"### Verdict: {_badge(verdict, v_col)}  `{rob.get(
+                'strategy_name'
+            )}` on `{rob.get('symbol')}` (`{rob.get('timeframe')}`)")
             for reason in (rob.get("verdict_reasons") or []):
                 st.caption(f"- {reason}")
 
@@ -1492,30 +1818,51 @@ def render_strategy_lab_ws(
                 col_is, col_oos = st.columns(2)
                 with col_is:
                     with st.container(border=True):
-                        st.markdown(f"{_badge('IN-SAMPLE (IS)', 'blue')}  `{is_oos.get('is_start', '')[:10]} → {is_oos.get('is_end', '')[:10]}`")
+                        st.markdown(
+                            f"{_badge('IN-SAMPLE (IS)', 'blue')}  "
+                            f"`{is_oos.get('is_start', '')[:10]} → {is_oos.get('is_end', '')[:10]}`"
+                        )
                         st.metric("IS return", _fmt_metric_plain(is_m.get("total_return_pct"), "%"))
                         st.metric("IS Sharpe", _fmt_metric_plain(is_m.get("sharpe_ratio")))
                         st.metric("IS Profit factor", _fmt_metric_plain(is_m.get("profit_factor")))
                         st.metric("IS Trades", str(is_m.get("total_trades", "—")))
                 with col_oos:
                     with st.container(border=True):
-                        st.markdown(f"{_badge('OUT-OF-SAMPLE (OOS)', 'green')}  `{is_oos.get('oos_start', '')[:10]} → {is_oos.get('oos_end', '')[:10]}`")
-                        st.metric("OOS return", _fmt_metric_plain(oos_m.get("total_return_pct"), "%"))
+                        st.markdown(
+                            f"{_badge('OUT-OF-SAMPLE (OOS)', 'green')}  "
+                            f"`{is_oos.get('oos_start', '')[:10]} → "
+                            f"{is_oos.get('oos_end', '')[:10]}`"
+                        )
+                        st.metric(
+                            "OOS return", _fmt_metric_plain(oos_m.get("total_return_pct"), "%")
+                        )
                         st.metric("OOS Sharpe", _fmt_metric_plain(oos_m.get("sharpe_ratio")))
-                        st.metric("OOS Profit factor", _fmt_metric_plain(oos_m.get("profit_factor")))
+                        st.metric((
+                            "OOS Profit factor"
+                        ), _fmt_metric_plain(oos_m.get("profit_factor")))
                         st.metric("OOS Trades", str(oos_m.get("total_trades", "—")))
 
             wf = rob.get("walk_forward")
             if isinstance(wf, dict) and wf.get("windows"):
-                st.markdown(f"**{_badge('WALK-FORWARD (WF)', 'violet')}  {wf.get('completed_windows', 0)} window(s) · consistency: `{wf.get('window_consistency_label', '—')}`**")
+                st.markdown(
+                    f"**{_badge('WALK-FORWARD (WF)', 'violet')}  {wf.get('completed_windows', 0)} "
+                    f"window(s) · consistency: `{wf.get('window_consistency_label', '—')}`**"
+                )
                 st.dataframe(
                     pd.DataFrame(
                         [
                             {
                                 "Window": i + 1,
-                                "Train": f"{str(w.get('train_start',''))[:10]} → {str(w.get('train_end',''))[:10]}",
-                                "Test (OOS)": f"{str(w.get('test_start',''))[:10]} → {str(w.get('test_end',''))[:10]}",
-                                "OOS Return %": _fmt_metric_plain((w.get("test_metrics") or {}).get("total_return_pct"), "%"),
+                                "Train": f"{str(w.get((
+                                    'train_start'
+                                ), ''))[:10]} → {str(w.get('train_end', ''))[:10]}",
+                                "Test (OOS)": (
+                                    f"{str(w.get('test_start', ''))[:10]} → "
+                                    f"{str(w.get('test_end', ''))[:10]}"
+                                ),
+                                "OOS Return %": _fmt_metric_plain(
+                                    (w.get("test_metrics") or {}).get("total_return_pct"), "%"
+                                ),
                                 "OOS Trades": (w.get("test_metrics") or {}).get("total_trades"),
                             }
                             for i, w in enumerate(wf["windows"])
@@ -1560,7 +1907,9 @@ def render_strategy_lab_ws(
         selected_type = st.selectbox(
             "Built-in strategy",
             options=sorted(by_type.keys()),
-            format_func=lambda k: f"{k} — {by_type[k].get('description') or by_type[k].get('class_name')}",
+            format_func=lambda k: (
+                f"{k} — {by_type[k].get('description') or by_type[k].get('class_name')}"
+            ),
             key="ws_strat_select",
         )
         meta = by_type[selected_type]
@@ -1582,13 +1931,32 @@ def render_strategy_lab_ws(
                 col = p_cols[idx % 3]
                 ptype = (schema.get(pname) or {}).get("type", "string")
                 if ptype == "boolean":
-                    edited_params[pname] = col.checkbox(pname, value=bool(default_val), key=f"ws_p_{selected_type}_{pname}")
+                    edited_params[pname] = col.checkbox(
+                        pname, value=bool(default_val), key=f"ws_p_{selected_type}_{pname}"
+                    )
                 elif ptype == "integer":
-                    edited_params[pname] = int(col.number_input(pname, value=int(default_val), step=1, key=f"ws_p_{selected_type}_{pname}"))
+                    edited_params[pname] = int(
+                        col.number_input(
+                            pname,
+                            value=int(default_val),
+                            step=1,
+                            key=f"ws_p_{selected_type}_{pname}",
+                        )
+                    )
                 elif ptype == "number":
-                    edited_params[pname] = float(col.number_input(pname, value=float(default_val), step=0.1, format="%.4f", key=f"ws_p_{selected_type}_{pname}"))
+                    edited_params[pname] = float(
+                        col.number_input(
+                            pname,
+                            value=float(default_val),
+                            step=0.1,
+                            format="%.4f",
+                            key=f"ws_p_{selected_type}_{pname}",
+                        )
+                    )
                 else:
-                    edited_params[pname] = col.text_input(pname, value=str(default_val), key=f"ws_p_{selected_type}_{pname}")
+                    edited_params[pname] = col.text_input(pname, value=str(default_val), key=(
+                        f"ws_p_{selected_type}_{pname}"
+                    ))
 
             b1, b2, b3 = st.columns(3)
             btn_val = b1.form_submit_button(":material/check: Validate")
@@ -1596,7 +1964,9 @@ def render_strategy_lab_ws(
             btn_save = b3.form_submit_button(":material/save: Save config", type="primary")
 
         if btn_val:
-            v = api_post("/strategies/validate", {"strategy_type": selected_type, "params": edited_params})
+            v = api_post((
+                "/strategies/validate"
+            ), {"strategy_type": selected_type, "params": edited_params})
             if not _render_error(v):
                 if v.get("valid"):
                     st.success("Parameters valid.")
@@ -1605,14 +1975,31 @@ def render_strategy_lab_ws(
         if btn_exp:
             exp = api_post(
                 "/strategies/yaml/export",
-                {"name": cfg_name, "strategy_type": selected_type, "timeframe": cfg_tf, "higher_timeframe": cfg_htf or None, "allow_long": allow_long, "allow_short": allow_short, "params": edited_params},
+                {
+                    "name": cfg_name,
+                    "strategy_type": selected_type,
+                    "timeframe": cfg_tf,
+                    "higher_timeframe": cfg_htf or None,
+                    "allow_long": allow_long,
+                    "allow_short": allow_short,
+                    "params": edited_params,
+                },
             )
             if not _render_error(exp):
                 st.code(str(exp.get("yaml") or ""), language="yaml")
         if btn_save:
             saved = api_post(
                 "/strategies/configs",
-                {"name": cfg_name, "strategy_type": selected_type, "timeframe": cfg_tf, "higher_timeframe": cfg_htf or None, "allow_long": allow_long, "allow_short": allow_short, "params": edited_params, "enabled": cfg_enabled},
+                {
+                    "name": cfg_name,
+                    "strategy_type": selected_type,
+                    "timeframe": cfg_tf,
+                    "higher_timeframe": cfg_htf or None,
+                    "allow_long": allow_long,
+                    "allow_short": allow_short,
+                    "params": edited_params,
+                    "enabled": cfg_enabled,
+                },
             )
             if not _render_error(saved):
                 st.success(f"Saved `{saved.get('config_id')}` ({saved.get('name')}).")
@@ -1624,15 +2011,29 @@ def render_strategy_lab_ws(
                 cid = str(rec.get("config_id"))
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([4, 1, 1], vertical_alignment="center")
-                    state_badge = _badge("ENABLED", "green") if rec.get("enabled") else _badge("DISABLED", "gray")
-                    c1.markdown(f"**{rec.get('name')}** · `{rec.get('strategy_type')}` · `{rec.get('timeframe')}`  {state_badge}")
+                    state_badge = (
+                        _badge("ENABLED", "green")
+                        if rec.get("enabled")
+                        else _badge("DISABLED", "gray")
+                    )
+                    c1.markdown(f"**{rec.get('name')}** · `{rec.get(
+                        'strategy_type'
+                    )}` · `{rec.get('timeframe')}`  {state_badge}")
                     c1.caption(f"ID: `{cid}` · Params: `{rec.get('params')}`")
                     next_state = not bool(rec.get("enabled"))
-                    if c2.button("Disable" if rec.get("enabled") else "Enable", key=f"ws_tog_{cid}", width="stretch"):
-                        r_tog = api_post(f"/strategies/configs/{cid}/toggle", {"enabled": next_state})
+                    if c2.button(
+                        "Disable" if rec.get("enabled") else "Enable",
+                        key=f"ws_tog_{cid}",
+                        width="stretch",
+                    ):
+                        r_tog = api_post((
+                            f"/strategies/configs/{cid}/toggle"
+                        ), {"enabled": next_state})
                         if not _render_error(r_tog):
                             st.rerun()
-                    if api_delete is not None and c3.button("Delete", key=f"ws_del_{cid}", width="stretch"):
+                    if api_delete is not None and c3.button(
+                        "Delete", key=f"ws_del_{cid}", width="stretch"
+                    ):
                         r_del = api_delete(f"/strategies/configs/{cid}")
                         if not _render_error(r_del):
                             st.rerun()
@@ -1651,7 +2052,8 @@ def render_trade_setup_ws(
     """Validated trade setup builder with Entry/SL/TP chart lines and manual approval handoff."""
     st.warning(
         "**PROPOSED TRADE SETUP — NOT AN EXECUTED ORDER.** "
-        "Staging a valid plan creates a `pending_approval` ticket only; explicit manual approval and "
+        "Staging a valid plan creates a `pending_approval` ticket only; explicit manual approval "
+        "and "
         "fresh Phase 9 risk revalidation are required in **Paper Trading**.",
         title="Proposed setup only",
         icon=":material/info:",
@@ -1666,7 +2068,9 @@ def render_trade_setup_ws(
         sym = c1.text_input("Symbol", value=str(staged.get("symbol") or "AAPL"))
         mkts = ["us_equity", "india_equity", "india_fno", "forex", "precious_metals", "crypto"]
         mkt_default = str(staged.get("market") or "us_equity")
-        market = c2.selectbox("Market", options=mkts, index=mkts.index(mkt_default) if mkt_default in mkts else 0)
+        market = c2.selectbox((
+            "Market"
+        ), options=mkts, index=mkts.index(mkt_default) if mkt_default in mkts else 0)
         direction = c3.segmented_control(
             "Direction",
             options=["LONG", "SHORT"],
@@ -1674,13 +2078,31 @@ def render_trade_setup_ws(
         ) or "LONG"
         tfs = ["15m", "1h", "4h", "1d"]
         tf_default = str(staged.get("timeframe") or "1d")
-        timeframe = c4.selectbox("Timeframe", options=tfs, index=tfs.index(tf_default) if tf_default in tfs else 3)
+        timeframe = c4.selectbox(
+            "Timeframe", options=tfs, index=tfs.index(tf_default) if tf_default in tfs else 3
+        )
         c5, c6, c7 = st.columns(3)
-        entry_px = c5.number_input("Entry price (0 = latest close)", min_value=0.0, value=float(safe_float(staged.get("entry_price")) or 0.0), step=0.5)
-        stop_px = c6.number_input("Stop-loss price (0 = derive structurally)", min_value=0.0, value=float(safe_float(staged.get("stop_loss_price") or staged.get("stop_loss")) or 0.0), step=0.5)
-        port_val = c7.number_input("Portfolio equity override (0 = omit)", min_value=0.0, value=0.0, step=1000.0)
+        entry_px = c5.number_input(
+            "Entry price (0 = latest close)",
+            min_value=0.0,
+            value=float(safe_float(staged.get("entry_price")) or 0.0),
+            step=0.5,
+        )
+        stop_px = c6.number_input(
+            "Stop-loss price (0 = derive structurally)",
+            min_value=0.0,
+            value=float(
+                safe_float(staged.get("stop_loss_price") or staged.get("stop_loss")) or 0.0
+            ),
+            step=0.5,
+        )
+        port_val = c7.number_input(
+            "Portfolio equity override (0 = omit)", min_value=0.0, value=0.0, step=1000.0
+        )
         run_comm = st.checkbox("Include advisory 4-agent AI committee review", value=False)
-        submit_val = st.form_submit_button(":material/verified: Validate trade setup", type="primary")
+        submit_val = st.form_submit_button((
+            ":material/verified: Validate trade setup"
+        ), type="primary")
 
     if submit_val:
         payload: dict[str, Any] = {
@@ -1705,11 +2127,16 @@ def render_trade_setup_ws(
     if _render_error(plans, title="Validated setups unavailable"):
         return
     if not isinstance(plans, list) or not plans:
-        st.info("No validated trade plans stored yet. Validate a setup above to inspect levels on the chart.")
+        st.info(
+            "No validated trade plans stored yet. Validate a setup above to inspect levels on the "
+            "chart."
+        )
         return
 
     labels = [
-        f"{p.get('plan_id')} · {p.get('status')} · {p.get('direction')} {p.get('symbol')} ({p.get('timeframe')})"
+        f"{p.get('plan_id')} · {p.get('status')} · {p.get(
+            'direction'
+        )} {p.get('symbol')} ({p.get('timeframe')})"
         for p in plans
     ]
     sel_idx = st.selectbox(
@@ -1729,13 +2156,18 @@ def render_trade_setup_ws(
 
     entry_val = safe_float(plan.get("entry_price"))
     stop_val = safe_float(stop_info.get("stop_loss_price"))
+    est_qty = safe_float(sizing.get("estimated_quantity"))
     max_risk = (
-        abs(entry_val - stop_val) * safe_float(sizing.get("estimated_quantity"))
-        if (entry_val is not None and stop_val is not None and safe_float(sizing.get("estimated_quantity")) is not None)
+        abs(entry_val - stop_val) * est_qty
+        if (entry_val is not None and stop_val is not None and est_qty is not None)
         else None
     )
     best_rr = max(
-        (safe_float(t.get("net_rr")) or safe_float(t.get("gross_rr")) or 0.0 for t in targets if isinstance(t, dict)),
+        (
+            safe_float(t.get("net_rr")) or safe_float(t.get("gross_rr")) or 0.0
+            for t in targets
+            if isinstance(t, dict)
+        ),
         default=None,
     )
 
@@ -1747,33 +2179,78 @@ def render_trade_setup_ws(
     k1.metric("Entry", format_optional_metric(entry_val, decimals=4), border=True)
     k2.metric("Stop-loss", format_optional_metric(stop_val, decimals=4), border=True)
     k3.metric("Best R:R", format_optional_metric(best_rr, decimals=2), border=True)
-    k4.metric("Est. quantity", format_optional_metric(sizing.get("estimated_quantity"), decimals=4), border=True)
+    k4.metric(
+        "Est. quantity",
+        format_optional_metric(sizing.get("estimated_quantity"), decimals=4),
+        border=True,
+    )
     k5.metric("Max risk (est.)", format_optional_metric(max_risk, kind="money"), border=True)
-    k6.metric("Est. costs", format_optional_metric(cost_info.get("estimated_total_cost"), kind="money"), border=True)
+    k6.metric("Est. costs", format_optional_metric(cost_info.get(
+        "estimated_total_cost"
+    ), kind="money"), border=True)
 
     # Interactive supporting chart WITH Entry / Stop / Target lines!
     c_chart, c_det = st.columns([2.1, 1.3])
     with c_chart:
         with st.container(border=True):
-            _section_header("Setup levels on chart", "Entry, structural stop-loss, and targets overlaid on real OHLCV candles", icon=":material/candlestick_chart:")
+            _section_header("Setup levels on chart", (
+                "Entry, structural stop-loss, and targets overlaid on real OHLCV candles"
+            ), icon=":material/candlestick_chart:")
             p_sym = str(plan.get("symbol") or "AAPL")
             p_tf = str(plan.get("timeframe") or "1d")
             raw_b, is_sa = _fetch_bars_with_standalone_fallback(
-                api_get, p_sym, p_tf, TIMEFRAME_DEFAULT_DAYS.get(p_tf, 90), runtime_initialized=rt_init
+                api_get,
+                p_sym,
+                p_tf,
+                TIMEFRAME_DEFAULT_DAYS.get(p_tf, 90),
+                runtime_initialized=rt_init,
             )
-            bars = parse_bars_to_ohlcv(raw_b, symbol=p_sym, timeframe=p_tf) if not _is_error(raw_b) else []
+            bars = (
+                parse_bars_to_ohlcv(raw_b, symbol=p_sym, timeframe=p_tf)
+                if not _is_error(raw_b)
+                else []
+            )
             if bars:
                 price_lines: list[dict[str, Any]] = []
                 if entry_val is not None:
-                    price_lines.append({"label": "Entry", "price": entry_val, "color": "#3B82F6", "line_type": "solid"})
+                    price_lines.append(
+                        {
+                            "label": "Entry",
+                            "price": entry_val,
+                            "color": "#3B82F6",
+                            "line_type": "solid",
+                        }
+                    )
                 if stop_val is not None:
-                    price_lines.append({"label": "Stop", "price": stop_val, "color": "#EF4444", "line_type": "dashed"})
+                    price_lines.append(
+                        {
+                            "label": "Stop",
+                            "price": stop_val,
+                            "color": "#EF4444",
+                            "line_type": "dashed",
+                        }
+                    )
                 for idx_t, t in enumerate(targets[:3]):
                     if isinstance(t, dict) and safe_float(t.get("price")) is not None:
-                        price_lines.append({"label": t.get("label") or f"TP{idx_t + 1}", "price": float(t["price"]), "color": "#10B981", "line_type": "dashed"})
-                df_setup = add_volume_direction_columns(compute_indicator_frame(bars, overlays=("EMA 21",)))
+                        price_lines.append(
+                            {
+                                "label": t.get("label") or f"TP{idx_t + 1}",
+                                "price": float(t["price"]),
+                                "color": "#10B981",
+                                "line_type": "dashed",
+                            }
+                        )
+                df_setup = add_volume_direction_columns(
+                    compute_indicator_frame(bars, overlays=("EMA 21",))
+                )
                 st.echarts_chart(
-                    build_candlestick_option(df_setup, symbol=p_sym, timeframe=p_tf, overlays=("EMA 21",), price_lines=price_lines),
+                    build_candlestick_option(
+                        df_setup,
+                        symbol=p_sym,
+                        timeframe=p_tf,
+                        overlays=("EMA 21",),
+                        price_lines=price_lines,
+                    ),
                     height=390,
                     alt=f"Trade setup chart for {p_sym} showing entry, stop-loss, and targets",
                 )
@@ -1808,12 +2285,20 @@ def render_trade_setup_ws(
                 )
             comm = plan.get("committee")
             if isinstance(comm, dict):
-                st.markdown(f"**AI Committee (advisory):** {_badge(str(comm.get('verdict') or 'INSUFFICIENT_DATA').upper(), 'blue')} · conf `{format_optional_metric(comm.get('confidence'), decimals=2)}`")
+                st.markdown(
+                    "**AI Committee (advisory):** "
+                    f"{_badge(str(comm.get('verdict') or 'INSUFFICIENT_DATA').upper(), 'blue')} · "
+                    f"conf `{format_optional_metric(comm.get('confidence'), decimals=2)}`"
+                )
             if plan.get("warnings"):
                 st.warning("; ".join(str(w) for w in plan["warnings"]), title="Warnings")
 
             b1, b2 = st.columns(2)
-            if b1.button(":material/shield: Check Phase 9 risk", width="stretch", key=f"ws_ts_risk_{plan.get('plan_id')}"):
+            if b1.button(
+                ":material/shield: Check Phase 9 risk",
+                width="stretch",
+                key=f"ws_ts_risk_{plan.get('plan_id')}",
+            ):
                 r_dec = api_post("/risk/evaluate-plan", {"plan_id": plan.get("plan_id")})
                 if not _render_error(r_dec, title="Risk evaluation failed"):
                     st.session_state["p13_last_risk_decision"] = r_dec
@@ -1822,12 +2307,21 @@ def render_trade_setup_ws(
             if isinstance(last_dec, dict) and last_dec.get("plan_id") == plan.get("plan_id"):
                 st.info(
                     f"Phase 9 verdict: **{str(last_dec.get('verdict')).upper()}** · "
-                    f"Approved qty: `{last_dec.get('approved_quantity')}` · {last_dec.get('summary') or ''}"
+                    f"Approved qty: `{last_dec.get(
+                        'approved_quantity'
+                    )}` · {last_dec.get('summary') or ''}"
                 )
 
             if status == "VALID":
-                if b2.button(":material/playlist_add_check: Stage paper order", type="primary", width="stretch", key=f"ws_ts_stage_{plan.get('plan_id')}"):
-                    side = "buy" if str(plan.get("direction") or "LONG").upper() == "LONG" else "sell"
+                if b2.button(
+                    ":material/playlist_add_check: Stage paper order",
+                    type="primary",
+                    width="stretch",
+                    key=f"ws_ts_stage_{plan.get('plan_id')}",
+                ):
+                    side = "buy" if str(plan.get(
+                        "direction"
+                    ) or "LONG").upper() == "LONG" else "sell"
                     stage_payload: dict[str, Any] = {
                         "symbol": str(plan.get("symbol") or "").strip().upper(),
                         "side": side,
@@ -1843,7 +2337,9 @@ def render_trade_setup_ws(
                         stage_payload["stop_loss"] = float(stop_val)
                     staged_order = api_post("/paper-trading/orders", stage_payload)
                     if not _render_error(staged_order, title="Could not stage order"):
-                        st.success(f"Order `{staged_order.get('order_id')}` created with status `{staged_order.get('status')}`.")
+                        st.success(f"Order `{staged_order.get(
+                            'order_id'
+                        )}` created with status `{staged_order.get('status')}`.")
                         if navigate_to:
                             st.caption("Open **Paper Trading** to explicitly review and approve.")
             else:
@@ -1859,7 +2355,8 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
     """Professional paper-trading terminal. Never sends caller-supplied quotes."""
     st.warning(
         "**Paper trading only.** Every new order enters `pending_approval` and requires explicit "
-        "manual approval plus fresh Phase 9 deterministic risk revalidation using trusted provider quotes.",
+        "manual approval plus fresh Phase 9 deterministic risk revalidation using trusted provider "
+        "quotes.",
         title="Paper-only safeguard active",
         icon=":material/shield:",
     )
@@ -1872,42 +2369,75 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
     positions = port.get("positions") or []
     exp_info = compute_position_exposure(positions)
     k1, k2, k3, k4, k5, k6 = st.columns(6)
-    k1.metric("Account equity", format_optional_metric(port.get("total_value"), kind="money"), border=True)
+    k1.metric(
+        "Account equity", format_optional_metric(port.get("total_value"), kind="money"), border=True
+    )
     k2.metric("Available cash", format_optional_metric(port.get("cash"), kind="money"), border=True)
-    k3.metric("Gross exposure", format_optional_metric(exp_info["gross_exposure"], kind="money"), border=True)
+    k3.metric(
+        "Gross exposure",
+        format_optional_metric(exp_info["gross_exposure"], kind="money"),
+        border=True,
+    )
     k4.metric("Daily P&L", format_optional_metric(port.get("daily_pnl"), kind="money"), border=True)
-    k5.metric("Realized P&L", format_optional_metric(perf.get("realized_pnl") if not _is_error(perf) else None, kind="money"), border=True)
-    k6.metric("Unrealized P&L", format_optional_metric(perf.get("unrealized_pnl") if not _is_error(perf) else None, kind="money"), border=True)
+    k5.metric(
+        "Realized P&L",
+        format_optional_metric(
+            perf.get("realized_pnl") if not _is_error(perf) else None, kind="money"
+        ),
+        border=True,
+    )
+    k6.metric(
+        "Unrealized P&L",
+        format_optional_metric(
+            perf.get("unrealized_pnl") if not _is_error(perf) else None, kind="money"
+        ),
+        border=True,
+    )
 
     if port.get("circuit_breaker_active"):
-        st.error("Circuit breaker ACTIVE — new entry orders will be blocked.", title="Trading halted")
+        st.error((
+            "Circuit breaker ACTIVE — new entry orders will be blocked."
+        ), title="Trading halted")
 
     # Pending approvals prominent above tabs so operators never miss them
     pending = api_get("/paper-trading/orders", status="pending_approval")
     if not _is_error(pending) and isinstance(pending, list) and pending:
-        st.subheader(f"Pending manual approvals ({len(pending)})", icon=":material/pending_actions:")
+        st.subheader(f"Pending manual approvals ({len(pending)})", icon=(
+            ":material/pending_actions:"
+        ))
         for order in pending:
             oid = str(order.get("order_id"))
             with st.container(border=True):
                 c1, c2, c3 = st.columns([4, 1.1, 1.0], vertical_alignment="center")
-                reapp = f" {_badge('RE-APPROVAL REQUIRED', 'orange')}" if order.get("reapproval_required") else ""
+                reapp = f" {_badge((
+                    'RE-APPROVAL REQUIRED'
+                ), 'orange')}" if order.get("reapproval_required") else ""
                 side = str(order.get("side") or "").upper()
                 side_col = "green" if side == "BUY" else "red"
                 c1.markdown(
-                    f"{_badge(side, side_col)} **{order.get('remaining_qty')} {order.get('symbol')}** "
+                    f"{_badge(side, side_col)} **{order.get(
+                        'remaining_qty'
+                    )} {order.get('symbol')}** "
                     f"· `{order.get('order_type')}` · SL: `{order.get('stop_loss')}`{reapp}"
                 )
                 c1.caption(
                     f"Order `{oid}` · Plan: `{order.get('plan_id') or 'direct'}` · "
                     f"Risk decision: `{order.get('risk_decision_id') or '—'}`"
                 )
-                if c2.button(":material/check_circle: Approve", key=f"ws_apr_{oid}", type="primary", width="stretch"):
+                if c2.button(
+                    ":material/check_circle: Approve",
+                    key=f"ws_apr_{oid}",
+                    type="primary",
+                    width="stretch",
+                ):
                     res = api_post(f"/paper-trading/orders/{oid}/approve", {})
                     if not _render_error(res, title="Approval blocked"):
                         st.success(f"Approved {oid} · status: {res.get('order', {}).get('status')}")
                         st.rerun()
                 if c3.button(":material/cancel: Cancel", key=f"ws_can_{oid}", width="stretch"):
-                    res = api_post(f"/paper-trading/orders/{oid}/cancel", {"reason": "Cancelled from workstation"})
+                    res = api_post(f"/paper-trading/orders/{oid}/cancel", {"reason": (
+                        "Cancelled from workstation"
+                    )})
                     if not _render_error(res, title="Cancel failed"):
                         st.info(f"Cancelled {oid}.")
                         st.rerun()
@@ -1916,18 +2446,26 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
 
     # Operational actions (trusted runtime provider ONLY)
     with st.container(horizontal=True, vertical_alignment="bottom"):
-        proc_sym = st.text_input("Process trusted quote for symbol", value="AAPL", key="ws_pt_proc_sym")
+        proc_sym = st.text_input((
+            "Process trusted quote for symbol"
+        ), value="AAPL", key="ws_pt_proc_sym")
         if st.button(":material/sync: Process trusted quote", key="ws_pt_proc_btn"):
             res = api_post("/paper-trading/process-quote", {"symbol": proc_sym.strip().upper()})
             if not _render_error(res, title="Quote processing failed"):
-                st.success(f"Processed {res.get('symbol')} from {res.get('source')} · {len(res.get('executions') or [])} execution(s).")
+                st.success(f"Processed {res.get('symbol')} from {res.get('source')} · {len(res.get(
+                    'executions'
+                ) or [])} execution(s).")
         if st.button(":material/balance: Reconcile ledger", key="ws_pt_recon_btn"):
             rec = api_post("/paper-trading/reconcile")
             if not _render_error(rec, title="Reconciliation failed"):
                 if rec.get("reconciled"):
-                    st.success(f"Ledger reconciled · Equity discrepancy: {rec.get('equity_discrepancy')}")
+                    st.success(
+                        f"Ledger reconciled · Equity discrepancy: {rec.get('equity_discrepancy')}"
+                    )
                 else:
-                    st.error(f"Discrepancy: {rec.get('equity_discrepancy')} · Mismatches: {rec.get('order_fill_mismatches')}")
+                    st.error(f"Discrepancy: {rec.get('equity_discrepancy')} · Mismatches: {rec.get(
+                        'order_fill_mismatches'
+                    )}")
 
     t_pos, t_ord, t_new, t_exec, t_tr = st.tabs(
         ["Positions", "Orders", "New order ticket", "Executions & costs", "Closed trades"]
@@ -1943,11 +2481,19 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
                             "Symbol": p.get("symbol"),
                             "Side": str(p.get("side") or "").upper(),
                             "Qty": p.get("quantity"),
-                            "Avg entry": format_optional_metric(p.get("avg_entry_price"), decimals=4),
+                            "Avg entry": format_optional_metric(
+                                p.get("avg_entry_price"), decimals=4
+                            ),
                             "Current": format_optional_metric(p.get("current_price"), decimals=4),
-                            "Unrealized P&L": format_optional_metric(p.get("unrealized_pnl"), kind="money"),
-                            "Realized P&L": format_optional_metric(p.get("realized_pnl"), kind="money"),
-                            "Costs": format_optional_metric(p.get("accumulated_costs"), kind="money"),
+                            "Unrealized P&L": format_optional_metric(
+                                p.get("unrealized_pnl"), kind="money"
+                            ),
+                            "Realized P&L": format_optional_metric(
+                                p.get("realized_pnl"), kind="money"
+                            ),
+                            "Costs": format_optional_metric(
+                                p.get("accumulated_costs"), kind="money"
+                            ),
                             "Stop": format_optional_metric(p.get("stop_loss"), decimals=4),
                             "Target": format_optional_metric(p.get("take_profit"), decimals=4),
                             "Source": p.get("provider_source") or "—",
@@ -1994,20 +2540,37 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
         with st.form("ws_submit_paper_form", border=True):
             c1, c2, c3, c4 = st.columns(4)
             s_sym = c1.text_input("Symbol", value="AAPL", key="ws_ord_sym")
-            s_side = c2.segmented_control("Side", options=["buy", "sell"], default="buy", key="ws_ord_side") or "buy"
-            s_type = c3.selectbox("Order type", ["market", "limit", "stop", "stop_limit"], key="ws_ord_type")
-            s_mkt = c4.selectbox("Market", ["us_equity", "india_equity", "india_fno", "forex", "precious_metals", "crypto"], key="ws_ord_mkt")
+            s_side = (
+                c2.segmented_control(
+                    "Side", options=["buy", "sell"], default="buy", key="ws_ord_side"
+                )
+                or "buy"
+            )
+            s_type = c3.selectbox(
+                "Order type", ["market", "limit", "stop", "stop_limit"], key="ws_ord_type"
+            )
+            s_mkt = c4.selectbox("Market", ["us_equity", "india_equity", "india_fno", "forex", (
+                "precious_metals"
+            ), "crypto"], key="ws_ord_mkt")
             c5, c6, c7, c8 = st.columns(4)
             s_qty = c5.number_input("Quantity (0 = risk-sized)", min_value=0.0, value=0.0, step=1.0)
-            s_ref = c6.number_input("Reference price (0 = omit)", min_value=0.0, value=0.0, step=0.5)
+            s_ref = c6.number_input((
+                "Reference price (0 = omit)"
+            ), min_value=0.0, value=0.0, step=0.5)
             s_lim = c7.number_input("Limit price (0 = omit)", min_value=0.0, value=0.0, step=0.5)
             s_stp = c8.number_input("Stop trigger (0 = omit)", min_value=0.0, value=0.0, step=0.5)
             c9, c10, c11 = st.columns(3)
-            s_sl = c9.number_input("Protective stop-loss (required w/o plan)", min_value=0.0, value=0.0, step=0.5)
+            s_sl = c9.number_input((
+                "Protective stop-loss (required w/o plan)"
+            ), min_value=0.0, value=0.0, step=0.5)
             s_tp = c10.number_input("Take-profit (optional)", min_value=0.0, value=0.0, step=0.5)
             s_plan = c11.text_input("Validated plan ID (optional)", value="")
-            ack = st.checkbox("I confirm this is a simulated paper order requiring manual approval.")
-            submitted = st.form_submit_button(":material/send: Submit for manual approval", type="primary")
+            ack = st.checkbox(
+                "I confirm this is a simulated paper order requiring manual approval."
+            )
+            submitted = st.form_submit_button((
+                ":material/send: Submit for manual approval"
+            ), type="primary")
         if submitted:
             if not ack:
                 st.error("Confirm the paper-trading checkbox before submitting.")
@@ -2036,7 +2599,9 @@ def render_paper_trading_ws(api_get: ApiGet, api_post: ApiPost) -> None:
         execs = api_get("/paper-trading/executions", limit=250)
         if not _render_error(execs) and isinstance(execs, list) and execs:
             df_ex = pd.DataFrame(execs)
-            st.dataframe(df_ex, width="stretch", hide_index=True, alt="Paper executions and transaction costs")
+            st.dataframe(df_ex, width="stretch", hide_index=True, alt=(
+                "Paper executions and transaction costs"
+            ))
             st.download_button(
                 ":material/download: Export executions CSV",
                 df_ex.to_csv(index=False).encode("utf-8"),
@@ -2075,12 +2640,34 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
 
     if not _render_error(perf, title="Performance unavailable"):
         with st.container(horizontal=True):
-            st.metric("Total return", format_optional_metric(perf.get("total_return_pct"), kind="percent"), border=True)
-            st.metric("Win rate", format_optional_metric(perf.get("win_rate_pct"), kind="percent"), border=True)
-            st.metric("Profit factor", format_optional_metric(perf.get("profit_factor"), decimals=2), border=True)
-            st.metric("Expectancy / trade", format_optional_metric(perf.get("expectancy_per_trade"), kind="money"), border=True)
-            st.metric("Total costs", format_optional_metric(perf.get("total_costs_paid"), kind="money"), border=True)
-            st.metric("Consec. losses", format_optional_metric(risk.get("consecutive_losses") if not _is_error(risk) else None, kind="int"), border=True)
+            st.metric(
+                "Total return",
+                format_optional_metric(perf.get("total_return_pct"), kind="percent"),
+                border=True,
+            )
+            st.metric(
+                "Win rate",
+                format_optional_metric(perf.get("win_rate_pct"), kind="percent"),
+                border=True,
+            )
+            st.metric(
+                "Profit factor",
+                format_optional_metric(perf.get("profit_factor"), decimals=2),
+                border=True,
+            )
+            st.metric(
+                "Expectancy / trade",
+                format_optional_metric(perf.get("expectancy_per_trade"), kind="money"),
+                border=True,
+            )
+            st.metric(
+                "Total costs",
+                format_optional_metric(perf.get("total_costs_paid"), kind="money"),
+                border=True,
+            )
+            st.metric("Consec. losses", format_optional_metric(risk.get(
+                "consecutive_losses"
+            ) if not _is_error(risk) else None, kind="int"), border=True)
 
     equity_pts = api_get("/audit/equity", limit=2000)
     if _is_error(equity_pts) or not equity_pts:
@@ -2093,19 +2680,25 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
         with st.container(border=True, height="stretch"):
             _section_header("Equity curve & drawdown", icon=":material/show_chart:")
             if not df_eq.empty:
-                st.echarts_chart(build_equity_drawdown_option(df_eq), height=300, alt="Portfolio equity and drawdown")
+                st.echarts_chart(build_equity_drawdown_option(df_eq), height=300, alt=(
+                    "Portfolio equity and drawdown"
+                ))
             else:
                 st.info("No equity snapshots recorded yet.")
     with c2:
         with st.container(border=True, height="stretch"):
             _section_header("Daily & cumulative P&L", icon=":material/bar_chart:")
             if not daily_df.empty:
-                st.echarts_chart(build_daily_pnl_option(daily_df), height=300, alt="Daily and cumulative P&L")
+                st.echarts_chart(build_daily_pnl_option(daily_df), height=300, alt=(
+                    "Daily and cumulative P&L"
+                ))
             else:
                 st.info("No daily P&L series available yet.")
 
     positions = port.get("positions") if isinstance(port, dict) and not _is_error(port) else []
-    cash_val = safe_float(port.get("cash")) if isinstance(port, dict) and not _is_error(port) else None
+    cash_val = safe_float(port.get(
+        "cash"
+    )) if isinstance(port, dict) and not _is_error(port) else None
     exp_info = compute_position_exposure(positions)
 
     c3, c4 = st.columns([1.2, 1.8])
@@ -2114,18 +2707,26 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
             _section_header("Exposure & concentration", icon=":material/donut_large:")
             alloc_opt = build_exposure_breakdown_option(positions, cash=cash_val)
             if alloc_opt:
-                st.echarts_chart(alloc_opt, height=260, alt="Position concentration and cash allocation")
+                st.echarts_chart(
+                    alloc_opt, height=260, alt="Position concentration and cash allocation"
+                )
             if exp_info["top_symbol"]:
-                st.caption(f"Largest position: **{exp_info['top_symbol']}** ({exp_info['top_weight_pct']:.1f}% of gross exposure)")
+                st.caption(f"Largest position: **{exp_info['top_symbol']}** ({exp_info[(
+                    'top_weight_pct'
+                )]:.1f}% of gross exposure)")
 
     with c4:
         with st.container(border=True, height="stretch"):
             _section_header("Risk utilization & kill switch", icon=":material/shield:")
             if not _render_error(risk, title="Risk status unavailable"):
-                cb_active = bool(risk.get("circuit_breaker_active") or risk.get("circuit_breaker_engaged"))
+                cb_active = bool(risk.get("circuit_breaker_active") or risk.get(
+                    "circuit_breaker_engaged"
+                ))
                 ks_active = bool(risk.get("kill_switch_engaged"))
                 daily_loss = max(0.0, float(safe_float(risk.get("daily_loss_pct")) or 0.0))
-                max_daily_loss = max(0.0001, float(safe_float(risk.get("max_daily_loss_pct")) or 0.03))
+                max_daily_loss = max(0.0001, float(safe_float(risk.get(
+                    "max_daily_loss_pct"
+                )) or 0.03))
                 util = min(1.0, daily_loss / max_daily_loss)
 
                 if ks_active or cb_active:
@@ -2135,12 +2736,25 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
                         title="Trading halted",
                     )
                 else:
-                    st.success("Risk engine active and enforcing deterministic vetoes.", title="Normal operation")
+                    st.success(
+                        "Risk engine active and enforcing deterministic vetoes.",
+                        title="Normal operation",
+                    )
 
-                st.progress(util, text=f"Daily loss limit utilization: {daily_loss * 100:.2f}% / {max_daily_loss * 100:.2f}%")
+                st.progress(
+                    util,
+                    text=(
+                        f"Daily loss limit utilization: {daily_loss * 100:.2f}% / "
+                        f"{max_daily_loss * 100:.2f}%"
+                    ),
+                )
                 b1, b2 = st.columns(2)
-                if b1.button(":material/block: Engage kill", type="primary", width="stretch", key="ws_ks_on"):
-                    r = api_post("/runtime/kill-switch", params={"reason": "Engaged from Performance & Risk"})
+                if b1.button(
+                    ":material/block: Engage kill", type="primary", width="stretch", key="ws_ks_on"
+                ):
+                    r = api_post("/runtime/kill-switch", params={"reason": (
+                        "Engaged from Performance & Risk"
+                    )})
                     if not _render_error(r):
                         st.warning("Kill switch engaged.")
                         st.rerun()
@@ -2159,8 +2773,12 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
         df_t = pd.DataFrame(trades)
         if "market" in df_t.columns and "net_pnl" in df_t.columns:
             st.subheader("Breakdown by market", icon=":material/pie_chart:")
-            mkt_df = df_t.groupby("market", as_index=False).agg(trades=("net_pnl", "count"), net_pnl=("net_pnl", "sum"))
-            st.dataframe(mkt_df, width="stretch", hide_index=True, alt="Closed trade performance breakdown by market")
+            mkt_df = df_t.groupby("market", as_index=False).agg(
+                trades=("net_pnl", "count"), net_pnl=("net_pnl", "sum")
+            )
+            st.dataframe(mkt_df, width="stretch", hide_index=True, alt=(
+                "Closed trade performance breakdown by market"
+            ))
 
     decisions = api_get("/risk/decisions", limit=50)
     if not _render_error(decisions) and isinstance(decisions, list) and decisions:
@@ -2174,8 +2792,18 @@ def render_performance_risk_ws(api_get: ApiGet, api_post: ApiPost) -> None:
                         "Dir": d.get("direction"),
                         "Verdict": str(d.get("verdict") or "").upper(),
                         "Approved qty": d.get("approved_quantity"),
-                        "Est. risk %": format_optional_metric((safe_float(d.get("estimated_risk_pct")) or 0) * 100.0 if safe_float(d.get("estimated_risk_pct")) is not None else None, kind="percent"),
-                        "Port. risk %": format_optional_metric((safe_float(d.get("projected_portfolio_risk_pct")) or 0) * 100.0 if safe_float(d.get("projected_portfolio_risk_pct")) is not None else None, kind="percent"),
+                        "Est. risk %": format_optional_metric(
+                            (safe_float(d.get("estimated_risk_pct")) or 0) * 100.0
+                            if safe_float(d.get("estimated_risk_pct")) is not None
+                            else None,
+                            kind="percent",
+                        ),
+                        "Port. risk %": format_optional_metric(
+                            (safe_float(d.get("projected_portfolio_risk_pct")) or 0) * 100.0
+                            if safe_float(d.get("projected_portfolio_risk_pct")) is not None
+                            else None,
+                            kind="percent",
+                        ),
                         "Summary": d.get("summary") or "—",
                         "Time": _ts_short(d.get("decided_at")),
                     }
@@ -2213,10 +2841,28 @@ def render_system_health_ws(
     h1, h2, h3, h4, h5, h6 = st.columns(6)
     h1.metric("Backend API", "Reachable" if backend_ok else "Unreachable", border=True)
     h2.metric("Runtime", state_label.replace("RUNTIME ", ""), border=True)
-    h3.metric("Providers", str(prov_health.get("status") if isinstance(prov_health, dict) and not _is_error(prov_health) else "unavailable"), border=True)
-    h4.metric("LLM probe", str(llm_health.get("llm") if isinstance(llm_health, dict) and not _is_error(llm_health) else "unavailable"), border=True)
+    h3.metric(
+        "Providers",
+        str(
+            prov_health.get("status")
+            if isinstance(prov_health, dict) and not _is_error(prov_health)
+            else "unavailable"
+        ),
+        border=True,
+    )
+    h4.metric(
+        "LLM probe",
+        str(
+            llm_health.get("llm")
+            if isinstance(llm_health, dict) and not _is_error(llm_health)
+            else "unavailable"
+        ),
+        border=True,
+    )
     h5.metric("Redis", str((services or {}).get("redis", "unavailable")), border=True)
-    h6.metric("Kill switch", "ENGAGED" if (isinstance(snap, dict) and snap.get("kill_switch_engaged")) else "Released", border=True)
+    h6.metric("Kill switch", "ENGAGED" if (isinstance(snap, dict) and snap.get(
+        "kill_switch_engaged"
+    )) else "Released", border=True)
 
     st.caption(f"{_badge(state_label, state_color)}  {state_detail} · Checked `{_now_utc_label()}`")
 
@@ -2226,7 +2872,9 @@ def render_system_health_ws(
 
     with tab_ov:
         if isinstance(llm_health, dict) and llm_health.get("error"):
-            st.warning(str(llm_health["error"]), title=f"LLM provider ({llm_health.get('provider', 'unknown')})")
+            st.warning(str(llm_health["error"]), title=f"LLM provider ({llm_health.get((
+                'provider'
+            ), 'unknown')})")
 
         st.markdown("**Market-data providers**")
         if isinstance(prov_health, dict) and not _is_error(prov_health):
@@ -2239,7 +2887,9 @@ def render_system_health_ws(
                                 "Provider": name,
                                 "Status": d.get("status", "unknown"),
                                 "Feed": d.get("feed") or "—",
-                                "Entitled": "yes" if d.get("feed_entitled") is True else ("no" if d.get("feed_entitled") is False else "—"),
+                                "Entitled": "yes"
+                                if d.get("feed_entitled") is True
+                                else ("no" if d.get("feed_entitled") is False else "—"),
                                 "Failures": d.get("consecutive_failures", 0),
                                 "Cooldown (s)": d.get("cooldown_remaining_seconds", 0),
                                 "Last error": d.get("last_error") or "—",
@@ -2252,14 +2902,19 @@ def render_system_health_ws(
                     alt="Market-data provider health",
                 )
             elif prov_health.get("status") == "not_started":
-                st.info("Runtime is stopped (backend is healthy). Standalone read-only Yahoo/CCXT charts still work; initialize the runtime to inspect all configured providers.")
+                st.info(
+                    "Runtime is stopped (backend is healthy). Standalone read-only Yahoo/CCXT "
+                    "charts still work; initialize the runtime to inspect all configured providers."
+                )
         else:
             _render_error(prov_health, title="Provider health unavailable")
 
         st.markdown("**Brokers & authoritative paper ledger**")
         if isinstance(broker_health, dict) and not _is_error(broker_health):
             brokers = broker_health.get("brokers") or {}
-            st.caption(f"Authoritative ledger: `{broker_health.get('authoritative_ledger', 'realistic_paper_engine')}` (paper-only, manual approval mandatory)")
+            st.caption(f"Authoritative ledger: `{broker_health.get('authoritative_ledger', (
+                'realistic_paper_engine'
+            ))}` (paper-only, manual approval mandatory)")
             if brokers:
                 st.dataframe(
                     pd.DataFrame(
@@ -2280,7 +2935,10 @@ def render_system_health_ws(
                     alt="Broker connectivity status",
                 )
             elif broker_health.get("status") == "not_started":
-                st.info("Brokers will populate after runtime initialization. Paper trading remains strictly paper-only.")
+                st.info(
+                    "Brokers will populate after runtime initialization. Paper trading remains "
+                    "strictly paper-only."
+                )
 
         agents = api_get("/agents")
         st.markdown("**Agent availability**")
@@ -2288,7 +2946,11 @@ def render_system_health_ws(
             st.dataframe(
                 pd.DataFrame(
                     [
-                        {"Agent": a.get("name"), "Type": a.get("type"), "Enabled": "Yes" if a.get("enabled") else "No"}
+                        {
+                            "Agent": a.get("name"),
+                            "Type": a.get("type"),
+                            "Enabled": "Yes" if a.get("enabled") else "No",
+                        }
                         for a in agents
                     ]
                 ),
@@ -2309,24 +2971,60 @@ def render_system_health_ws(
         pt_audit = api_get("/paper-trading/audit", limit=200)
         if isinstance(pt_audit, list):
             for ev in pt_audit:
-                combined.append({"timestamp": ev.get("timestamp"), "source": "paper_trading", "level": ev.get("level", "info"), "event_type": ev.get("event_type"), "symbol": ev.get("symbol"), "order_id": ev.get("order_id"), "detail": ev.get("detail")})
+                combined.append(
+                    {
+                        "timestamp": ev.get("timestamp"),
+                        "source": "paper_trading",
+                        "level": ev.get("level", "info"),
+                        "event_type": ev.get("event_type"),
+                        "symbol": ev.get("symbol"),
+                        "order_id": ev.get("order_id"),
+                        "detail": ev.get("detail"),
+                    }
+                )
         sys_audit = api_get("/audit/log", limit=200)
         if isinstance(sys_audit, list):
             for ev in sys_audit:
-                combined.append({"timestamp": ev.get("timestamp"), "source": "runtime", "level": ev.get("level", "info"), "event_type": ev.get("category"), "symbol": (ev.get("metadata") or {}).get("symbol") if isinstance(ev.get("metadata"), dict) else None, "order_id": (ev.get("metadata") or {}).get("order_id") if isinstance(ev.get("metadata"), dict) else None, "detail": ev.get("message") or ev.get("detail")})
+                meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                combined.append(
+                    {
+                        "timestamp": ev.get("timestamp"),
+                        "source": "runtime",
+                        "level": ev.get("level", "info"),
+                        "event_type": ev.get("category"),
+                        "symbol": meta.get("symbol"),
+                        "order_id": meta.get("order_id"),
+                        "detail": ev.get("message") or ev.get("detail"),
+                    }
+                )
         risk_decs = api_get("/risk/decisions", limit=100)
         if isinstance(risk_decs, list):
             for d in risk_decs:
-                combined.append({"timestamp": d.get("decided_at"), "source": "risk_engine", "level": "warn" if d.get("verdict") in ("rejected", "needs_review") else "info", "event_type": f"risk_{d.get('verdict')}", "symbol": d.get("symbol"), "order_id": d.get("plan_id"), "detail": d.get("summary")})
+                verdict = d.get("verdict")
+                combined.append(
+                    {
+                        "timestamp": d.get("decided_at"),
+                        "source": "risk_engine",
+                        "level": "warn" if verdict in ("rejected", "needs_review") else "info",
+                        "event_type": f"risk_{verdict}",
+                        "symbol": d.get("symbol"),
+                        "order_id": d.get("plan_id"),
+                        "detail": d.get("summary"),
+                    }
+                )
 
         c1, c2, c3 = st.columns([3, 1, 1])
         q = c1.text_input("Search symbol, event, order ID, or message", key="ws_aud_q")
         lvl = c2.selectbox("Level", ["all", "info", "warn", "error"], key="ws_aud_lvl")
-        src = c3.selectbox("Source", ["all", "paper_trading", "risk_engine", "runtime"], key="ws_aud_src")
+        src = c3.selectbox("Source", ["all", (
+            "paper_trading"
+        ), "risk_engine", "runtime"], key="ws_aud_src")
         filtered = filter_audit_records(combined, query=q, level=lvl, source=src)
         filtered.sort(key=lambda r: str(r.get("timestamp") or ""), reverse=True)
         if filtered:
-            st.dataframe(pd.DataFrame(filtered), width="stretch", hide_index=True, alt="Combined searchable audit log")
+            st.dataframe(pd.DataFrame(filtered), width="stretch", hide_index=True, alt=(
+                "Combined searchable audit log"
+            ))
         else:
             st.info("No audit records match current filters.")
 
@@ -2337,12 +3035,44 @@ def render_system_health_ws(
             risk_cfg = config.get("risk", {}) or {}
             exec_cfg = config.get("execution", {}) or {}
             c1, c2, c3 = st.columns(3)
-            new_mode = c1.selectbox("LLM mode", ["local", "cloud", "hybrid"], index=["local", "cloud", "hybrid"].index(llm.get("mode", "local")) if llm.get("mode") in ("local", "cloud", "hybrid") else 0, key="ws_cfg_llm")
-            new_exec = c2.selectbox("Execution mode", ["python", "tradingview", "both"], index=["python", "tradingview", "both"].index(exec_cfg.get("mode", "python")) if exec_cfg.get("mode") in ("python", "tradingview", "both") else 0, key="ws_cfg_exec")
-            new_max_pos = c3.slider("Max position %", 0.0, 0.5, float(risk_cfg.get("max_position_pct", 0.05)), step=0.005, key="ws_cfg_pos")
+            new_mode = c1.selectbox(
+                "LLM mode",
+                ["local", "cloud", "hybrid"],
+                index=["local", "cloud", "hybrid"].index(llm.get("mode", "local"))
+                if llm.get("mode") in ("local", "cloud", "hybrid")
+                else 0,
+                key="ws_cfg_llm",
+            )
+            new_exec = c2.selectbox(
+                "Execution mode",
+                ["python", "tradingview", "both"],
+                index=["python", "tradingview", "both"].index(exec_cfg.get("mode", "python"))
+                if exec_cfg.get("mode") in ("python", "tradingview", "both")
+                else 0,
+                key="ws_cfg_exec",
+            )
+            new_max_pos = c3.slider(
+                "Max position %",
+                0.0,
+                0.5,
+                float(risk_cfg.get("max_position_pct", 0.05)),
+                step=0.005,
+                key="ws_cfg_pos",
+            )
 
-            if api_put is not None and st.button(":material/save: Apply safe settings", type="primary", key="ws_cfg_apply"):
-                r = api_put("/config", {"config": {"llm": {"mode": new_mode}, "execution": {"mode": new_exec}, "risk": {"max_position_pct": float(new_max_pos)}}})
+            if api_put is not None and st.button(
+                ":material/save: Apply safe settings", type="primary", key="ws_cfg_apply"
+            ):
+                r = api_put(
+                    "/config",
+                    {
+                        "config": {
+                            "llm": {"mode": new_mode},
+                            "execution": {"mode": new_exec},
+                            "risk": {"max_position_pct": float(new_max_pos)},
+                        }
+                    },
+                )
                 if not _render_error(r):
                     st.success("Configuration updated.")
 
@@ -2354,10 +3084,15 @@ def render_system_health_ws(
         st.markdown(
             """
 ### Safety guarantees
-- **Paper trading only:** All executions route through the authoritative SQLite paper ledger (or explicitly enabled paper-only broker adapters like Alpaca Paper).
-- **Mandatory manual approval:** No automated or strategy order executes without explicit human approval.
-- **Deterministic risk veto:** Phase 9 risk controls revalidate every order against a fresh portfolio snapshot and trusted provider quote immediately before filling.
-- **Standalone charts:** Market Terminal and Dashboard charts work read-only when the automated runtime is stopped, without starting the trading loop.
-- **Authentication:** API endpoints fail closed when `NEXUSTRADE_API_TOKEN` is unset unless explicit loopback-only local development mode is opted in.
+- **Paper trading only:** All executions route through the authoritative SQLite paper ledger (or
+  explicitly enabled paper-only broker adapters like Alpaca Paper).
+- **Mandatory manual approval:** No automated or strategy order executes without explicit human
+  approval.
+- **Deterministic risk veto:** Phase 9 risk controls revalidate every order against a fresh
+  portfolio snapshot and trusted provider quote immediately before filling.
+- **Standalone charts:** Market Terminal and Dashboard charts work read-only when the automated
+  runtime is stopped, without starting the trading loop.
+- **Authentication:** API endpoints fail closed when `NEXUSTRADE_API_TOKEN` is unset unless explicit
+  loopback-only local development mode is opted in.
 """
         )

@@ -58,9 +58,13 @@ def compute_order_fingerprint(order: Order) -> str:
         "quantity": round(float(order.quantity), 8),
         "price": round(float(order.price), 8) if order.price is not None else None,
         "stop_loss": round(float(order.stop_loss), 8) if order.stop_loss is not None else None,
-        "take_profit": round(float(order.take_profit), 8) if order.take_profit is not None else None,
+        "take_profit": round(float(order.take_profit), 8)
+        if order.take_profit is not None
+        else None,
         "time_in_force": (order.time_in_force or "DAY").upper(),
-        "client_order_id": str(meta.get("client_order_id")) if meta.get("client_order_id") else None,
+        "client_order_id": str(meta.get("client_order_id"))
+        if meta.get("client_order_id")
+        else None,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -98,7 +102,9 @@ class ApprovalAuthorizationRegistry:
         with self._lock:
             return list(self._audit)
 
-    def _record_audit(self, event_type: str, auth: ApprovalAuthorization | None, detail: str) -> None:
+    def _record_audit(
+        self, event_type: str, auth: ApprovalAuthorization | None, detail: str
+    ) -> None:
         self._audit.append(
             {
                 "timestamp": datetime.now(UTC).isoformat(),
@@ -145,7 +151,9 @@ class ApprovalAuthorizationRegistry:
             )
             self._by_token[token] = auth
             self._by_approval_id[clean_id] = token
-            self._record_audit("approval_issued", auth, f"Issued server-side approval for {auth.symbol}")
+            self._record_audit((
+                "approval_issued"
+            ), auth, f"Issued server-side approval for {auth.symbol}")
             return token
 
     def revoke(
@@ -184,7 +192,8 @@ class ApprovalAuthorizationRegistry:
                     f"Missing server-side approval token for {order.symbol}",
                 )
             raise ApprovalAuthorizationError(
-                "Missing server-side manual approval token; untrusted metadata flags cannot authorize Alpaca orders."
+                "Missing server-side manual approval token; untrusted metadata flags cannot "
+                "authorize Alpaca orders."
             )
 
         ts = (now or datetime.now(UTC)).astimezone(UTC)
@@ -205,7 +214,8 @@ class ApprovalAuthorizationRegistry:
                     f"Attempted use of revoked approval: {auth.revoked_reason}",
                 )
                 raise ApprovalAuthorizationError(
-                    f"Manual approval {auth.approval_id!r} has been revoked ({auth.revoked_reason})."
+                    f"Manual approval {auth.approval_id!r} has been revoked "
+                    f"({auth.revoked_reason})."
                 )
 
             if auth.consumed:
@@ -215,7 +225,8 @@ class ApprovalAuthorizationRegistry:
                     "Attempted reuse of already-consumed approval token",
                 )
                 raise ApprovalAuthorizationError(
-                    f"Manual approval {auth.approval_id!r} has already been consumed and cannot be reused."
+                    f"Manual approval {auth.approval_id!r} has already been consumed and cannot be "
+                    "reused."
                 )
 
             if ts > auth.expires_at:
@@ -233,10 +244,12 @@ class ApprovalAuthorizationRegistry:
                 self._record_audit(
                     "approval_rejected",
                     auth,
-                    f"Order fingerprint mismatch (expected={auth.order_fingerprint[:12]}, got={actual_fp[:12]})",
+                    f"Order fingerprint mismatch (expected={auth.order_fingerprint[:12]}, "
+                    f"got={actual_fp[:12]})",
                 )
                 raise ApprovalAuthorizationError(
-                    f"Order does not match approved snapshot for {auth.approval_id!r} (post-approval modification rejected)."
+                    f"Order does not match approved snapshot for {auth.approval_id!r} "
+                    "(post-approval modification rejected)."
                 )
 
             auth.consumed = True
