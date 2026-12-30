@@ -1,0 +1,77 @@
+# NexusTrade 2.0 — Professional Dark Trading Workstation Theme
+# Configured via native Streamlit 1.67 theme tokens (zero CSS hacks).
+
+[theme]
+base = "dark"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B0F17"
+secondaryBackgroundColor = "#131926"
+textColor = "#E6EDF5"
+linkColor = "#60A5FA"
+borderColor = "#243044"
+codeBackgroundColor = "#0F1522"
+codeTextColor = "#93C5FD"
+
+# Semantic financial status colors
+greenColor = "#10B981"
+greenBackgroundColor = "#052E22"
+greenTextColor = "#34D399"
+redColor = "#EF4444"
+redBackgroundColor = "#2E0E12"
+redTextColor = "#F87171"
+orangeColor = "#F59E0B"
+orangeBackgroundColor = "#2D1F06"
+orangeTextColor = "#FBBF24"
+yellowColor = "#EAB308"
+blueColor = "#3B82F6"
+blueBackgroundColor = "#0C2142"
+blueTextColor = "#60A5FA"
+violetColor = "#8B5CF6"
+grayColor = "#64748B"
+
+# Typography
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap"
+baseFontSize = 13
+baseFontWeight = 400
+codeFontSize = "0.82rem"
+codeFontWeight = 400
+headingFontSizes = ["24px", "18px", "15px", "13px", "12px", "11px"]
+headingFontWeights = [700, 600, 600, 600, 500, 500]
+metricValueFontSize = "1.3rem"
+metricValueFontWeight = 700
+linkUnderline = false
+
+# Chrome, borders, density
+baseRadius = "8px"
+buttonRadius = "6px"
+showWidgetBorder = true
+showSidebarBorder = true
+paddingTop = "1.25rem"
+paddingBottom = "2.5rem"
+
+# Dataframe chrome
+dataframeBorderColor = "#1F2A3C"
+dataframeHeaderBackgroundColor = "#161E2E"
+dataframeHeaderTextColor = "#94A3B8"
+
+# Financial chart palette
+chartCategoricalColors = ["#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#06B6D4", "#EF4444", "#94A3B8"]
+chartSequentialColors = ["#0F172A", "#1E293B", "#1E3A5F", "#1D4ED8", "#2563EB", "#3B82F6", "#60A5FA", "#93C5FD", "#BFDBFE", "#DBEAFE"]
+
+[theme.sidebar]
+backgroundColor = "#0E131E"
+secondaryBackgroundColor = "#151D2C"
+textColor = "#CBD5E1"
+borderColor = "#1E2839"
+primaryColor = "#3B82F6"
+linkColor = "#60A5FA"
+codeBackgroundColor = "#111827"
+codeTextColor = "#93C5FD"
+paddingTop = "1rem"
+paddingBottom = "1.5rem"
+
+[client]
+toolbarMode = "minimal"
+showSidebarNavigation = false

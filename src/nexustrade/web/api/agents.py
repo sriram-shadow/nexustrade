@@ -52,9 +52,10 @@ async def list_committee_evaluations(
 async def run_committee_benchmark(
     payload: CommitteeBenchmarkRequest,
 ) -> dict[str, Any]:
-    """Run the four-agent committee across historical store data or explicit synthetic archetypes."""
+    """
+    Run the four-agent committee across historical store data or explicit synthetic archetypes.
+    """
     from nexustrade.committee import (
-        CommitteeConfig,
         CommitteeEvaluator,
         HistoricalDataUnavailableError,
         build_historical_cases_from_store,
@@ -81,9 +82,14 @@ async def run_committee_benchmark(
     else:
         cases = build_synthetic_benchmark_cases()
 
-    cfg = CommitteeConfig(
-        min_confidence=payload.min_confidence,
-        timeout_seconds=payload.timeout_seconds,
+    from nexustrade.core.config import resolve_committee_config
+
+    base_cfg = resolve_committee_config(getattr(loop, "config", None))
+    cfg = base_cfg.model_copy(
+        update={
+            "min_confidence": payload.min_confidence,
+            "timeout_seconds": payload.timeout_seconds,
+        }
     )
     evaluator = CommitteeEvaluator(store=_evaluation_store())
     report = await evaluator.evaluate_profile(

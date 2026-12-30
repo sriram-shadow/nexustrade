@@ -27,7 +27,7 @@ class DataRouter(DataProviderInterface):
     """Routes data requests to the best available provider."""
 
     @classmethod
-    def from_config(cls, data_config: Any) -> "DataRouter":
+    def from_config(cls, data_config: Any) -> DataRouter:
         reliability = data_config.provider_reliability
         router = cls(
             quote_max_age_seconds=reliability.quote_max_age_seconds,
@@ -404,7 +404,9 @@ class DataRouter(DataProviderInterface):
                 result = await provider.get_news(symbol, limit)
             except Exception as exc:
                 self._provider_health.record_failure(provider.name, str(exc))
-                logger.warning("Provider %s failed to fetch news for %s: %s", provider.name, symbol, exc)
+                logger.warning((
+                    "Provider %s failed to fetch news for %s: %s"
+                ), provider.name, symbol, exc)
                 continue
             self._provider_health.record_success(provider.name)
             if result:
@@ -419,7 +421,9 @@ class DataRouter(DataProviderInterface):
                 result = await provider.get_fundamentals(symbol)
             except Exception as exc:
                 self._provider_health.record_failure(provider.name, str(exc))
-                logger.warning("Provider %s failed to fetch fundamentals for %s: %s", provider.name, symbol, exc)
+                logger.warning((
+                    "Provider %s failed to fetch fundamentals for %s: %s"
+                ), provider.name, symbol, exc)
                 continue
             self._provider_health.record_success(provider.name)
             if result:
@@ -436,7 +440,9 @@ class DataRouter(DataProviderInterface):
                 result = await provider.get_technicals(symbol, timeframe)
             except Exception as exc:
                 self._provider_health.record_failure(provider.name, str(exc))
-                logger.warning("Provider %s failed to fetch technicals for %s: %s", provider.name, symbol, exc)
+                logger.warning((
+                    "Provider %s failed to fetch technicals for %s: %s"
+                ), provider.name, symbol, exc)
                 continue
             self._provider_health.record_success(provider.name)
             if result is not None:
@@ -451,7 +457,9 @@ class DataRouter(DataProviderInterface):
                 result = await provider.get_chart_image(symbol, timeframe)
             except Exception as exc:
                 self._provider_health.record_failure(provider.name, str(exc))
-                logger.warning("Provider %s failed to fetch chart image for %s: %s", provider.name, symbol, exc)
+                logger.warning((
+                    "Provider %s failed to fetch chart image for %s: %s"
+                ), provider.name, symbol, exc)
                 continue
             self._provider_health.record_success(provider.name)
             if result is not None:

@@ -39,7 +39,7 @@ def _normalize_bars(bars: list[Any], timeframe: str) -> list[dict[str, Any]]:
         if previous is not None and timestamp <= previous:
             raise ValueError("OHLC timestamps must be chronological and unique.")
         previous = timestamp
-        candle = {"timestamp": timestamp.isoformat()}
+        candle: dict[str, Any] = {"timestamp": timestamp.isoformat()}
         for field in ("open", "high", "low", "close"):
             value = float(_value(raw, field))
             if not math.isfinite(value) or value <= 0:
@@ -175,7 +175,7 @@ def screen_latest(
     }
     if not setups:
         return {"status": "no_setup", "timeframe": timeframe, **metrics}
-    candidate = max(setups, key=lambda item: item["score"])
+    candidate = max(setups, key=lambda item: float(str(item["score"])))
     return {
         "status": "candidate_for_review", "timeframe": timeframe,
         **metrics, **candidate,

@@ -151,7 +151,16 @@ class ContextConfig(BaseModel):
             raise ValueError("min_candles must be >= 5")
         return value
 
-    @field_validator("adx_trending_threshold", "low_atr_pct", "high_atr_pct", "low_vol_ratio", "high_vol_ratio", "low_volume_ratio", "high_volume_ratio", "cluster_pct")
+    @field_validator(
+        "adx_trending_threshold",
+        "low_atr_pct",
+        "high_atr_pct",
+        "low_vol_ratio",
+        "high_vol_ratio",
+        "low_volume_ratio",
+        "high_volume_ratio",
+        "cluster_pct",
+    )
     @classmethod
     def _val_positive(cls, value: float) -> float:
         if not math.isfinite(value) or value <= 0.0:
@@ -268,7 +277,8 @@ class SymbolMarketContext(BaseModel):
     suitable_strategies: dict[str, StrategySuitability] = Field(default_factory=dict)
     summary_reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = (
-        "Derived clarity/confidence scores summarize closed-candle indicator alignment, not trade win probabilities.",
+        "Derived clarity/confidence scores summarize closed-candle indicator alignment, not trade "
+        "win probabilities.",
     )
 
 

@@ -29,7 +29,8 @@ class StrategySpec(BaseModel):
             and not self.name
         ):
             raise ValueError(
-                "StrategySpec requires at least one of strategy_type, strategy_yaml, yaml_dict, or name"
+                "StrategySpec requires at least one of strategy_type, strategy_yaml, yaml_dict, or "
+                "name"
             )
 
 

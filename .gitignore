@@ -35,6 +35,12 @@ models/finbert/*
 # Data cache
 *.db
 *.sqlite
+*.sqlite3
+*.sqlite3-*
+
+# Local runtime state & credentials
+.nexustrade/
+*.dpapi
 
 # OS
 .DS_Store

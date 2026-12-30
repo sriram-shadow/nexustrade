@@ -190,6 +190,8 @@ class NotificationConfig(BaseModel):
 class NexusTradeConfig(BaseSettings):
     """Root configuration — all settings validated by Pydantic."""
     llm: LLMConfig
+    committee: dict[str, Any] | None = None
+    command_center: dict[str, Any] | None = None
     agents: AgentConfig = AgentConfig()
     execution: ExecutionConfig = ExecutionConfig()
     markets: dict[str, MarketConfig] = {}
@@ -229,7 +231,26 @@ def load_config(
     if env_overrides:
         _deep_merge(yaml_data, env_overrides)
 
-    return NexusTradeConfig(**yaml_data)
+    cfg = NexusTradeConfig(**yaml_data)
+    # Securely resolve local FreeLLMAPI key from Windows DPAPI in-memory only
+    # for every channel/fallback targeting local FreeLLMAPI (127.0.0.1:31415)
+    # when not explicitly provided via YAML overrides or environment variable.
+    try:
+        from nexustrade.llm.credentials import FREELLMAPI_KEY_NAME, resolve_api_key
+        from nexustrade.llm.freellmapi import is_freellmapi_url
+
+        dpapi_key = resolve_api_key(FREELLMAPI_KEY_NAME)
+        if dpapi_key:
+            llm_entries: list[LLMProviderConfig] = [cfg.llm.fast, cfg.llm.deep]
+            if cfg.llm.vision is not None:
+                llm_entries.append(cfg.llm.vision)
+            llm_entries.extend(cfg.llm.fallbacks)
+            for entry in llm_entries:
+                if is_freellmapi_url(entry.base_url) and not entry.api_key:
+                    entry.api_key = dpapi_key
+    except Exception:
+        pass
+    return cfg
 
 
 def _extract_env_overrides(prefix: str, delimiter: str) -> dict[str, Any]:
@@ -244,6 +265,42 @@ def _extract_env_overrides(prefix: str, delimiter: str) -> dict[str, Any]:
             d = d.setdefault(part, {})
         d[parts[-1]] = value
     return result
+
+
+def resolve_committee_config(cfg: Any | None) -> Any:
+    """Build a validated ``CommitteeConfig`` from ``NexusTradeConfig.committee``.
+
+    Returns the backward-compatible legacy default ``CommitteeConfig()`` when
+    ``committee`` is omitted or ``None``. Handles stringified env overrides
+    such as ``NEXUS__COMMITTEE__STAGED_REVIEW_ENABLED=false``.
+    """
+    from nexustrade.committee.models import CommitteeConfig
+
+    raw = getattr(cfg, "committee", None) if cfg is not None else None
+    if not raw:
+        return CommitteeConfig()
+    if isinstance(raw, CommitteeConfig):
+        return raw
+    if isinstance(raw, dict):
+        return CommitteeConfig.model_validate(raw)
+    raise ValueError(f"Invalid committee configuration type: {type(raw).__name__}")
+
+
+def resolve_command_center_config(cfg: Any | None) -> Any:
+    """Build a validated ``CommandCenterConfig`` from ``NexusTradeConfig.command_center``.
+
+    Returns safe conservative defaults when ``command_center`` is omitted or ``None``.
+    """
+    from nexustrade.command_center.models import CommandCenterConfig
+
+    raw = getattr(cfg, "command_center", None) if cfg is not None else None
+    if not raw:
+        return CommandCenterConfig()
+    if isinstance(raw, CommandCenterConfig):
+        return raw
+    if isinstance(raw, dict):
+        return CommandCenterConfig.model_validate(raw)
+    raise ValueError(f"Invalid command_center configuration type: {type(raw).__name__}")
 
 
 def _deep_merge(base: dict, override: dict) -> dict:

@@ -63,20 +63,21 @@ def _parse_signal_response(text: str, agent_name: str) -> AgentSignal:
     elif not isinstance(data.get("metadata", {}), dict):
         error = "metadata_must_be_object"
 
-    if error:
+    if error or data is None:
+        err_reason = error or "empty parsed payload"
         logger.warning(
             "Rejected %s response: %s (length=%d)",
-            agent_name, error, len(text),
+            agent_name, err_reason, len(text),
         )
         return AgentSignal(
             direction=SignalDirection.HOLD,
             confidence=0.1,
-            reasoning=f"Invalid LLM response ({error}); excluded from consensus.",
+            reasoning=f"Invalid LLM response ({err_reason}); excluded from consensus.",
             agent_name=agent_name,
             agent_type="persona",
             metadata={
                 "parse_error": True,
-                "parse_error_reason": error,
+                "parse_error_reason": err_reason,
                 "raw_response_length": len(text),
                 "raw_response_excerpt": text[:1000],
             },
@@ -135,7 +136,7 @@ class PersonaAgent(AgentInterface):
                 selected_indicators = (
                     indicator_obj.to_dict()
                     if hasattr(indicator_obj, "to_dict")
-                    else dict(indicator_obj)
+                    else vars(indicator_obj).copy()
                 )
                 selected_indicators["timeframe"] = selected_tf
 

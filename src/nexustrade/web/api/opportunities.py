@@ -25,8 +25,8 @@ async def scan_gold_opportunities(
     This endpoint does not call the trading loop, create signals, create orders,
     or change runtime state.
     """
-    from nexustrade.runtime.paper_loop import get_running_loop
     from nexustrade.research.xauusd_opportunity import scan_live_gold
+    from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
     if loop is None:
@@ -61,8 +61,8 @@ async def scan_configured_watchlist(
     payload: WatchlistOpportunityScanRequest,
 ) -> dict[str, Any]:
     """Screen configured markets and send only top candidates to the AI committee."""
-    from nexustrade.runtime.paper_loop import get_running_loop
     from nexustrade.research.watchlist_opportunity import scan_watchlist_opportunities
+    from nexustrade.runtime.paper_loop import get_running_loop
 
     loop = get_running_loop()
     if loop is None:
@@ -108,7 +108,9 @@ async def start_opportunity_monitor(
 
     loop = get_running_loop()
     if loop is None:
-        raise HTTPException(503, "Initialize the paper runtime before starting the opportunity monitor.")
+        raise HTTPException(503, (
+            "Initialize the paper runtime before starting the opportunity monitor."
+        ))
     if not payload.timeframes or len(payload.timeframes) > 3:
         raise HTTPException(400, "Select one to three timeframes.")
     if len(set(payload.timeframes)) != len(payload.timeframes):
@@ -124,7 +126,9 @@ async def start_opportunity_monitor(
         allowed.add("XAUUSD")
     unknown = [symbol for symbol in payload.symbols if symbol.strip().upper() not in allowed]
     if unknown:
-        raise HTTPException(400, f"Symbols are not in the configured watchlist: {', '.join(unknown)}")
+        raise HTTPException(400, f"Symbols are not in the configured watchlist: {(
+            ', '
+        ).join(unknown)}")
     monitor = get_opportunity_monitor(loop)
     started = await monitor.start(
         symbols=payload.symbols or None,
@@ -255,7 +259,7 @@ class RunPipelineRequest(BaseModel):
 async def run_intelligence_pipeline(
     payload: RunPipelineRequest,
 ) -> dict[str, Any]:
-    """Execute Strategy -> Scanner -> Context -> AI Committee -> Validation -> Risk -> PENDING_APPROVAL.
+    """Execute Strategy -> Scanner -> Context -> Committee -> Validation -> Risk -> PENDING.
 
     Never auto-approves or executes orders.
     """
@@ -266,7 +270,8 @@ async def run_intelligence_pipeline(
     if loop is None:
         raise HTTPException(
             503,
-            "Paper runtime is not initialized. Initialize it before running the intelligence pipeline.",
+            "Paper runtime is not initialized. Initialize it before running the intelligence "
+            "pipeline.",
         )
 
     all_wl = watchlist_from_config(loop.config)

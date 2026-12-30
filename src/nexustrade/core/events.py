@@ -120,12 +120,64 @@ class AsyncEventBus:
                 if not results:
                     continue
 
-                for _stream_name, messages in results:
-                    for msg_id, msg_data in messages:
+                if not isinstance(results, list):
+                    logger.warning(
+                        "Ignoring malformed xreadgroup response from %s: expected list, got %s",
+                        stream,
+                        type(results).__name__,
+                    )
+                    continue
+
+                for stream_entry in results:
+                    if not isinstance(stream_entry, (list, tuple)) or len(stream_entry) != 2:
+                        logger.warning(
+                            "Ignoring malformed stream entry from %s: %r",
+                            stream,
+                            stream_entry,
+                        )
+                        continue
+                    _stream_name, messages = stream_entry
+                    if not isinstance(messages, list):
+                        logger.warning(
+                            "Ignoring malformed messages payload from %s: expected list, got %s",
+                            stream,
+                            type(messages).__name__,
+                        )
+                        continue
+                    for msg_entry in messages:
+                        if not isinstance(msg_entry, (list, tuple)) or len(msg_entry) != 2:
+                            candidate_id = (
+                                msg_entry[0]
+                                if isinstance(msg_entry, (list, tuple)) and msg_entry
+                                else "unknown"
+                            )
+                            logger.warning(
+                                "Ignoring malformed message entry from %s (msg_id=%s): %r",
+                                stream,
+                                candidate_id,
+                                msg_entry,
+                            )
+                            continue
+                        msg_id, msg_data = msg_entry
+                        if not isinstance(msg_data, dict) or "data" not in msg_data:
+                            logger.warning(
+                                "Ignoring malformed event %s from %s: missing or invalid data",
+                                msg_id,
+                                stream,
+                            )
+                            continue
+                        if not isinstance(msg_data["data"], str):
+                            logger.warning(
+                                "Ignoring malformed event %s from %s: expected str data, got %s",
+                                msg_id,
+                                stream,
+                                type(msg_data["data"]).__name__,
+                            )
+                            continue
                         try:
                             event = Event.from_json(msg_data["data"])
                             await callback(event)
-                            await self.acknowledge(stream, group, msg_id)
+                            await self.acknowledge(stream, group, str(msg_id))
                         except Exception:
                             logger.exception(
                                 "Error processing event %s from %s", msg_id, stream

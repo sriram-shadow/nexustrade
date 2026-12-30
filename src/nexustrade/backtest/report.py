@@ -29,7 +29,8 @@ def format_report(result: BacktestResult) -> str:
         f"Backtest Report: {result.strategy_name}",
         f"{'=' * 60}",
         f"Symbol:           {result.symbol}",
-        f"Timeframe/Market: {m.timeframe} / {market_label} ({m.periods_per_year:g} periods/yr, Rf {m.risk_free_rate * 100.0:.2f}%)",
+        f"Timeframe/Market: {m.timeframe} / {market_label} ({m.periods_per_year:g} periods/yr, Rf "
+        f"{m.risk_free_rate * 100.0:.2f}%)",
         f"Period:           {result.start_date[:10]} to {result.end_date[:10]}",
         f"Initial Capital:  ${result.initial_capital:,.2f}",
         f"Final Value:      ${result.final_value:,.2f}",

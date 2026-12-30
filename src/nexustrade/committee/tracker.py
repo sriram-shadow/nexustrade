@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,30 @@ from nexustrade.committee.models import (
     ProviderHealthSnapshot,
     TokenUsage,
 )
+
+_RETRY_AFTER_RE = re.compile(r"reset\s*~?\s*(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
+
+
+def extract_retry_after_seconds(exc: Exception) -> float | None:
+    """Extract numeric Retry-After or provider cooldown seconds without guessing."""
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if headers is not None:
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if raw is not None:
+            try:
+                val = float(str(raw).strip())
+                if val >= 0.0:
+                    return val
+            except ValueError:
+                pass
+    match = _RETRY_AFTER_RE.search(str(exc))
+    if match:
+        try:
+            return float(match.group(1))
+        except ValueError:
+            return None
+    return None
 
 
 def classify_call_exception(exc: Exception) -> AgentCallStatus:
@@ -27,7 +52,11 @@ def classify_call_exception(exc: Exception) -> AgentCallStatus:
 
 
 def is_retryable_status(status: AgentCallStatus) -> bool:
-    return status in {AgentCallStatus.RATE_LIMITED, AgentCallStatus.TIMEOUT, AgentCallStatus.PROVIDER_ERROR}
+    return status in {
+        AgentCallStatus.RATE_LIMITED,
+        AgentCallStatus.TIMEOUT,
+        AgentCallStatus.PROVIDER_ERROR,
+    }
 
 
 @dataclass
@@ -125,6 +154,7 @@ class ProviderReliabilityTracker:
         *,
         status: AgentCallStatus,
         latency_ms: float = 0.0,
+        retry_after_seconds: float | None = None,
     ) -> None:
         rec = self._get(provider, model)
         rec.total_calls += 1
@@ -142,6 +172,19 @@ class ProviderReliabilityTracker:
             rec.timeouts += 1
         elif status == AgentCallStatus.MALFORMED_OUTPUT:
             rec.malformed_outputs += 1
+
+        # Explicit rate-limit cooldown / Retry-After triggers immediate cooldown
+        # so subsequent calls skip rather than hammering the upstream provider.
+        if (
+            status == AgentCallStatus.RATE_LIMITED
+            and retry_after_seconds is not None
+            and retry_after_seconds > 0.0
+        ):
+            rec.cooldown_until = self._clock().astimezone(UTC) + timedelta(
+                seconds=retry_after_seconds
+            )
+            rec.cooldown_triggers += 1
+            return
 
         if (
             self._cooldown_seconds > 0.0

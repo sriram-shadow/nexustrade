@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +26,7 @@ from fastapi.responses import PlainTextResponse
 from nexustrade.web.api.agents import router as agents_router
 from nexustrade.web.api.audit import router as audit_router
 from nexustrade.web.api.backtest import router as backtest_router
+from nexustrade.web.api.command_center import router as command_center_router
 from nexustrade.web.api.config import router as config_router
 from nexustrade.web.api.evaluations import router as evaluations_router
 from nexustrade.web.api.health import router as health_router
@@ -59,13 +61,50 @@ def _configured_cors_origins() -> list[str]:
     return origins or list(_DEFAULT_CORS_ORIGINS)
 
 
+_FREELLMAPI_MANAGER: Any = None
+
+
+def get_freellmapi_manager() -> Any:
+    """Return the active FreeLLMAPI lifecycle manager, if initialized."""
+    return _FREELLMAPI_MANAGER
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """FastAPI lifespan — optionally autostart the paper trading loop."""
+    """FastAPI lifespan — optionally ensure FreeLLMAPI and optionally autostart loop."""
+    global _FREELLMAPI_MANAGER
     autostart = os.environ.get("NEXUSTRADE_AUTOSTART_LOOP", "").lower() in {
         "1", "true", "yes", "on"
     }
+    autostart_freellm = os.environ.get("NEXUSTRADE_AUTOSTART_FREELLMAPI", "true").lower() in {
+        "1", "true", "yes", "on"
+    }
     config_path = os.environ.get("NEXUSTRADE_CONFIG", "config/demo.yaml")
+
+    # Non-blocking FreeLLMAPI startup/reuse (never starts the trading runtime).
+    if autostart_freellm:
+        try:
+            from nexustrade.core.config import load_config
+            from nexustrade.llm.freellmapi import FreeLLMAPIManager, is_freellmapi_url
+
+            cfg_llm = load_config(config_path)
+            if is_freellmapi_url(cfg_llm.llm.fast.base_url):
+                _FREELLMAPI_MANAGER = FreeLLMAPIManager(
+                    base_url=cfg_llm.llm.fast.base_url or "http://127.0.0.1:31415/v1",
+                    startup_timeout_seconds=12.0,
+                )
+                state = await _FREELLMAPI_MANAGER.ensure_running(
+                    preferred_model=cfg_llm.llm.fast.model,
+                    allow_launch=True,
+                )
+                logger.info(
+                    "FreeLLMAPI status=%s reused_existing=%s owned=%s",
+                    state.status,
+                    state.reused_existing,
+                    state.owned_by_nexustrade,
+                )
+        except Exception:
+            logger.exception("FreeLLMAPI startup check failed; continuing NexusTrade boot")
 
     if autostart:
         try:
@@ -97,12 +136,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         from nexustrade.runtime.paper_loop import get_running_loop
 
-        loop = get_running_loop()
-        if loop is not None:
-            await loop.stop()
+        shutdown_loop = get_running_loop()
+        if shutdown_loop is not None:
+            await shutdown_loop.stop()
             logger.info("Stopped paper trading loop on shutdown")
     except Exception:
         logger.exception("Failed to stop loop on shutdown")
+
+    # Gracefully stop FreeLLMAPI ONLY if launched and owned by this NexusTrade instance.
+    if _FREELLMAPI_MANAGER is not None:
+        try:
+            stopped = await _FREELLMAPI_MANAGER.shutdown()
+            if stopped:
+                logger.info("Stopped NexusTrade-owned FreeLLMAPI instance")
+        except Exception:
+            logger.exception("Failed to shut down owned FreeLLMAPI instance")
+        finally:
+            _FREELLMAPI_MANAGER = None
 
 
 app = FastAPI(
@@ -139,6 +189,7 @@ app.include_router(markets_router, prefix="/markets", tags=["markets"])
 app.include_router(opportunities_router, prefix="/opportunities", tags=["opportunities"])
 app.include_router(trade_plans_router, prefix="/trade-plans", tags=["trade_plans"])
 app.include_router(strategies_router, prefix="/strategies", tags=["strategies"])
+app.include_router(command_center_router, prefix="/command-center", tags=["command_center"])
 
 
 @app.get("/", tags=["meta"])

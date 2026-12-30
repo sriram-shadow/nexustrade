@@ -23,7 +23,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 from nexustrade.core.models import (
     OHLCV,
@@ -58,7 +58,7 @@ from nexustrade.risk.portfolio_risk import (
     RiskDecisionStore,
     RiskVerdict,
 )
-from nexustrade.trade_validation.models import SetupValidationStatus, ValidatedTradePlan
+from nexustrade.trade_validation.models import ValidatedTradePlan
 from nexustrade.trade_validation.validator import SetupValidationStore
 
 logger = logging.getLogger(__name__)
@@ -113,7 +113,7 @@ def _to_utc(ts: datetime) -> datetime:
     return ts.astimezone(UTC)
 
 
-def _is_pos_finite(value: Any) -> bool:
+def _is_pos_finite(value: Any) -> TypeGuard[int | float]:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
@@ -127,7 +127,9 @@ class _DuplicateIdempotencyError(Exception):
 
 
 class ExternalFillDiscrepancyError(ValueError):
-    """Raised when broker-reported fill data conflicts with approved order or accounting invariants."""
+    """
+    Raised when broker-reported fill data conflicts with approved order or accounting invariants.
+    """
 
     def __init__(
         self,
@@ -204,7 +206,8 @@ class RealisticPaperTradingEngine:
         self._orders: dict[str, PaperOrderRecord] = {}
         self._executions: list[PaperExecutionRecord] = []
         self._positions: dict[str, PaperPositionRecord] = {}  # keyed by UPPER symbol (open only)
-        self._position_entry_fees: dict[str, float] = {}  # remaining unallocated cash fees for open positions
+        # Remaining unallocated cash fees for open positions.
+        self._position_entry_fees: dict[str, float] = {}
         self._closed_positions: list[PaperPositionRecord] = []
         self._closed_trades: list[ClosedPaperTradeRecord] = []
         self._audit: list[PaperAuditEvent] = []
@@ -304,7 +307,9 @@ class RealisticPaperTradingEngine:
         self._audit.append(event)
         if self._store is not None:
             self._store.save_audit(event)
-        log_fn = logger.error if level == "error" else (logger.warning if level == "warn" else logger.info)
+        log_fn = logger.error if level == (
+            "error"
+        ) else (logger.warning if level == "warn" else logger.info)
         log_fn("[paper:%s] %s (symbol=%s, order=%s)", event_type, detail, symbol, order_id)
         return event
 
@@ -457,7 +462,8 @@ class RealisticPaperTradingEngine:
                 symbol=sym,
             )
             raise ValueError(
-                f"Stale quote for {sym} (age {age_sec:.1f}s > {self._cost_model.max_quote_age_seconds:.1f}s)."
+                f"Stale quote for {sym} (age {age_sec:.1f}s > "
+                f"{self._cost_model.max_quote_age_seconds:.1f}s)."
             )
         if age_sec < -60.0:
             self._counters["provider_failures_count"] += 1
@@ -505,10 +511,16 @@ class RealisticPaperTradingEngine:
                 try:
                     asyncio.get_running_loop()
                 except RuntimeError:
-                    raw = asyncio.run(raw)
+                    awaitable = raw
+
+                    async def _await_quote() -> Any:
+                        return await awaitable
+
+                    raw = asyncio.run(_await_quote())
                 else:
                     raise RuntimeError(
-                        "Cannot synchronously await async data_provider.get_quote() inside an active event loop; "
+                        "Cannot synchronously await async data_provider.get_quote() inside an "
+                        "active event loop; "
                         "use approve_and_execute_async() or process_symbol_from_provider_async()."
                     )
         except Exception as exc:
@@ -667,10 +679,13 @@ class RealisticPaperTradingEngine:
         else:
             ref_price = float(quote.last)
             half_spread = ref_price * (cm.spread_pct / 2.0)
-            spread_px = (ref_price + half_spread) if side == "buy" else max(1e-8, ref_price - half_spread)
+            spread_px = (
+                (ref_price + half_spread) if side == "buy" else max(1e-8, ref_price - half_spread)
+            )
             spread_cost = half_spread * qty
 
-        # For untriggered stop/stop_limit orders, project from the trigger threshold when beyond market.
+        # For untriggered stop/stop_limit orders, project from the trigger threshold when beyond
+        # market.
         base_px = spread_px
         if (
             order_type in ("stop", "stop_limit")
@@ -683,7 +698,8 @@ class RealisticPaperTradingEngine:
             base_px = max(spread_px, stop_f) if side == "buy" else min(spread_px, stop_f)
 
         if order_type in ("limit", "stop_limit") and limit_price is not None:
-            # Limit orders never fill worse than their limit price and incur no extra adverse slippage.
+            # Limit orders never fill worse than their limit price and incur no extra adverse
+            # slippage.
             if side == "buy":
                 fill_price = min(float(limit_price), base_px)
             else:
@@ -734,7 +750,8 @@ class RealisticPaperTradingEngine:
         mkt = market.strip().lower()
         if mkt == "india_fno" and is_fno is False:
             raise ValueError(
-                "Contradictory input: is_fno=False cannot override F&O validation for market='india_fno'."
+                "Contradictory input: is_fno=False cannot override F&O validation for "
+                "market='india_fno'."
             )
         eff_shortable = (
             bool(shortable) if shortable is not None else (mkt in self._shortable_markets)
@@ -752,6 +769,121 @@ class RealisticPaperTradingEngine:
             kwargs["tick_size"] = float(tick_size)
         return MarketConstraints(**kwargs)
 
+    def _validate_plan_order_consistency(
+        self,
+        plan: ValidatedTradePlan,
+        *,
+        symbol: str,
+        market: str,
+        side: Literal["buy", "sell"],
+        timeframe: str,
+        stop_loss: float | None,
+        take_profit: float | None,
+        targets: list[PaperTargetLeg] | None = None,
+    ) -> tuple[float, float | None, list[PaperTargetLeg]]:
+        """Enforce strict consistency between a validated plan and order parameters.
+
+        Requires the validated plan to carry a finite positive structural stop-loss
+        and never substitutes a caller-supplied stop-loss. Returns authoritative
+        ``(stop_loss, take_profit, targets)`` derived directly from the validated plan.
+        Raises ``ValueError`` on any missing, invalid, or mismatched value.
+        """
+        if plan.symbol.strip().upper() != symbol.strip().upper():
+            raise ValueError(
+                f"Trade plan symbol ({plan.symbol}) does not match order symbol ({symbol})."
+            )
+        if plan.market.strip().lower() != market.strip().lower():
+            raise ValueError(
+                f"Trade plan market ({plan.market}) does not match order market ({market})."
+            )
+        expected_side = "buy" if plan.direction == "LONG" else "sell"
+        if side != expected_side:
+            raise ValueError(
+                f"Order side ({side}) contradicts trade plan direction ({plan.direction})."
+            )
+        if plan.timeframe.strip().lower() != timeframe.strip().lower():
+            raise ValueError(
+                f"Trade plan timeframe ({plan.timeframe}) does not match order timeframe "
+                f"({timeframe})."
+            )
+
+        if plan.stop_loss is None:
+            raise ValueError(
+                f"Validated trade plan {plan.plan_id!r} is missing a structural stop-loss; "
+                "cannot substitute a caller-supplied stop_loss."
+            )
+        raw_plan_sl = plan.stop_loss.stop_loss_price
+        if not _is_pos_finite(raw_plan_sl):
+            raise ValueError(
+                f"Validated trade plan {plan.plan_id!r} has an invalid structural stop_loss "
+                f"({raw_plan_sl!r})."
+            )
+        plan_sl = float(raw_plan_sl)
+        if stop_loss is not None and (
+            not _is_pos_finite(stop_loss)
+            or not math.isclose(float(stop_loss), plan_sl, rel_tol=1e-9, abs_tol=1e-6)
+        ):
+            raise ValueError(
+                f"Order stop_loss ({stop_loss}) does not match validated trade plan "
+                f"stop_loss ({plan_sl})."
+            )
+
+        plan_target_legs = [
+            PaperTargetLeg(
+                label=t.label,
+                price=float(t.price),
+                exit_pct=float(t.partial_exit_pct),
+            )
+            for t in (plan.targets or [])
+            if _is_pos_finite(t.price) and 0.0 < float(t.partial_exit_pct) <= 1.0
+        ]
+        if targets:
+            if len(targets) != len(plan_target_legs):
+                raise ValueError(
+                    f"Order targets count ({len(targets)}) does not match validated trade plan "
+                    f"targets count ({len(plan_target_legs)})."
+                )
+            for supplied, expected in zip(targets, plan_target_legs, strict=True):
+                if (
+                    supplied.label != expected.label
+                    or not math.isclose(
+                        float(supplied.price), expected.price, rel_tol=1e-9, abs_tol=1e-6
+                    )
+                    or not math.isclose(
+                        float(supplied.exit_pct),
+                        expected.exit_pct,
+                        rel_tol=1e-9,
+                        abs_tol=1e-6,
+                    )
+                ):
+                    raise ValueError(
+                        f"Order target leg ({supplied.label}@{supplied.price}) does not match "
+                        f"validated trade plan target ({expected.label}@{expected.price})."
+                    )
+
+        plan_tp: float | None = (
+            float(plan_target_legs[0].price)
+            if plan_target_legs
+            else (
+                float(plan.targets[0].price)
+                if plan.targets and _is_pos_finite(plan.targets[0].price)
+                else None
+            )
+        )
+        if take_profit is not None:
+            if plan_tp is None:
+                raise ValueError(
+                    "Order take_profit was supplied, but validated trade plan defines no profit "
+                    "targets."
+                )
+            if not math.isclose(float(take_profit), plan_tp, rel_tol=1e-9, abs_tol=1e-6):
+                raise ValueError(
+                    f"Order take_profit ({take_profit}) does not match validated trade plan "
+                    f"primary target ({plan_tp})."
+                )
+
+        return plan_sl, plan_tp, plan_target_legs
+
     def _evaluate_risk_for_order(
         self,
         *,
@@ -761,6 +893,7 @@ class RealisticPaperTradingEngine:
         entry_price: float | None,
         stop_loss: float | None,
         take_profit: float | None,
+        targets: list[PaperTargetLeg] | None = None,
         plan_id: str | None,
         constraints: MarketConstraints,
         timeframe: str = "1d",
@@ -778,31 +911,37 @@ class RealisticPaperTradingEngine:
             plan = self._validation_store.load(plan_id)
             if plan is None:
                 raise ValueError(f"Validated trade plan {plan_id!r} not found.")
-            if plan.symbol.strip().upper() != symbol.strip().upper():
-                raise ValueError(
-                    f"Trade plan symbol ({plan.symbol}) does not match order symbol ({symbol})."
-                )
-            expected_side = "buy" if plan.direction == "LONG" else "sell"
-            if side != expected_side:
-                raise ValueError(
-                    f"Order side ({side}) contradicts trade plan direction ({plan.direction})."
-                )
-            if plan.stop_loss is not None and entry_price is not None and _is_pos_finite(entry_price):
+            plan_sl, plan_tp, _ = self._validate_plan_order_consistency(
+                plan,
+                symbol=symbol,
+                market=market,
+                side=side,
+                timeframe=timeframe,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                targets=targets,
+            )
+            if (
+                plan_sl is not None
+                and plan.stop_loss is not None
+                and entry_price is not None
+                and _is_pos_finite(entry_price)
+            ):
                 projected_entry = float(entry_price)
-                stop_px = float(plan.stop_loss.stop_loss_price)
+                stop_px = plan_sl
                 if (plan.direction == "LONG" and stop_px >= projected_entry) or (
                     plan.direction == "SHORT" and stop_px <= projected_entry
                 ):
                     return (
                         self._risk_manager.evaluate_order_proposal(
-                            symbol=symbol,
-                            market=market,
+                            symbol=plan.symbol.strip().upper(),
+                            market=plan.market.strip().lower(),
                             direction=plan.direction,
                             entry_price=projected_entry,
                             stop_loss_price=stop_px,
-                            take_profit_price=take_profit,
+                            take_profit_price=plan_tp,
                             portfolio=portfolio,
-                            timeframe=timeframe,
+                            timeframe=plan.timeframe,
                             plan_id=plan.plan_id,
                             constraints=constraints,
                             open_position_risks=open_risks,
@@ -938,6 +1077,7 @@ class RealisticPaperTradingEngine:
             entry_price=eval_entry,
             stop_loss=stop_loss,
             take_profit=take_profit,
+            targets=targets,
             plan_id=plan_id,
             constraints=constraints,
             timeframe=timeframe,
@@ -947,26 +1087,38 @@ class RealisticPaperTradingEngine:
         order_id = f"po_{uuid.uuid4().hex[:14]}"
         self._counters["orders_submitted"] += 1
 
-        eff_targets = list(targets or [])
-        if not eff_targets and plan is not None and plan.targets:
-            eff_targets = [
-                PaperTargetLeg(
-                    label=t.label,
-                    price=float(t.price),
-                    exit_pct=float(t.partial_exit_pct),
-                )
-                for t in plan.targets
-                if _is_pos_finite(t.price) and 0.0 < float(t.partial_exit_pct) <= 1.0
-            ]
-
-        eff_sl = stop_loss if stop_loss is not None else (
-            decision.stop_loss_price if decision.stop_loss_price is not None else None
+        eff_sl: float | None
+        if plan is not None:
+            plan_sl, plan_tp, eff_targets = self._validate_plan_order_consistency(
+                plan,
+                symbol=sym,
+                market=mkt,
+                side=side,
+                timeframe=timeframe,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                targets=targets,
+            )
+            eff_sl = plan_sl if plan_sl is not None else decision.stop_loss_price
+            eff_tp = plan_tp
+        else:
+            eff_targets = list(targets or [])
+            eff_sl = stop_loss if stop_loss is not None else (
+                decision.stop_loss_price if decision.stop_loss_price is not None else None
+            )
+            eff_tp = take_profit if take_profit is not None else (
+                eff_targets[0].price if eff_targets else None
+            )
+        eff_lot = (
+            float(decision.constraints.lot_size)
+            if decision.constraints
+            else float(constraints.lot_size)
         )
-        eff_tp = take_profit if take_profit is not None else (
-            eff_targets[0].price if eff_targets else None
+        eff_fno = (
+            bool(decision.constraints.is_fno)
+            if decision.constraints
+            else bool(constraints.is_fno)
         )
-        eff_lot = float(decision.constraints.lot_size) if decision.constraints else float(constraints.lot_size)
-        eff_fno = bool(decision.constraints.is_fno) if decision.constraints else bool(constraints.is_fno)
         eff_ref = eval_entry if eval_entry is not None else decision.entry_price
 
         order_meta = dict(metadata or {})
@@ -1232,6 +1384,7 @@ class RealisticPaperTradingEngine:
             entry_price=eff_entry,
             stop_loss=order.stop_loss,
             take_profit=order.take_profit,
+            targets=order.targets,
             plan_id=order.plan_id,
             constraints=constraints,
             timeframe=str(order.metadata.get("timeframe", "1d")),
@@ -1279,7 +1432,8 @@ class RealisticPaperTradingEngine:
                 "reapproval_required",
                 (
                     f"{context_label}: risk-approved quantity decreased from {old_qty} to "
-                    f"{decision.approved_quantity} for {order.symbol}; explicit re-approval required."
+                    f"{decision.approved_quantity} for {order.symbol}; explicit re-approval "
+                    "required."
                 ),
                 level="warn",
                 symbol=order.symbol,
@@ -1312,14 +1466,15 @@ class RealisticPaperTradingEngine:
                 raise ValueError(f"Paper order {order_id!r} not found.")
 
             if idempotency_key:
-                already = (
-                    idempotency_key in self._idempotency_keys
-                    or (self._store is not None and self._store.lookup_idempotency_key(idempotency_key) is not None)
+                already = idempotency_key in self._idempotency_keys or (
+                    self._store is not None
+                    and self._store.lookup_idempotency_key(idempotency_key) is not None
                 )
                 if already:
                     self._audit_event(
                         "duplicate_ignored",
-                        f"Duplicate approval/execution request ignored for idempotency_key={idempotency_key}.",
+                        "Duplicate approval/execution request ignored for "
+                        f"idempotency_key={idempotency_key}.",
                         level="warn",
                         symbol=order.symbol,
                         order_id=order_id,
@@ -1328,7 +1483,8 @@ class RealisticPaperTradingEngine:
 
             if order.status in _TERMINAL_ORDER_STATUSES:
                 raise ValueError(
-                    f"Cannot approve order {order_id}: already in terminal status '{order.status.value}'."
+                    f"Cannot approve order {order_id}: already in terminal status "
+                    f"'{order.status.value}'."
                 )
             if order.status != PaperOrderStatus.PENDING_APPROVAL:
                 raise ValueError(
@@ -1375,12 +1531,17 @@ class RealisticPaperTradingEngine:
             order.provider_source = val_quote.source
             order.quote_timestamp = _to_utc(val_quote.timestamp).isoformat()
             order.updated_at = now
-            order.status = PaperOrderStatus.OPEN if order.filled_qty <= 0 else PaperOrderStatus.PARTIALLY_FILLED
+            order.status = (
+                PaperOrderStatus.OPEN
+                if order.filled_qty <= 0
+                else PaperOrderStatus.PARTIALLY_FILLED
+            )
             self._counters["orders_approved"] += 1
             self._save_order(order)
             self._audit_event(
                 "order_approved",
-                f"Manually approved {order.side.upper()} {order.remaining_qty} {order.symbol} (approval_id={order.approval_id}).",
+                f"Manually approved {order.side.upper()} {order.remaining_qty} {order.symbol} "
+                f"(approval_id={order.approval_id}).",
                 symbol=order.symbol,
                 order_id=order_id,
             )
@@ -1482,7 +1643,9 @@ class RealisticPaperTradingEngine:
         if order.order_type == "stop":
             assert order.stop_price is not None
             if order.side == "buy":
-                return (quote.last >= order.stop_price) or (bar is not None and high >= order.stop_price)
+                return (quote.last >= order.stop_price) or (
+                    bar is not None and high >= order.stop_price
+                )
             return (quote.last <= order.stop_price) or (bar is not None and low <= order.stop_price)
 
         # stop_limit
@@ -1490,9 +1653,13 @@ class RealisticPaperTradingEngine:
         triggered = bool(order.metadata.get("stop_triggered", False))
         if not triggered:
             if order.side == "buy":
-                triggered = (quote.last >= order.stop_price) or (bar is not None and high >= order.stop_price)
+                triggered = (quote.last >= order.stop_price) or (
+                    bar is not None and high >= order.stop_price
+                )
             else:
-                triggered = (quote.last <= order.stop_price) or (bar is not None and low <= order.stop_price)
+                triggered = (quote.last <= order.stop_price) or (
+                    bar is not None and low <= order.stop_price
+                )
             if triggered:
                 order.metadata["stop_triggered"] = True
                 self._save_order(order)
@@ -1519,7 +1686,12 @@ class RealisticPaperTradingEngine:
                 raise ValueError(f"max_fill_qty must be finite and > 0 (got {max_fill_qty!r})")
             qty = min(qty, float(max_fill_qty))
         part = self._cost_model.max_volume_participation_pct
-        if part is not None and quote.volume is not None and math.isfinite(quote.volume) and quote.volume > 0:
+        if (
+            part is not None
+            and quote.volume is not None
+            and math.isfinite(quote.volume)
+            and quote.volume > 0
+        ):
             cap = float(quote.volume) * part
             if order.lot_size > 1.0:
                 cap = math.floor(cap / order.lot_size) * order.lot_size
@@ -1543,9 +1715,13 @@ class RealisticPaperTradingEngine:
     ) -> PaperExecutionRecord | None:
         with self._exec_lock:
             now = _to_utc(as_of or datetime.now(UTC))
-            if order.status in _TERMINAL_ORDER_STATUSES or order.status == PaperOrderStatus.PENDING_APPROVAL:
+            if (
+                order.status in _TERMINAL_ORDER_STATUSES
+                or order.status == PaperOrderStatus.PENDING_APPROVAL
+            ):
                 raise RuntimeError(
-                    f"Order {order.order_id} is not eligible for execution (status='{order.status.value}')."
+                    f"Order {order.order_id} is not eligible for execution "
+                    f"(status='{order.status.value}')."
                 )
 
             if revalidate_risk:
@@ -1561,7 +1737,8 @@ class RealisticPaperTradingEngine:
             if fill_qty <= 0.0:
                 self._audit_event(
                     "fill_skipped",
-                    f"Available liquidity yielded 0 fill qty for {order.symbol}; order remains open.",
+                    f"Available liquidity yielded 0 fill qty for {order.symbol}; order remains "
+                    "open.",
                     level="warn",
                     symbol=order.symbol,
                     order_id=order.order_id,
@@ -1609,7 +1786,9 @@ class RealisticPaperTradingEngine:
                 self._counters["execution_errors_count"] += 1
                 self._save_order(order)
                 self._persist_account()
-                self._audit_event("execution_error", reason, level="error", symbol=sym_u, order_id=order.order_id)
+                self._audit_event((
+                    "execution_error"
+                ), reason, level="error", symbol=sym_u, order_id=order.order_id)
                 raise RuntimeError(reason)
 
         econ = self._compute_fill_economics(
@@ -1639,7 +1818,9 @@ class RealisticPaperTradingEngine:
             self._counters["execution_errors_count"] += 1
             self._save_order(order)
             self._persist_account()
-            self._audit_event("execution_error", reason, level="error", symbol=sym_u, order_id=order.order_id)
+            self._audit_event((
+                "execution_error"
+            ), reason, level="error", symbol=sym_u, order_id=order.order_id)
             raise RuntimeError(reason)
 
         # Short margin validation
@@ -1672,7 +1853,9 @@ class RealisticPaperTradingEngine:
                 self._counters["execution_errors_count"] += 1
                 self._save_order(order)
                 self._persist_account()
-                self._audit_event("execution_error", reason, level="error", symbol=sym_u, order_id=order.order_id)
+                self._audit_event((
+                    "execution_error"
+                ), reason, level="error", symbol=sym_u, order_id=order.order_id)
                 raise RuntimeError(reason)
 
         # Apply cash, fees, and position transition
@@ -1819,7 +2002,9 @@ class RealisticPaperTradingEngine:
             if existing is not None:
                 return existing
 
-            safe_otype = order_type if order_type in {"market", "limit", "stop", "stop_limit"} else "market"
+            safe_otype = order_type if order_type in {"market", "limit", "stop", (
+                "stop_limit"
+            )} else "market"
             order = PaperOrderRecord(
                 order_id=internal_oid,
                 client_order_id=client_order_id,
@@ -1839,7 +2024,6 @@ class RealisticPaperTradingEngine:
                 quote_timestamp=now.isoformat(),
                 created_at=now,
                 updated_at=now,
-                approved_at=now,
                 metadata={
                     "execution_broker": broker,
                     "external_order_id": str(external_order_id),
@@ -1924,7 +2108,9 @@ class RealisticPaperTradingEngine:
                 return False
 
             meta = dict(order.metadata or {})
-            sig = dedup_signature or f"{code}:{reported_status}:{reported_cumulative_qty}:{reported_avg_price}"
+            sig = dedup_signature or (
+                f"{code}:{reported_status}:{reported_cumulative_qty}:{reported_avg_price}"
+            )
             if meta.get("last_discrepancy_signature") == sig:
                 return False
 
@@ -1997,7 +2183,8 @@ class RealisticPaperTradingEngine:
                     or float(broker_reported_filled_qty) < 0.0
                 ):
                     raise ExternalFillDiscrepancyError(
-                        f"Cannot finalize terminal status '{terminal_status}' for {external_order_id}: "
+                        f"Cannot finalize terminal status '{terminal_status}' for "
+                        f"{external_order_id}: "
                         f"invalid broker_reported_filled_qty={broker_reported_filled_qty!r}",
                         code="invalid_cumulative_qty",
                         external_order_id=str(external_order_id),
@@ -2006,7 +2193,8 @@ class RealisticPaperTradingEngine:
                 if float(broker_reported_filled_qty) > float(order.filled_qty) + 1e-8:
                     raise ExternalFillDiscrepancyError(
                         f"Refusing to finalize '{terminal_status}' for {external_order_id}: "
-                        f"broker reports {float(broker_reported_filled_qty)} filled shares but only "
+                        f"broker reports {float(broker_reported_filled_qty)} filled shares but "
+                        "only "
                         f"{float(order.filled_qty)} are reconciled internally.",
                         code="unreconciled_terminal_fill",
                         external_order_id=str(external_order_id),
@@ -2046,7 +2234,8 @@ class RealisticPaperTradingEngine:
                 order_id=internal_oid,
                 detail=(
                     f"External {broker} paper order {external_order_id} reached terminal status "
-                    f"{terminal_status} (filled_qty={updated_order.filled_qty}; no fabricated fill)."
+                    f"{terminal_status} (filled_qty={updated_order.filled_qty}; no fabricated "
+                    "fill)."
                 ),
                 metadata={
                     "execution_broker": broker,
@@ -2130,7 +2319,8 @@ class RealisticPaperTradingEngine:
                     or float(cumulative_filled_qty) < 0.0
                 ):
                     raise ExternalFillDiscrepancyError(
-                        f"Invalid cumulative_filled_qty for {external_order_id}: {cumulative_filled_qty!r}",
+                        f"Invalid cumulative_filled_qty for {external_order_id}: "
+                        f"{cumulative_filled_qty!r}",
                         code="invalid_cumulative_qty",
                         external_order_id=str(external_order_id),
                         approved_qty=req_q,
@@ -2149,7 +2339,8 @@ class RealisticPaperTradingEngine:
                 if cum_q < prev_filled - 1e-8:
                     raise ExternalFillDiscrepancyError(
                         f"Cumulative quantity regression detected for {external_order_id}: "
-                        f"reported cumulative_filled_qty={cum_q} is below reconciled filled_qty={prev_filled}.",
+                        f"reported cumulative_filled_qty={cum_q} is below reconciled "
+                        f"filled_qty={prev_filled}.",
                         code="cumulative_qty_regression",
                         external_order_id=str(external_order_id),
                         approved_qty=req_q,
@@ -2161,7 +2352,8 @@ class RealisticPaperTradingEngine:
                 cum_px = cumulative_avg_price if cumulative_avg_price is not None else avg_price
                 if not _is_pos_finite(cum_px):
                     raise ExternalFillDiscrepancyError(
-                        f"Missing or invalid average fill price for {external_order_id}: {cum_px!r}",
+                        f"Missing or invalid average fill price for {external_order_id}: "
+                        f"{cum_px!r}",
                         code="missing_fill_price",
                         external_order_id=str(external_order_id),
                         approved_qty=req_q,
@@ -2183,7 +2375,8 @@ class RealisticPaperTradingEngine:
                     inc_px = round(inc_notional / inc_q, 8)
                     if not _is_pos_finite(inc_px):
                         raise ExternalFillDiscrepancyError(
-                            f"Derived incremental fill price is invalid for {external_order_id}: {inc_px!r}",
+                            f"Derived incremental fill price is invalid for {external_order_id}: "
+                            f"{inc_px!r}",
                             code="invalid_incremental_notional",
                             external_order_id=str(external_order_id),
                             approved_qty=req_q,
@@ -2197,12 +2390,16 @@ class RealisticPaperTradingEngine:
                 idem_key = (
                     f"ext_fill:{broker}:{external_order_id}:id:{fill_id}"
                     if fill_id
-                    else f"ext_fill:{broker}:{external_order_id}:cum:{new_filled:.8f}:rem:{rem_q:.8f}"
+                    else (
+                        f"ext_fill:{broker}:{external_order_id}:"
+                        f"cum:{new_filled:.8f}:rem:{rem_q:.8f}"
+                    )
                 )
             else:
                 if not _is_pos_finite(filled_qty) or not _is_pos_finite(avg_price):
                     raise ExternalFillDiscrepancyError(
-                        f"External fill requires finite positive filled_qty and avg_price for {external_order_id}",
+                        "External fill requires finite positive filled_qty and avg_price for "
+                        f"{external_order_id}",
                         code="invalid_fill_data",
                         external_order_id=str(external_order_id),
                         approved_qty=req_q,
@@ -2228,7 +2425,10 @@ class RealisticPaperTradingEngine:
                 idem_key = (
                     f"ext_fill:{broker}:{external_order_id}:id:{fill_id}"
                     if fill_id
-                    else f"ext_fill:{broker}:{external_order_id}:inc:{new_filled:.8f}:rem:{rem_q:.8f}"
+                    else (
+                        f"ext_fill:{broker}:{external_order_id}:"
+                        f"inc:{new_filled:.8f}:rem:{rem_q:.8f}"
+                    )
                 )
 
             if idem_key in self._idempotency_keys or (
@@ -2254,8 +2454,14 @@ class RealisticPaperTradingEngine:
             snap_brok = self._total_brokerage_fees
             snap_entry_fees = dict(self._position_entry_fees)
             snap_counters = dict(self._counters)
-            snap_order = existing_order.model_copy(deep=True) if existing_order is not None else None
-            snap_pos = self._positions[sym_u].model_copy(deep=True) if sym_u in self._positions else None
+            snap_order = (
+                existing_order.model_copy(deep=True) if existing_order is not None else None
+            )
+            snap_pos = (
+                self._positions[sym_u].model_copy(deep=True)
+                if sym_u in self._positions
+                else None
+            )
             snap_closed_pos_len = len(self._closed_positions)
             snap_closed_trades_len = len(self._closed_trades)
             snap_exec_len = len(self._executions)
@@ -2284,11 +2490,11 @@ class RealisticPaperTradingEngine:
                         quote_timestamp=now.isoformat(),
                         created_at=now,
                         updated_at=now,
-                        approved_at=now,
                         metadata={
                             "execution_broker": broker,
                             "external_order_id": str(external_order_id),
-                            "external_status": external_status or ("partially_filled" if eff_partial else "filled"),
+                            "external_status": external_status
+                            or ("partially_filled" if eff_partial else "filled"),
                             "external_paper": True,
                             "pending_external_reconciliation": eff_partial,
                             "approval_id": approval_id,
@@ -2403,7 +2609,9 @@ class RealisticPaperTradingEngine:
 
                 audit_ev = PaperAuditEvent(
                     event_id=uuid.uuid4().hex[:16],
-                    event_type="external_partial_fill_reconciled" if eff_partial else "external_fill_reconciled",
+                    event_type="external_partial_fill_reconciled"
+                    if eff_partial
+                    else "external_fill_reconciled",
                     level="info",
                     symbol=sym_u,
                     order_id=internal_oid,
@@ -2573,7 +2781,9 @@ class RealisticPaperTradingEngine:
             )
             pos.market_value = new_qty * fill_price
             pos.unrealized_pnl = (fill_price - pos.avg_entry_price) * new_qty
-            self._position_entry_fees[symbol] = self._position_entry_fees.get(symbol, 0.0) + cash_fees
+            self._position_entry_fees[symbol] = (
+                self._position_entry_fees.get(symbol, 0.0) + cash_fees
+            )
             if order is not None:
                 if order.stop_loss is not None:
                     pos.stop_loss = order.stop_loss
@@ -2818,7 +3028,8 @@ class RealisticPaperTradingEngine:
             raise ValueError(f"Paper order {order_id!r} not found.")
         if order.status in _TERMINAL_ORDER_STATUSES:
             raise ValueError(
-                f"Cannot cancel order {order_id}: already in terminal status '{order.status.value}'."
+                f"Cannot cancel order {order_id}: already in terminal status "
+                f"'{order.status.value}'."
             )
         order.status = PaperOrderStatus.CANCELLED
         order.cancel_reason = reason
@@ -2896,7 +3107,10 @@ class RealisticPaperTradingEngine:
         max_fill_qty: float | None = None,
         as_of: datetime | None = None,
     ) -> list[PaperExecutionRecord]:
-        """Validate quote, trigger eligible resting orders with fresh risk checks, and execute SL/TP exits."""
+        """
+        Validate quote, trigger eligible resting orders with fresh risk checks, and execute SL/TP
+        exits.
+        """
         with self._exec_lock:
             return self._process_quote_locked(
                 symbol,
@@ -2960,7 +3174,9 @@ class RealisticPaperTradingEngine:
                     pos.quantity < 0 and px >= pos.stop_loss
                 )
                 if hit_sl:
-                    reason = "trailing_stop" if (trailed or pos.trailing_stop_distance) else "stop_loss"
+                    reason = (
+                        "trailing_stop"
+                    ) if (trailed or pos.trailing_stop_distance) else "stop_loss"
                     executions.append(
                         self._close_position_fraction(
                             pos,
@@ -3028,7 +3244,7 @@ class RealisticPaperTradingEngine:
         *,
         max_fill_qty: float | None = None,
     ) -> list[PaperExecutionRecord]:
-        """Process one closed OHLCV bar with gap-through fills, fresh risk checks, and stop-first rules.
+        """Process one closed OHLCV bar with gap fills, fresh risk checks, and stop-first rules.
 
         Documents OHLCV limitations explicitly on every generated execution record.
         """
@@ -3248,7 +3464,8 @@ class RealisticPaperTradingEngine:
             exec_sum = fill_sums.get(oid, 0.0)
             if abs(exec_sum - order.filled_qty) > 1e-6:
                 mismatches.append(
-                    f"Order {oid}: recorded filled_qty={order.filled_qty} != sum(executions)={exec_sum}"
+                    f"Order {oid}: recorded filled_qty={order.filled_qty} != "
+                    f"sum(executions)={exec_sum}"
                 )
 
         warnings: list[str] = []
@@ -3299,7 +3516,9 @@ class RealisticPaperTradingEngine:
         gross_win = sum(wins)
         gross_loss = abs(sum(losses))
         profit_factor = (gross_win / gross_loss) if gross_loss > 0 else None
-        expectancy = (sum(t.net_pnl for t in self._closed_trades) / n_trades) if n_trades > 0 else None
+        expectancy = (
+            (sum(t.net_pnl for t in self._closed_trades) / n_trades) if n_trades > 0 else None
+        )
         avg_win = (gross_win / len(wins)) if wins else None
         avg_loss = (sum(losses) / len(losses)) if losses else None
 

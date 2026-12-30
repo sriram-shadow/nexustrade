@@ -6,9 +6,10 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any
 
 _SECRET_TEXT_RE = re.compile(
     r"((?:api[_-]?key|token|secret|password|passphrase)\s*[=:]\s*)([^\s&;,'\"]+)"

@@ -21,8 +21,16 @@ class BacktestSignal:
     def __post_init__(self) -> None:
         if self.action not in {"buy", "sell"}:
             raise ValueError("BacktestSignal action must be buy or sell")
-        for name, value in (("stop_loss_price", self.stop_loss_price), ("take_profit_price", self.take_profit_price)):
-            if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value <= 0):
+        for name, value in (
+            ("stop_loss_price", self.stop_loss_price),
+            ("take_profit_price", self.take_profit_price),
+        ):
+            if value is not None and (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
                 raise ValueError(f"{name} must be a finite positive price")
 
 
@@ -74,7 +82,10 @@ class BacktestEngine:
         if not 0 <= slippage_pct < 1:
             raise ValueError("slippage_pct must be between 0 and 1")
         if spread_pct < 0 or spread_pct >= 1 or spread_pct / 2 + slippage_pct >= 1:
-            raise ValueError("spread_pct must be non-negative and combined half-spread plus slippage must be below 1")
+            raise ValueError(
+                "spread_pct must be non-negative and combined half-spread plus slippage must be "
+                "below 1"
+            )
         self._initial_capital = float(initial_capital)
         self._commission_pct = float(commission_pct)
         self._slippage_pct = float(slippage_pct)
@@ -202,8 +213,12 @@ class BacktestEngine:
                     active_stop_loss = active_take_profit = None
                 pending_action = None
 
-            if position is not None and (active_stop_loss is not None or active_take_profit is not None):
-                exit_reference, exit_reason = self._protective_exit(bar, active_stop_loss, active_take_profit)
+            if position is not None and (
+                active_stop_loss is not None or active_take_profit is not None
+            ):
+                exit_reference, exit_reason = self._protective_exit(
+                    bar, active_stop_loss, active_take_profit
+                )
                 if exit_reference is not None:
                     cash, position = self._close_position(
                         cash, position, bar, trades,
@@ -242,9 +257,15 @@ class BacktestEngine:
                     )
                 if signal is not None:
                     if signal.action == "buy":
-                        if signal.stop_loss_price is not None and signal.stop_loss_price >= bar.close:
+                        if (
+                            signal.stop_loss_price is not None
+                            and signal.stop_loss_price >= bar.close
+                        ):
                             raise ValueError("Long stop-loss must be below the signal bar close")
-                        if signal.take_profit_price is not None and signal.take_profit_price <= bar.close:
+                        if (
+                            signal.take_profit_price is not None
+                            and signal.take_profit_price <= bar.close
+                        ):
                             raise ValueError("Long take-profit must be above the signal bar close")
                     elif signal.stop_loss_price is not None or signal.take_profit_price is not None:
                         raise ValueError("Exit levels may only be supplied with a buy signal")
@@ -285,7 +306,9 @@ class BacktestEngine:
         )
 
     @staticmethod
-    def _protective_exit(bar: OHLCV, stop_loss: float | None, take_profit: float | None) -> tuple[float | None, str | None]:
+    def _protective_exit(
+        bar: OHLCV, stop_loss: float | None, take_profit: float | None
+    ) -> tuple[float | None, str | None]:
         """Resolve protective fills conservatively from OHLC data."""
         if stop_loss is not None and bar.open <= stop_loss:
             return bar.open, "stop_loss_gap"

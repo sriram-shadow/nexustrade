@@ -18,10 +18,16 @@ class CommitteeVerdict(StrEnum):
 
 
 class CommitteeRole(StrEnum):
+    # Legacy Phase 7 perspectives (preserved for backward compatibility).
     FUNDAMENTAL_VALUE = "fundamental_value"
     TECHNICAL_ANALYSIS = "technical_analysis"
     MOMENTUM_TREND = "momentum_trend"
     RISK_CHALLENGE = "risk_challenge"
+    # Specialised four-role staged review architecture.
+    MARKET_ANALYST = "market_analyst"
+    INDEPENDENT_CRITIC = "independent_critic"
+    RISK_REVIEWER = "risk_reviewer"
+    DECISION_REVIEWER = "decision_reviewer"
 
 
 class AgentCallStatus(StrEnum):
@@ -50,6 +56,12 @@ class AgentMemberConfig(BaseModel):
     channel: str = "fast"
     provider: str = ""
     model: str = ""
+    upstream_provider: str = ""
+    fallback_provider: str = ""
+    fallback_model: str = ""
+    fallback_channel: str = "fast"
+    fallback_upstream_provider: str = ""
+    stage: Literal[1, 2] = 1
     llm_overrides: dict[str, Any] = Field(default_factory=dict)
     weight: float = 1.0
 
@@ -108,6 +120,36 @@ class CommitteeConfig(BaseModel):
     min_confidence: float = 0.5
     allow_fallback: bool = False
     require_all_four_roles: bool = True
+    # Two-stage review & concurrency controls (opt-in so legacy 4-agent callers stay unchanged).
+    staged_review_enabled: bool = False
+    escalation_min_confidence: float = 0.65
+    escalation_on_disagreement: bool = True
+    escalation_on_partial_evidence: bool = True
+    escalation_on_risk_flags: bool = True
+    max_concurrency: int = 2
+    respect_retry_after: bool = True
+    max_short_retry_after_seconds: float = 5.0
+
+    @field_validator("max_concurrency")
+    @classmethod
+    def _val_concurrency(cls, value: int) -> int:
+        if value < 1 or value > 8:
+            raise ValueError("max_concurrency must be between 1 and 8")
+        return value
+
+    @field_validator("escalation_min_confidence")
+    @classmethod
+    def _val_esc_conf(cls, value: float) -> float:
+        if not math.isfinite(value) or not (0.0 <= value <= 1.0):
+            raise ValueError("escalation_min_confidence must be in [0, 1]")
+        return float(value)
+
+    @field_validator("max_short_retry_after_seconds")
+    @classmethod
+    def _val_short_ra(cls, value: float) -> float:
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError("max_short_retry_after_seconds must be >= 0 and finite")
+        return float(value)
 
     @field_validator("timeout_seconds")
     @classmethod
@@ -146,13 +188,17 @@ class CommitteeConfig(BaseModel):
 
     def model_post_init(self, __context: object) -> None:
         if len(self.agents) != 4:
-            raise ValueError(f"Four-agent committee requires exactly 4 agents, got {len(self.agents)}")
+            raise ValueError(
+                f"Four-agent committee requires exactly 4 agents, got {len(self.agents)}"
+            )
         if self.min_valid_agents > len(self.agents):
             raise ValueError("min_valid_agents cannot exceed number of committee agents")
         if self.require_all_four_roles:
             roles = {a.role for a in self.agents}
             if len(roles) != 4:
-                raise ValueError("All four CommitteeRole perspectives must be represented distinctly")
+                raise ValueError(
+                    "All four CommitteeRole perspectives must be represented distinctly"
+                )
 
 
 class CommitteeEvidencePacket(BaseModel):
@@ -178,8 +224,11 @@ class AgentOpinion(BaseModel):
     role: CommitteeRole
     provider: str
     model: str
+    upstream_provider: str = ""
+    stage: int = 1
     fallback_used: bool = False
     fallback_from_provider: str | None = None
+    fallback_from_model: str | None = None
     status: AgentCallStatus
     verdict: CommitteeVerdict | None = None
     confidence: float | None = None
@@ -187,12 +236,15 @@ class AgentOpinion(BaseModel):
         "Model-reported/self-assessed confidence; not calibrated against historical outcomes."
     )
     supporting_evidence: list[str] = Field(default_factory=list)
+    counter_evidence: list[str] = Field(default_factory=list)
     risks: list[str] = Field(default_factory=list)
     invalidation_conditions: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
     reasoning: str = ""
     latency_ms: float = 0.0
     attempts: int = 1
     recovered_from_cooldown: bool = False
+    deferred_reason: str | None = None
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     error_detail: str | None = None
 
@@ -245,6 +297,15 @@ class CommitteeDecision(BaseModel):
     disagreement_detected: bool = False
     disagreement_summary: str = ""
     evidence_quality: Literal["complete", "partial", "insufficient"] = "complete"
+    review_mode: Literal["full_four", "staged_stage1", "staged_escalated"] = "full_four"
+    escalated: bool = False
+    escalation_reasons: list[str] = Field(default_factory=list)
+    distinct_upstream_providers: list[str] = Field(default_factory=list)
+    independent_provider_count: int = 0
+    correlated_provider_warning: str = ""
+    deferred_models: list[str] = Field(default_factory=list)
+    invoked_agents: list[str] = Field(default_factory=list)
+    skipped_agents: list[str] = Field(default_factory=list)
     opinions: list[AgentOpinion] = Field(default_factory=list)
     summary_reasoning: str = ""
     provider_health: dict[str, ProviderHealthSnapshot] = Field(default_factory=dict)

@@ -6,8 +6,8 @@ This module is research-only and never creates broker orders.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 from nexustrade.backtest.research import (
     MarketCostProfile,

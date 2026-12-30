@@ -21,7 +21,6 @@ from nexustrade.core.models import (
     AgentSignal,
     MarketContext,
     Position,
-    TechnicalIndicators,
 )
 from nexustrade.indicators import (
     IndicatorEngine,
@@ -130,7 +129,8 @@ class StrategyConfig(BaseModel):
     def model_post_init(self, __context: Any) -> None:
         if (
             self.higher_timeframe is not None
-            and TIMEFRAME_SECONDS[self.higher_timeframe] <= TIMEFRAME_SECONDS[self.primary_timeframe]
+            and TIMEFRAME_SECONDS[self.higher_timeframe]
+            <= TIMEFRAME_SECONDS[self.primary_timeframe]
         ):
             raise ValueError(
                 f"higher_timeframe ({self.higher_timeframe}) must be larger than "
@@ -439,12 +439,14 @@ class BaseStrategy(StrategyInterface, ABC):
             if position is None and sig.action == StrategyAction.ENTRY_LONG:
                 sl = (
                     sig.stop_loss_price
-                    if is_finite_num(sig.stop_loss_price) and 0.0 < float(sig.stop_loss_price) < bar.close
+                    if is_finite_num(sig.stop_loss_price)
+                    and 0.0 < float(sig.stop_loss_price) < bar.close
                     else None
                 )
                 tp = (
                     sig.take_profit_price
-                    if is_finite_num(sig.take_profit_price) and float(sig.take_profit_price) > bar.close
+                    if is_finite_num(sig.take_profit_price)
+                    and float(sig.take_profit_price) > bar.close
                     else None
                 )
                 return BacktestSignal("buy", stop_loss_price=sl, take_profit_price=tp)

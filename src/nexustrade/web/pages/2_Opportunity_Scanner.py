@@ -102,7 +102,9 @@ max_candidates = st.slider(
     min_value=1,
     max_value=3,
     value=2,
-    help="The heuristic scanner checks every selected symbol; only the top candidates use AI tokens.",
+    help=(
+        "The heuristic scanner checks every selected symbol; only the top candidates use AI tokens."
+    ),
 )
 
 st.subheader("Background live monitor")
@@ -152,7 +154,9 @@ if monitor_cols[1].button("Stop background monitor", use_container_width=True):
         st.error(monitor_result["_error"])
     else:
         st.session_state["opportunity_monitor_status"] = monitor_result
-        st.info("Background monitor stopped." if monitor_result.get("stopped") else "Monitor was not running.")
+        st.info((
+            "Background monitor stopped."
+        ) if monitor_result.get("stopped") else "Monitor was not running.")
 if monitor_cols[2].button("Refresh monitor status", use_container_width=True):
     st.session_state["opportunity_monitor_status"] = _get("/opportunities/monitor/status")
 
@@ -196,7 +200,8 @@ if st.button(
     else:
         st.session_state["watchlist_opportunity_result"] = result
 
-result = st.session_state.get("watchlist_opportunity_result")
+cached_result = st.session_state.get("watchlist_opportunity_result")
+result = cached_result if isinstance(cached_result, dict) else {}
 if result:
     st.divider()
     cols = st.columns(3)
@@ -236,7 +241,9 @@ if result:
             committee = item.get("committee")
             if not committee:
                 if item.get("committee_status"):
-                    st.info("Candidate was not sent to the AI committee because of the candidate limit.")
+                    st.info(
+                        "Candidate was not sent to the AI committee because of the candidate limit."
+                    )
                 continue
 
             st.divider()
@@ -252,11 +259,15 @@ if result:
                 st.success("All four configured AI analyst responses were valid.")
             summary = st.columns(4)
             summary[0].metric("Committee decision", committee.get("committee_decision", "NO_TRADE"))
-            summary[1].metric("Aggregator", committee.get("aggregator", {}).get("direction", "HOLD"))
+            summary[1].metric((
+                "Aggregator"
+            ), committee.get("aggregator", {}).get("direction", "HOLD"))
             summary[2].metric("Baseline", committee.get("baseline_direction", "—"))
             summary[3].metric("Review", committee.get("review_status", "unavailable"))
             st.write("**Committee gate passed:**", committee.get("committee_gate_passed", False))
-            st.write("**Valid analysts:**", ", ".join(committee.get("valid_ai_analysts", [])) or "None")
+            st.write((
+                "**Valid analysts:**"
+            ), ", ".join(committee.get("valid_ai_analysts", [])) or "None")
             if committee.get("failed_ai_analysts"):
                 st.write("**Failed analysts:**", ", ".join(committee["failed_ai_analysts"]))
             for opinion in committee.get("agent_opinions", []):

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from nexustrade.core.interfaces import BrokerBackendInterface
 from nexustrade.core.models import (
@@ -89,17 +89,28 @@ class RealisticPaperBrokerAdapter(BrokerBackendInterface):
             raise RuntimeError("Order requires a finite positive reference price.")
 
         market = str(order.metadata.get("market", "us_equity")).lower()
-        side = "buy" if order.side == OrderSide.BUY else "sell"
+        side: Literal["buy", "sell"] = "buy" if order.side == OrderSide.BUY else "sell"
         plan_id = order.metadata.get("plan_id")
         is_fno = order.metadata.get("is_fno")
         lot_size = order.metadata.get("lot_size")
         client_order_id = order.metadata.get("client_order_id")
 
+        raw_otype = order.order_type.value
+        paper_otype: Literal["market", "limit", "stop", "stop_limit"]
+        if raw_otype == "limit":
+            paper_otype = "limit"
+        elif raw_otype == "stop":
+            paper_otype = "stop"
+        elif raw_otype == "stop_limit":
+            paper_otype = "stop_limit"
+        else:
+            paper_otype = "market"
+
         staged = self._engine.submit_order_for_approval(
             symbol=order.symbol,
             side=side,
             quantity=float(order.quantity),
-            order_type=order.order_type.value if order.order_type.value in {"market", "limit", "stop", "stop_limit"} else "market",
+            order_type=paper_otype,
             market=market,
             reference_price=float(order.price),
             stop_loss=float(order.stop_loss) if order.stop_loss is not None else None,
@@ -137,7 +148,9 @@ class RealisticPaperBrokerAdapter(BrokerBackendInterface):
                 staged.order_id, quote=None
             )
         if execution is None:
-            raise RuntimeError(f"Order {staged.order_id} did not execute (status={staged.status.value}).")
+            raise RuntimeError(
+                f"Order {staged.order_id} did not execute (status={staged.status.value})."
+            )
         return _exec_to_fill(execution)
 
     async def cancel_order(self, order_id: str) -> bool:

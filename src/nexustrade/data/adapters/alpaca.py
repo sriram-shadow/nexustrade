@@ -145,7 +145,8 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
         self._feed = str(cfg.get("feed") or os.getenv("ALPACA_DATA_FEED") or "iex").strip().lower()
         if self._feed not in _ALLOWED_FEEDS:
             raise ValueError(
-                f"Unsupported Alpaca data feed {self._feed!r}; expected one of {sorted(_ALLOWED_FEEDS)}"
+                f"Unsupported Alpaca data feed {self._feed!r}; expected one of "
+                f"{sorted(_ALLOWED_FEEDS)}"
             )
         self._base_url = str(cfg.get("data_base_url") or _DEFAULT_DATA_URL).rstrip("/")
         if not self._base_url.startswith(("https://", "http://")):
@@ -208,7 +209,9 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
             "latest_quotes": True,
             "live_streaming": True,
             "feed": self._feed,
-            "feed_coverage": "full_us_market" if self._feed == "sip" else ("delayed_15m" if self._feed == "delayed_sip" else "iex_only"),
+            "feed_coverage": "full_us_market"
+            if self._feed == "sip"
+            else ("delayed_15m" if self._feed == "delayed_sip" else "iex_only"),
             "feed_entitled": self._feed_entitled,
             "rate_limit_hits": self._rate_limit_hits,
             "last_success_at": self._last_success_at.isoformat() if self._last_success_at else None,
@@ -271,14 +274,22 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                     raise DataProviderError(msg)
                 if status == 403:
                     body_low = resp.text.lower()
-                    if "subscription" in body_low or "sip" in body_low or "feed" in body_low or self._feed == "sip":
+                    if (
+                        "subscription" in body_low
+                        or "sip" in body_low
+                        or "feed" in body_low
+                        or self._feed == "sip"
+                    ):
                         self._feed_entitled = False
                         msg = (
-                            f"Alpaca feed '{self._feed}' is not entitled on this account (HTTP 403). "
+                            f"Alpaca feed '{self._feed}' is not entitled on this account (HTTP "
+                            "403). "
                             "Select 'iex' or upgrade your Alpaca market-data subscription."
                         )
                     else:
-                        msg = f"Alpaca market-data access denied (HTTP 403) for feed '{self._feed}'."
+                        msg = (
+                            f"Alpaca market-data access denied (HTTP 403) for feed '{self._feed}'."
+                        )
                     self._last_error = msg
                     raise DataProviderError(msg)
                 if status == 429:
@@ -290,7 +301,9 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                             delay = min(5.0, max(0.0, float(retry_after_raw)))
                         except ValueError:
                             pass
-                    last_exc = DataProviderError("Alpaca market-data rate limit exceeded (HTTP 429)")
+                    last_exc = DataProviderError(
+                        "Alpaca market-data rate limit exceeded (HTTP 429)"
+                    )
                     self._last_error = str(last_exc)
                     if attempt < self._max_retries:
                         if delay > 0:
@@ -298,7 +311,9 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                         continue
                     raise last_exc
                 if status >= 500:
-                    last_exc = DataProviderError(f"Alpaca market-data upstream error (HTTP {status})")
+                    last_exc = DataProviderError(
+                        f"Alpaca market-data upstream error (HTTP {status})"
+                    )
                     self._last_error = str(last_exc)
                     if attempt < self._max_retries:
                         if self._retry_backoff > 0:
@@ -322,7 +337,9 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                 raise
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 safe_msg = _redact_secrets(str(exc), self._api_key, self._secret_key)
-                last_exc = DataProviderError(f"Alpaca market-data network/timeout error: {safe_msg}")
+                last_exc = DataProviderError(
+                    f"Alpaca market-data network/timeout error: {safe_msg}"
+                )
                 self._last_error = str(last_exc)
                 if attempt < self._max_retries:
                     if self._retry_backoff > 0:
@@ -398,7 +415,9 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                 raise DataProviderError("Alpaca returned a malformed bar entry")
             ts = _parse_utc_timestamp(raw.get("t"))
             if ts in seen_ts:
-                raise DataProviderError(f"Alpaca returned duplicate candle timestamp {ts.isoformat()} for {norm_sym}")
+                raise DataProviderError(
+                    f"Alpaca returned duplicate candle timestamp {ts.isoformat()} for {norm_sym}"
+                )
             o = _positive_finite(raw.get("o"), "open")
             h = _positive_finite(raw.get("h"), "high")
             lo = _positive_finite(raw.get("l"), "low")
@@ -515,8 +534,14 @@ class AlpacaMarketDataAdapter(DataProviderInterface):
                     msg_type = msg.get("T")
                     if msg_type == "error":
                         code = msg.get("code")
-                        detail = _redact_secrets(str(msg.get("msg", "")), self._api_key, self._secret_key)
-                        if code == 406 or "subscription" in detail.lower() or "insufficient" in detail.lower():
+                        detail = _redact_secrets(
+                            str(msg.get("msg", "")), self._api_key, self._secret_key
+                        )
+                        if (
+                            code == 406
+                            or "subscription" in detail.lower()
+                            or "insufficient" in detail.lower()
+                        ):
                             self._feed_entitled = False
                         raise DataProviderError(f"Alpaca stream error ({code}): {detail}")
                     if msg_type != "q":

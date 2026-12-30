@@ -139,6 +139,41 @@ async def health_llm() -> dict[str, str]:
         return {"llm": "unavailable", "error": "Could not load LLM configuration"}
 
 
+@router.get("/health/freellmapi")
+async def health_freellmapi() -> dict[str, Any]:
+    """Return non-secret FreeLLMAPI lifecycle & authenticated /v1/models readiness."""
+    from nexustrade.llm.credentials import credential_status
+    from nexustrade.llm.freellmapi import is_freellmapi_url, probe_freellmapi
+    from nexustrade.web.app import get_freellmapi_manager
+
+    try:
+        fast = _configured_fast_model()
+    except Exception as exc:
+        return {"status": (
+            "provider_unavailable"
+        ), "error": f"Could not load config: {type(exc).__name__}"}
+
+    if not is_freellmapi_url(fast.base_url):
+        return {
+            "status": "not_configured",
+            "base_url": fast.base_url,
+            "detail": "Fast LLM channel does not target local FreeLLMAPI.",
+        }
+
+    mgr = get_freellmapi_manager()
+    probe = await probe_freellmapi(
+        base_url=fast.base_url or "http://127.0.0.1:31415/v1",
+        preferred_model=fast.model,
+        api_key=fast.api_key,
+    )
+    return {
+        "status": probe.status,
+        "probe": probe.to_dict(),
+        "credentials": credential_status(),
+        "lifecycle": mgr.state.to_dict() if mgr is not None else None,
+    }
+
+
 @router.get("/health/providers")
 async def health_providers() -> dict[str, Any]:
     """Return the registered market-data providers' runtime health state."""
@@ -167,7 +202,15 @@ async def health_providers() -> dict[str, Any]:
             try:
                 caps = cap_fn()
                 if isinstance(caps, dict):
-                    for k in ("feed", "feed_coverage", "feed_entitled", "configured", "historical_bars", "latest_quotes", "live_streaming"):
+                    for k in (
+                        "feed",
+                        "feed_coverage",
+                        "feed_entitled",
+                        "configured",
+                        "historical_bars",
+                        "latest_quotes",
+                        "live_streaming",
+                    ):
                         if k in caps:
                             enriched[k] = caps[k]
             except Exception:
@@ -225,7 +268,9 @@ async def health_brokers() -> dict[str, Any]:
         if callable(snap_fn):
             snap = snap_fn()
             snap["enabled"] = True
-            snap["registered"] = bname in getattr(getattr(loop, "execution_engine", None), "brokers", {})
+            snap["registered"] = bname in getattr(getattr(loop, (
+                "execution_engine"
+            ), None), "brokers", {})
             snap["authoritative"] = False
             brokers[bname] = snap
     return {

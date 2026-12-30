@@ -7,12 +7,11 @@ execution component.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Callable, Sequence
 
 from nexustrade.core.models import OHLCV
-
 
 SUPPORTED_MARKETS = frozenset({"us_equity", "india_equity", "forex", "crypto"})
 

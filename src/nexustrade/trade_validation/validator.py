@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 import uuid
@@ -162,7 +161,10 @@ class SetupValidationStore:
 
 
 class TradeSetupValidator:
-    """Objective trade setup validator combining closed market data, Phase 6 context, and Phase 7 committee."""
+    """
+    Objective trade setup validator combining closed market data, Phase 6 context, and Phase 7
+    committee.
+    """
 
     def __init__(
         self,
@@ -261,13 +263,30 @@ class TradeSetupValidator:
             return CostEstimate(
                 cost_data_available=False,
                 notes=[
-                    "No market cost profile supplied; spread, slippage, and commission unavailable (not assumed zero)."
+                    "No market cost profile supplied; spread, slippage, and commission unavailable "
+                    "(not assumed zero)."
                 ],
             )
         if isinstance(cost_profile, CostEstimate):
             return cost_profile
 
         if isinstance(cost_profile, MarketCostProfile):
+            if (
+                cost_profile.commission_pct is None
+                or cost_profile.spread_pct is None
+                or cost_profile.slippage_pct is None
+            ):
+                return CostEstimate(
+                    commission_pct=cost_profile.commission_pct,
+                    spread_pct=cost_profile.spread_pct,
+                    slippage_pct=cost_profile.slippage_pct,
+                    other_cost_pct=0.0,
+                    cost_data_available=False,
+                    notes=[
+                        "Incomplete cost profile: commission_pct, spread_pct, and slippage_pct are "
+                        "required."
+                    ],
+                )
             comm = cost_profile.commission_pct
             spread = cost_profile.spread_pct
             slip = cost_profile.slippage_pct
@@ -285,7 +304,8 @@ class TradeSetupValidator:
                     other_cost_pct=float(raw_other or 0.0),
                     cost_data_available=False,
                     notes=[
-                        "Incomplete cost profile: commission_pct, spread_pct, and slippage_pct are required."
+                        "Incomplete cost profile: commission_pct, spread_pct, and slippage_pct are "
+                        "required."
                     ],
                 )
             comm = float(raw_comm)
@@ -304,7 +324,11 @@ class TradeSetupValidator:
 
         ref_exit = exit_price if (exit_price is not None and exit_price > 0.0) else entry_price
         # Round-trip cost per 1 unit: commission & slippage on entry + exit + full spread + other
-        per_unit = (comm + slip) * (entry_price + ref_exit) + spread * entry_price + other * entry_price
+        per_unit = (
+            (comm + slip) * (entry_price + ref_exit)
+            + spread * entry_price
+            + other * entry_price
+        )
         return CostEstimate(
             commission_pct=comm,
             spread_pct=spread,
@@ -333,19 +357,26 @@ class TradeSetupValidator:
                 return None, ValidationCheckRecord(
                     check_name="structural_stop_loss",
                     status=CheckSeverity.FAIL,
-                    detail=f"Supplied stop_loss_price ({supplied_stop!r}) is not finite and positive",
+                    detail=(
+                        f"Supplied stop_loss_price ({supplied_stop!r}) is not finite and positive"
+                    ),
                 )
             if direction == "LONG" and sl_val >= entry_price:
                 return None, ValidationCheckRecord(
                     check_name="structural_stop_loss",
                     status=CheckSeverity.FAIL,
-                    detail=f"LONG stop ({sl_val:.4f}) must be strictly below entry ({entry_price:.4f})",
+                    detail=(
+                        f"LONG stop ({sl_val:.4f}) must be strictly below entry ({entry_price:.4f})"
+                    ),
                 )
             if direction == "SHORT" and sl_val <= entry_price:
                 return None, ValidationCheckRecord(
                     check_name="structural_stop_loss",
                     status=CheckSeverity.FAIL,
-                    detail=f"SHORT stop ({sl_val:.4f}) must be strictly above entry ({entry_price:.4f})",
+                    detail=(
+                        f"SHORT stop ({sl_val:.4f}) must be strictly above entry "
+                        f"({entry_price:.4f})"
+                    ),
                 )
 
             dist = abs(entry_price - sl_val)
@@ -356,7 +387,8 @@ class TradeSetupValidator:
                     status=CheckSeverity.FAIL,
                     detail=(
                         f"Stop distance {rpct * 100:.2f}% outside allowed band "
-                        f"[{cfg.min_stop_distance_pct * 100:.2f}%, {cfg.max_stop_distance_pct * 100:.2f}%]"
+                        f"[{cfg.min_stop_distance_pct * 100:.2f}%, "
+                        f"{cfg.max_stop_distance_pct * 100:.2f}%]"
                     ),
                 )
             plan = StructuralStopPlan(
@@ -403,8 +435,11 @@ class TradeSetupValidator:
                 check_name="structural_stop_loss",
                 status=CheckSeverity.FAIL,
                 detail=(
-                    f"No confirmed structural {'support/swing-low' if direction == 'LONG' else 'resistance/swing-high'} "
-                    "level available on the protective side of entry; refusing arbitrary fixed-percentage default."
+                    f"No confirmed structural {'support/swing-low' if direction == 'LONG' else (
+                        'resistance/swing-high'
+                    )} "
+                    "level available on the protective side of entry; refusing arbitrary "
+                    "fixed-percentage default."
                 ),
             )
 
@@ -424,7 +459,8 @@ class TradeSetupValidator:
                 status=CheckSeverity.FAIL,
                 detail=(
                     f"Derived structural stop at {stop_price:.4f} yields {rpct * 100:.2f}% risk, "
-                    f"outside [{cfg.min_stop_distance_pct * 100:.2f}%, {cfg.max_stop_distance_pct * 100:.2f}%]"
+                    f"outside [{cfg.min_stop_distance_pct * 100:.2f}%, "
+                    f"{cfg.max_stop_distance_pct * 100:.2f}%]"
                 ),
             )
 
@@ -446,7 +482,11 @@ class TradeSetupValidator:
             check_name="structural_stop_loss",
             status=CheckSeverity.PASS,
             detail=explanation,
-            evidence={"anchor": anchor_price, "source": src, "stop_loss_price": plan.stop_loss_price},
+            evidence={
+                "anchor": anchor_price,
+                "source": src,
+                "stop_loss_price": plan.stop_loss_price,
+            },
         )
 
     def _build_realistic_targets(
@@ -466,22 +506,52 @@ class TradeSetupValidator:
         for raw_t in supplied_targets:
             t_val = _finite_pos(raw_t)
             if t_val is None:
-                return [], None, None, self._estimate_costs(cost_profile=cost_profile, entry_price=entry_price, exit_price=None), ValidationCheckRecord(
-                    check_name="realistic_targets",
-                    status=CheckSeverity.FAIL,
-                    detail=f"Supplied target price {raw_t!r} is not finite and positive",
+                return (
+                    [],
+                    None,
+                    None,
+                    self._estimate_costs(
+                        cost_profile=cost_profile, entry_price=entry_price, exit_price=None
+                    ),
+                    ValidationCheckRecord(
+                        check_name="realistic_targets",
+                        status=CheckSeverity.FAIL,
+                        detail=f"Supplied target price {raw_t!r} is not finite and positive",
+                    ),
                 )
             if direction == "LONG" and t_val <= entry_price:
-                return [], None, None, self._estimate_costs(cost_profile=cost_profile, entry_price=entry_price, exit_price=None), ValidationCheckRecord(
-                    check_name="realistic_targets",
-                    status=CheckSeverity.FAIL,
-                    detail=f"LONG target ({t_val:.4f}) must be strictly above entry ({entry_price:.4f})",
+                return (
+                    [],
+                    None,
+                    None,
+                    self._estimate_costs(
+                        cost_profile=cost_profile, entry_price=entry_price, exit_price=None
+                    ),
+                    ValidationCheckRecord(
+                        check_name="realistic_targets",
+                        status=CheckSeverity.FAIL,
+                        detail=(
+                            f"LONG target ({t_val:.4f}) must be strictly above entry "
+                            f"({entry_price:.4f})"
+                        ),
+                    ),
                 )
             if direction == "SHORT" and t_val >= entry_price:
-                return [], None, None, self._estimate_costs(cost_profile=cost_profile, entry_price=entry_price, exit_price=None), ValidationCheckRecord(
-                    check_name="realistic_targets",
-                    status=CheckSeverity.FAIL,
-                    detail=f"SHORT target ({t_val:.4f}) must be strictly below entry ({entry_price:.4f})",
+                return (
+                    [],
+                    None,
+                    None,
+                    self._estimate_costs(
+                        cost_profile=cost_profile, entry_price=entry_price, exit_price=None
+                    ),
+                    ValidationCheckRecord(
+                        check_name="realistic_targets",
+                        status=CheckSeverity.FAIL,
+                        detail=(
+                            f"SHORT target ({t_val:.4f}) must be strictly below entry "
+                            f"({entry_price:.4f})"
+                        ),
+                    ),
                 )
             raw_candidates.append((t_val, "supplied_target"))
 
@@ -504,13 +574,22 @@ class TradeSetupValidator:
                         raw_candidates.append((sp.price, "swing_low"))
 
         if not raw_candidates:
-            cost_est = self._estimate_costs(cost_profile=cost_profile, entry_price=entry_price, exit_price=None)
-            return [], None, None, cost_est, ValidationCheckRecord(
-                check_name="realistic_targets",
-                status=CheckSeverity.FAIL,
-                detail=(
-                    "No realistic structural or supplied target levels available on profitable side "
-                    "(refusing arbitrary fixed 2R projection)."
+            cost_est = self._estimate_costs(
+                cost_profile=cost_profile, entry_price=entry_price, exit_price=None
+            )
+            return (
+                [],
+                None,
+                None,
+                cost_est,
+                ValidationCheckRecord(
+                    check_name="realistic_targets",
+                    status=CheckSeverity.FAIL,
+                    detail=(
+                        "No realistic structural or supplied target levels available on profitable "
+                        "side "
+                        "(refusing arbitrary fixed 2R projection)."
+                    ),
                 ),
             )
 
@@ -621,7 +700,9 @@ class TradeSetupValidator:
                 ),
             )
 
-        gross_str = f"{overall_gross:.2f}R" if overall_gross is not None else "unavailable (no valid stop)"
+        gross_str = f"{overall_gross:.2f}R" if overall_gross is not None else (
+            "unavailable (no valid stop)"
+        )
         if stop_dist is None or overall_gross is None:
             return (
                 targets_out,
@@ -630,14 +711,22 @@ class TradeSetupValidator:
                 top_cost,
                 ValidationCheckRecord(
                     check_name="realistic_targets",
-                    status=CheckSeverity.WARNING if any_cost_avail else (
-                        CheckSeverity.WARNING if cfg.allow_missing_cost_profile_review else CheckSeverity.FAIL
+                    status=CheckSeverity.WARNING
+                    if any_cost_avail
+                    else (
+                        CheckSeverity.WARNING
+                        if cfg.allow_missing_cost_profile_review
+                        else CheckSeverity.FAIL
                     ),
                     detail=(
-                        f"{len(targets_out)} structural target(s) found, but reward/risk cannot be evaluated "
+                        f"{len(targets_out)} structural target(s) found, but reward/risk cannot be "
+                        "evaluated "
                         "without a valid structural stop-loss."
                     ),
-                    evidence={"target_count": len(targets_out), "cost_data_available": any_cost_avail},
+                    evidence={
+                        "target_count": len(targets_out),
+                        "cost_data_available": any_cost_avail,
+                    },
                 ),
             )
 
@@ -682,7 +771,8 @@ class TradeSetupValidator:
                 PositionSizingPlan(
                     sizing_inputs_available=False,
                     notes=[
-                        f"Position quantity not computed because required sizing input(s) unavailable: {', '.join(missing)}"
+                        "Position quantity not computed because required sizing input(s) "
+                        f"unavailable: {', '.join(missing)}"
                     ],
                 ),
                 costs,
@@ -702,7 +792,11 @@ class TradeSetupValidator:
         budget = portfolio_value * rpct
         raw_qty = budget / stop_plan.distance
         step = cost_profile.quantity_step if isinstance(cost_profile, MarketCostProfile) else 1.0
-        min_qty = cost_profile.minimum_quantity if isinstance(cost_profile, MarketCostProfile) else 1.0
+        min_qty = (
+            cost_profile.minimum_quantity
+            if isinstance(cost_profile, MarketCostProfile)
+            else 1.0
+        )
 
         qty = math.floor(raw_qty / step) * step
         max_notional_qty = math.floor((portfolio_value / entry_price) / step) * step
@@ -710,7 +804,8 @@ class TradeSetupValidator:
         notes: list[str] = []
         if qty < min_qty:
             notes.append(
-                f"Calculated quantity {qty:.4f} is below minimum_quantity {min_qty:.4f}; quantity clamped to 0."
+                f"Calculated quantity {qty:.4f} is below minimum_quantity {min_qty:.4f}; quantity "
+                "clamped to 0."
             )
             qty = 0.0
 
@@ -771,6 +866,15 @@ class TradeSetupValidator:
             disagreement_detected=decision.disagreement_detected,
             disagreement_summary=decision.disagreement_summary,
             opinions=list(decision.opinions),
+            review_mode=decision.review_mode,
+            escalated=decision.escalated,
+            escalation_reasons=list(decision.escalation_reasons),
+            invoked_agents=list(decision.invoked_agents),
+            skipped_agents=list(decision.skipped_agents),
+            distinct_upstream_providers=list(decision.distinct_upstream_providers),
+            independent_provider_count=decision.independent_provider_count,
+            correlated_provider_warning=decision.correlated_provider_warning,
+            deferred_models=list(decision.deferred_models),
             advisory_only=True,
         )
 
@@ -807,20 +911,27 @@ class TradeSetupValidator:
                 ),
             )
 
-        if decision.disagreement_detected or decision.failed_agent_count > 0 or decision.verdict == CommitteeVerdict.HOLD:
+        if (
+            decision.disagreement_detected
+            or decision.failed_agent_count > 0
+            or decision.verdict == CommitteeVerdict.HOLD
+        ):
             return summary, ValidationCheckRecord(
                 check_name="committee_alignment",
                 status=CheckSeverity.WARNING,
                 detail=(
                     f"Committee requires human review: verdict={decision.verdict.value}, "
-                    f"disagreement={decision.disagreement_detected}, failed_agents={decision.failed_agents}"
+                    f"disagreement={decision.disagreement_detected}, "
+                    f"failed_agents={decision.failed_agents}"
                 ),
             )
 
         return summary, ValidationCheckRecord(
             check_name="committee_alignment",
             status=CheckSeverity.PASS,
-            detail=f"Committee supports {direction} setup ({decision.valid_agent_count} valid votes).",
+            detail=(
+                f"Committee supports {direction} setup ({decision.valid_agent_count} valid votes)."
+            ),
         )
 
     def _finalize(self, plan: ValidatedTradePlan) -> ValidatedTradePlan:
@@ -840,7 +951,9 @@ class TradeSetupValidator:
         risk_per_trade_pct: float | None = None,
         as_of: datetime | None = None,
     ) -> ValidatedTradePlan:
-        """Validate a setup candidate against closed market data, structure, costs, and committee."""
+        """
+        Validate a setup candidate against closed market data, structure, costs, and committee.
+        """
         parsed = self._parse_candidate_fields(candidate)
         symbol = parsed["symbol"]
         market = parsed["market"]
@@ -929,7 +1042,10 @@ class TradeSetupValidator:
         ):
             raise ValueError("signal_timestamp must be timezone-aware")
         if sig_ts is not None and sig_ts.astimezone(UTC) > as_of_utc:
-            msg = f"Candidate signal_timestamp ({sig_ts.isoformat()}) is after validation as_of ({as_of_utc.isoformat()})"
+            msg = (
+                f"Candidate signal_timestamp ({sig_ts.isoformat()}) is after validation as_of "
+                f"({as_of_utc.isoformat()})"
+            )
             checks.append(
                 ValidationCheckRecord(
                     check_name="closed_market_data", status=CheckSeverity.FAIL, detail=msg
@@ -958,7 +1074,10 @@ class TradeSetupValidator:
             ValidationCheckRecord(
                 check_name="closed_market_data",
                 status=CheckSeverity.PASS,
-                detail=f"Validated {len(closed)} closed {timeframe} candles through {closed_at.isoformat()}.",
+                detail=(
+                    f"Validated {len(closed)} closed {timeframe} candles through "
+                    f"{closed_at.isoformat()}."
+                ),
             )
         )
 
@@ -997,11 +1116,8 @@ class TradeSetupValidator:
             if tf_ctx is not None and "phase6_context" not in provenance:
                 provenance.append("phase6_context")
 
-        atr = (
-            float(tf_ctx.metrics["atr"])
-            if (tf_ctx is not None and tf_ctx.metrics.get("atr") is not None)
-            else None
-        )
+        raw_atr = tf_ctx.metrics.get("atr") if tf_ctx is not None else None
+        atr = float(raw_atr) if raw_atr is not None else None
 
         # 3. Entry Validation
         raw_entry = parsed["entry_price"]
@@ -1009,7 +1125,9 @@ class TradeSetupValidator:
         if entry_price is None:
             msg = f"Invalid entry_price: {raw_entry!r}"
             checks.append(
-                ValidationCheckRecord(check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg)
+                ValidationCheckRecord(
+                    check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg
+                )
             )
             return self._finalize(
                 ValidatedTradePlan(
@@ -1050,17 +1168,22 @@ class TradeSetupValidator:
                 f"and contain entry_price {entry_price:.4f}"
             )
             checks.append(
-                ValidationCheckRecord(check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg)
+                ValidationCheckRecord(
+                    check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg
+                )
             )
             entry_zone = None
 
         if diff > max_dev:
             msg = (
-                f"Entry price ({entry_price:.4f}) deviates from closed close ({last_bar.close:.4f}) "
+                f"Entry price ({entry_price:.4f}) deviates from closed close "
+                f"({last_bar.close:.4f}) "
                 f"by {diff:.4f} > max tolerance {max_dev:.4f}"
             )
             checks.append(
-                ValidationCheckRecord(check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg)
+                ValidationCheckRecord(
+                    check_name="entry_validation", status=CheckSeverity.FAIL, detail=msg
+                )
             )
         elif not any(c.check_name == "entry_validation" for c in checks):
             entry_type = (
@@ -1072,7 +1195,10 @@ class TradeSetupValidator:
                 ValidationCheckRecord(
                     check_name="entry_validation",
                     status=CheckSeverity.PASS,
-                    detail=f"{entry_type.value} entry validated at {entry_price:.4f} (close={last_bar.close:.4f}).",
+                    detail=(
+                        f"{entry_type.value} entry validated at {entry_price:.4f} "
+                        f"(close={last_bar.close:.4f})."
+                    ),
                 )
             )
 
@@ -1135,7 +1261,9 @@ class TradeSetupValidator:
         if stop_plan is not None:
             invalidations.append(stop_plan.explanation)
         if parsed["invalidation_price"] is not None:
-            invalidations.append(f"Setup invalidation trigger level: {parsed['invalidation_price']}")
+            invalidations.append(f"Setup invalidation trigger level: {parsed[(
+                'invalidation_price'
+            )]}")
         if committee_decision is not None:
             for op in committee_decision.opinions:
                 invalidations.extend(op.invalidation_conditions[:2])
@@ -1160,9 +1288,12 @@ class TradeSetupValidator:
         else:
             final_status = SetupValidationStatus.VALID
             rr_str = f"net_rr={net_rr:.2f}R" if net_rr is not None else f"gross_rr={gross_rr:.2f}R"
+            stop_text = (
+                f"{stop_plan.stop_loss_price:.4f}" if stop_plan is not None else "unavailable"
+            )
             summary = (
                 f"VALID {direction} {symbol} ({timeframe}): entry={entry_price:.4f}, "
-                f"stop={stop_plan.stop_loss_price:.4f}, {len(targets_out)} target(s), {rr_str}."
+                f"stop={stop_text}, {len(targets_out)} target(s), {rr_str}."
             )
 
         plan = ValidatedTradePlan(

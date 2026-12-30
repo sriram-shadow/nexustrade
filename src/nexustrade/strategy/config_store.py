@@ -38,7 +38,9 @@ def compute_config_version(record: dict[str, Any]) -> str:
         "allow_long": bool(record.get("allow_long", True)),
         "allow_short": bool(record.get("allow_short", True)),
         "markets": sorted(str(m).strip().lower() for m in (record.get("markets") or [])),
-        "symbols": sorted(str(s).strip().upper() for s in (record.get("symbols") or []) if str(s).strip()),
+        "symbols": sorted(
+            str(s).strip().upper() for s in (record.get("symbols") or []) if str(s).strip()
+        ),
         "params": record.get("params") or {},
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -304,7 +306,8 @@ def load_saved_strategies(
                 strategy_id=cid,
                 version=version[:12],
                 description=str(rec.get("description") or ""),
-                markets=markets or ["us_equity", "india_equity", "forex", "precious_metals", "crypto"],
+                markets=markets
+                or ["us_equity", "india_equity", "forex", "precious_metals", "crypto"],
                 symbols=symbols,
                 primary_timeframe=tf,
                 higher_timeframe=htf,

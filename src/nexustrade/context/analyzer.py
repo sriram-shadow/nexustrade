@@ -112,14 +112,18 @@ def evaluate_strategy_suitability(
             else:
                 score = 25.0
                 strategy_pref = "none"
-                reasons.append("Ranging/sideways market causes whipsaws for trend-following strategies")
+                reasons.append(
+                    "Ranging/sideways market causes whipsaws for trend-following strategies"
+                )
                 suitable = False
 
         elif category == StrategyCategory.BREAKOUT:
             if stype == "volume_breakout" and volume_context == VolumeContext.UNAVAILABLE:
                 score = 20.0
                 strategy_pref = "none"
-                reasons.append("Volume data unavailable; volume_breakout cannot confirm participation")
+                reasons.append(
+                    "Volume data unavailable; volume_breakout cannot confirm participation"
+                )
                 suitable = False
             elif regime == TrendRegime.TRENDING or volatility == VolatilityRegime.HIGH:
                 score = 76.0
@@ -152,7 +156,9 @@ def evaluate_strategy_suitability(
             else:
                 score = 22.0
                 strategy_pref = "none"
-                reasons.append(f"Strong {direction.value} trend threatens counter-trend mean-reversion")
+                reasons.append(
+                    f"Strong {direction.value} trend threatens counter-trend mean-reversion"
+                )
                 suitable = False
 
         elif category == StrategyCategory.SUPPORT_RESISTANCE:
@@ -187,10 +193,10 @@ def evaluate_strategy_suitability(
             reasons.append("Conflicting timeframes reduce overall strategy suitability")
             if category in {StrategyCategory.TREND_FOLLOWING, StrategyCategory.BREAKOUT}:
                 suitable = False
-        elif (
-            mtf_alignment in {MTFAlignmentStatus.ALIGNED_BULLISH, MTFAlignmentStatus.ALIGNED_BEARISH}
-            and category in {StrategyCategory.TREND_FOLLOWING, StrategyCategory.BREAKOUT}
-        ):
+        elif mtf_alignment in {
+            MTFAlignmentStatus.ALIGNED_BULLISH,
+            MTFAlignmentStatus.ALIGNED_BEARISH,
+        } and category in {StrategyCategory.TREND_FOLLOWING, StrategyCategory.BREAKOUT}:
             score = min(100.0, score + 8.0)
             reasons.append("Aligned multi-timeframe direction reinforces setup")
 
@@ -248,7 +254,9 @@ class MarketContextAnalyzer:
                     if not (
                         swing_highs
                         and swing_highs[-1].index == abs_idx - 1
-                        and math.isclose(swing_highs[-1].price, price_hi, rel_tol=1e-9, abs_tol=1e-9)
+                        and math.isclose(
+                            swing_highs[-1].price, price_hi, rel_tol=1e-9, abs_tol=1e-9
+                        )
                     ):
                         swing_highs.append(
                             SwingPoint(
@@ -282,8 +290,14 @@ class MarketContextAnalyzer:
         )
         supports = [round(float(x), 6) for x in sr["support_levels"]]  # type: ignore[union-attr]
         resistances = [round(float(x), 6) for x in sr["resistance_levels"]]  # type: ignore[union-attr]
-        near_sup = round(float(sr["nearest_support"]), 6) if sr["nearest_support"] is not None else None
-        near_res = round(float(sr["nearest_resistance"]), 6) if sr["nearest_resistance"] is not None else None
+        raw_near_sup = sr["nearest_support"]
+        raw_near_res = sr["nearest_resistance"]
+        near_sup = (
+            round(float(raw_near_sup), 6) if isinstance(raw_near_sup, (int, float)) else None
+        )
+        near_res = (
+            round(float(raw_near_res), 6) if isinstance(raw_near_res, (int, float)) else None
+        )
 
         dist_sup = (
             round((close - near_sup) / close * 100.0, 4)
@@ -504,7 +518,9 @@ class MarketContextAnalyzer:
 
         # 6. Derived Quality & Clarity Confidence (honest closed-candle metric)
         core_indicators = [ema9, ema21, adx_val, atr_val, rsi_val, macd_hist]
-        availability_pts = sum(1 for x in core_indicators if x is not None) / len(core_indicators) * 45.0
+        availability_pts = (
+            sum(1 for x in core_indicators if x is not None) / len(core_indicators) * 45.0
+        )
         history_pts = min(20.0, len(closed) / max(self._config.min_candles, 1) * 10.0)
         clarity_pts = 0.0
         if regime == TrendRegime.TRENDING:

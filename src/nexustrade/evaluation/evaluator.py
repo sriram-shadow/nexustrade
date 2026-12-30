@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import math
-import statistics
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
@@ -254,8 +252,13 @@ def _compute_cost_and_exposure(
     bars: Sequence[OHLCV],
     result: BacktestResult,
     cost_config: EvaluationCostConfig,
-) -> tuple[float, float, float, float | None, float | None, float | None, float | None, float | None]:
-    """Derive exact commissions, spread+slippage cost drag, gross return, exposure, holding bars, and R-multiple."""
+) -> tuple[
+    float, float, float, float | None, float | None, float | None, float | None, float | None
+]:
+    """
+    Derive exact commissions, spread+slippage cost drag, gross return, exposure, holding bars, and
+    R-multiple.
+    """
     half_cost_rate = cost_config.spread_pct / 2.0 + cost_config.slippage_pct
     total_comm = 0.0
     total_slip_spread = 0.0
@@ -384,10 +387,18 @@ def _build_metrics_summary(
     win_rate = round(bm.win_rate, 6) if n_trades > 0 else None
     win_rate_pct = round(bm.win_rate_pct, 2) if n_trades > 0 else None
     expectancy = round(bm.expectancy, 4) if n_trades > 0 else None
-    expectancy_pct = round(bm.expectancy_pct, 4) if (n_trades > 0 and bm.expectancy_pct is not None) else None
+    expectancy_pct = (
+        round(bm.expectancy_pct, 4)
+        if (n_trades > 0 and bm.expectancy_pct is not None)
+        else None
+    )
     avg_win = round(bm.avg_win, 4) if bm.winning_trades > 0 else None
     avg_loss = round(bm.avg_loss, 4) if bm.losing_trades > 0 else None
-    profit_factor = round(bm.profit_factor, 4) if (n_trades > 0 and bm.profit_factor is not None) else None
+    profit_factor = (
+        round(bm.profit_factor, 4)
+        if (n_trades > 0 and bm.profit_factor is not None)
+        else None
+    )
     avg_rr = (
         round(bm.avg_win / abs(bm.avg_loss), 4)
         if bm.winning_trades > 0 and bm.losing_trades > 0 and abs(bm.avg_loss) > 0
@@ -431,7 +442,9 @@ def _build_metrics_summary(
         reasons["sharpe_ratio"] = "Zero return volatility or fewer than 2 return periods."
     if bm.sortino_ratio is None:
         unavailable.append("sortino_ratio")
-        reasons["sortino_ratio"] = "Zero downside deviation below risk-free threshold or insufficient periods."
+        reasons["sortino_ratio"] = (
+            "Zero downside deviation below risk-free threshold or insufficient periods."
+        )
     if bm.calmar_ratio is None:
         unavailable.append("calmar_ratio")
         reasons["calmar_ratio"] = "Zero maximum drawdown or insufficient annualized return history."
@@ -463,12 +476,20 @@ def _build_metrics_summary(
         total_slippage_and_spread=total_slip,
         total_trading_costs=total_costs,
         cost_drag_pct=cost_drag_pct,
-        annualized_return=round(bm.annualized_return, 6) if bm.annualized_return is not None else None,
-        annualized_return_pct=round(bm.annualized_return_pct, 4) if bm.annualized_return_pct is not None else None,
+        annualized_return=round(bm.annualized_return, 6)
+        if bm.annualized_return is not None
+        else None,
+        annualized_return_pct=round(bm.annualized_return_pct, 4)
+        if bm.annualized_return_pct is not None
+        else None,
         benchmark_return=round(bm.benchmark_return, 6) if bm.benchmark_return is not None else None,
-        benchmark_return_pct=round(bm.benchmark_return_pct, 4) if bm.benchmark_return_pct is not None else None,
+        benchmark_return_pct=round(bm.benchmark_return_pct, 4)
+        if bm.benchmark_return_pct is not None
+        else None,
         excess_return=round(bm.excess_return, 6) if bm.excess_return is not None else None,
-        excess_return_pct=round(bm.excess_return_pct, 4) if bm.excess_return_pct is not None else None,
+        excess_return_pct=round(bm.excess_return_pct, 4)
+        if bm.excess_return_pct is not None
+        else None,
         win_rate=win_rate,
         win_rate_pct=win_rate_pct,
         profit_factor=profit_factor,
@@ -533,23 +554,30 @@ def _build_performance_narrative(
     net_pct = metrics.net_return_pct or 0.0
     gross_pct = metrics.gross_return_pct or 0.0
     if net_pct > 0.0:
-        strengths.append(f"Positive net return ({net_pct:+.2f}%) over {metrics.total_trades} trades.")
+        strengths.append(
+            f"Positive net return ({net_pct:+.2f}%) over {metrics.total_trades} trades."
+        )
     else:
-        weaknesses.append(f"Negative net return ({net_pct:+.2f}%) over {metrics.total_trades} trades.")
+        weaknesses.append(
+            f"Negative net return ({net_pct:+.2f}%) over {metrics.total_trades} trades."
+        )
 
     if gross_pct > 0.0 and net_pct <= 0.0:
         weaknesses.append(
-            f"Positive gross return ({gross_pct:+.2f}%) was erased by trading costs ({metrics.total_trading_costs:.2f})."
+            f"Positive gross return ({gross_pct:+.2f}%) was erased by trading costs "
+            f"({metrics.total_trading_costs:.2f})."
         )
     elif metrics.cost_drag_pct is not None and metrics.cost_drag_pct > 2.0:
         weaknesses.append(
-            f"Elevated transaction-cost drag ({metrics.cost_drag_pct:.2f}% of capital across {metrics.total_trades} trades)."
+            f"Elevated transaction-cost drag ({metrics.cost_drag_pct:.2f}% of capital across "
+            f"{metrics.total_trades} trades)."
         )
 
     if metrics.excess_return_pct is not None:
         if metrics.excess_return_pct > 0.0:
             strengths.append(
-                f"Outperformed buy-and-hold benchmark by {metrics.excess_return_pct:+.2f}% under identical costs."
+                f"Outperformed buy-and-hold benchmark by {metrics.excess_return_pct:+.2f}% under "
+                "identical costs."
             )
         elif metrics.excess_return_pct < 0.0:
             weaknesses.append(
@@ -558,7 +586,10 @@ def _build_performance_narrative(
 
     if metrics.profit_factor is not None:
         if metrics.profit_factor >= 1.5:
-            strengths.append(f"Strong profit factor ({metrics.profit_factor:.2f}) with payoff ratio {metrics.avg_risk_reward or 'n/a'}.")
+            strengths.append(
+                f"Strong profit factor ({metrics.profit_factor:.2f}) with payoff ratio "
+                f"{metrics.avg_risk_reward or 'n/a'}."
+            )
         elif metrics.profit_factor < 1.0:
             weaknesses.append(f"Unprofitable profit factor ({metrics.profit_factor:.2f} < 1.0).")
 
@@ -580,11 +611,13 @@ def _build_performance_narrative(
         worst_r = min(active_regimes, key=lambda r: float(r.total_pnl or 0.0))
         if (best_r.total_pnl or 0.0) > 0:
             strengths.append(
-                f"Best in '{best_r.regime}' regime ({best_r.trades} trades, PnL {best_r.total_pnl:+.2f})."
+                f"Best in '{best_r.regime}' regime ({best_r.trades} trades, PnL "
+                f"{best_r.total_pnl:+.2f})."
             )
         if (worst_r.total_pnl or 0.0) < 0:
             weaknesses.append(
-                f"Weakest in '{worst_r.regime}' regime ({worst_r.trades} trades, PnL {worst_r.total_pnl:+.2f})."
+                f"Weakest in '{worst_r.regime}' regime ({worst_r.trades} trades, PnL "
+                f"{worst_r.total_pnl:+.2f})."
             )
 
     if not metrics.sample_size_sufficient and metrics.insufficient_sample_reason:
@@ -599,7 +632,10 @@ def _build_performance_narrative(
         f"MaxDD={dd_txt}, trades={metrics.total_trades}."
     )
     if not metrics.sample_size_sufficient:
-        why += f" Caution: small sample ({metrics.total_trades} < {metrics.min_trades_required} trades)."
+        why += (
+            f" Caution: small sample ({metrics.total_trades} < {metrics.min_trades_required} "
+            "trades)."
+        )
     return why, strengths, weaknesses
 
 
@@ -641,7 +677,9 @@ class StrategyEvaluationEngine:
                 "timeframe": timeframe,
             }
             cb = factory(dict(spec.params)) if spec.params else factory()
-            return label, spec.strategy_type, f"custom:{spec.strategy_type}", "1.0", cfg_snapshot, cb
+            return label, spec.strategy_type, f"custom:{spec.strategy_type}", (
+                "1.0"
+            ), cfg_snapshot, cb
 
         # 2. YAML path / inline YAML dict
         if spec.strategy_yaml or spec.yaml_dict is not None:
@@ -670,11 +708,15 @@ class StrategyEvaluationEngine:
                     ),
                 )
             yaml_strat = YAMLStrategy(definition)
-            cfg_snapshot = definition.model_dump(mode="json") if hasattr(definition, "model_dump") else {
-                "name": definition.name,
-                "version": getattr(definition, "version", "1.0"),
-                "timeframe": timeframe,
-            }
+            cfg_snapshot = (
+                definition.model_dump(mode="json")
+                if hasattr(definition, "model_dump")
+                else {
+                    "name": definition.name,
+                    "version": getattr(definition, "version", "1.0"),
+                    "timeframe": timeframe,
+                }
+            )
             return (
                 spec.name or yaml_strat.name,
                 "yaml_rules",
@@ -702,14 +744,14 @@ class StrategyEvaluationEngine:
             allow_short=spec.allow_short,
             params=merged_params,
         )
-        strat: BaseStrategy = self._registry.create(stype, config=cfg)
+        built_strat: BaseStrategy = self._registry.create(stype, config=cfg)
         return (
-            strat.name,
-            strat.strategy_type,
-            strat.strategy_id,
-            strat.version,
-            strat.config.model_dump(mode="json"),
-            strat.to_backtest_fn(
+            built_strat.name,
+            built_strat.strategy_type,
+            built_strat.strategy_id,
+            built_strat.version,
+            built_strat.config.model_dump(mode="json"),
+            built_strat.to_backtest_fn(
                 higher_timeframe_bars=htf_bars,
                 indicator_engine=self._indicator_engine,
                 market=market,
@@ -742,7 +784,8 @@ class StrategyEvaluationEngine:
         tf = timeframe or clipped_bars[0].timeframe
         if tf != clipped_bars[0].timeframe:
             raise ValueError(
-                f"Requested timeframe {tf!r} does not match bar timeframe {clipped_bars[0].timeframe!r}"
+                f"Requested timeframe {tf!r} does not match bar timeframe "
+                f"{clipped_bars[0].timeframe!r}"
             )
         clipped_htf = (
             _filter_and_validate_slice(
@@ -823,7 +866,9 @@ class StrategyEvaluationEngine:
             warnings.append(summary.insufficient_sample_reason)
         if summary.unavailable_metrics:
             warnings.append(
-                f"Unavailable metrics kept null (never zeroed): {', '.join(summary.unavailable_metrics)}"
+                f"Unavailable metrics kept null (never zeroed): {(
+                    ', '
+                ).join(summary.unavailable_metrics)}"
             )
 
         record = StrategyEvaluationRecord(
@@ -870,7 +915,9 @@ class StrategyEvaluationEngine:
         ranking_criteria: RankingCriteria | None = None,
         persist: bool = True,
     ) -> StrategyComparisonReport:
-        """Compare multiple strategies across identical datasets, instruments, timeframes, and costs."""
+        """
+        Compare multiple strategies across identical datasets, instruments, timeframes, and costs.
+        """
         if not strategies:
             raise ValueError("At least one StrategySpec is required for comparison")
         if not datasets:
@@ -894,16 +941,13 @@ class StrategyEvaluationEngine:
         tfs_seen: list[str] = []
 
         for (sym, tf), raw_bars in datasets.items():
-            clipped = _filter_and_validate_slice(
-                raw_bars, start_date=start_date, end_date=end_date
-            )
+            clipped = _filter_and_validate_slice(raw_bars, start_date=start_date, end_date=end_date)
             if not clipped:
-                raise ValueError(
-                    f"No bars available for ({sym}, {tf}) in requested date range"
-                )
+                raise ValueError(f"No bars available for ({sym}, {tf}) in requested date range")
             if clipped[0].timeframe != tf:
                 raise ValueError(
-                    f"Dataset ({sym}, {tf}) contains mismatched bar timeframe {clipped[0].timeframe!r}"
+                    f"Dataset ({sym}, {tf}) contains mismatched bar timeframe "
+                    f"{clipped[0].timeframe!r}"
                 )
             resolve_annualization_periods(
                 timeframe=tf,
@@ -950,7 +994,8 @@ class StrategyEvaluationEngine:
                 tfs_seen.append(tf)
 
         evaluations: list[StrategyEvaluationRecord] = []
-        # Key evaluations by strategy variant index so repeated identical strategy_types with different params stay distinct
+        # Key evaluations by strategy variant index so repeated identical strategy_types with
+        # different params stay distinct
         grouped_by_variant: list[tuple[StrategySpec, list[StrategyEvaluationRecord]]] = []
 
         for spec in strategies:
@@ -980,12 +1025,15 @@ class StrategyEvaluationEngine:
         report_warnings: list[str] = []
         if not any(r.sample_size_sufficient for r in ranked):
             report_warnings.append(
-                f"No evaluated strategy met minimum sample size ({eff_criteria.min_trades_for_significance} trades); rankings carry high uncertainty."
+                "No evaluated strategy met minimum sample size "
+                f"({eff_criteria.min_trades_for_significance} trades); rankings carry high "
+                "uncertainty."
             )
 
         top = ranked[0]
         comp_summary = (
-            f"Evaluated {len(grouped_by_variant)} strategies across {len(prepared)} dataset slice(s). "
+            f"Evaluated {len(grouped_by_variant)} strategies across {len(prepared)} dataset "
+            "slice(s). "
             f"Top ranked: {top.strategy_name} (score={top.aggregate_score:.2f}, "
             f"avg_net={top.avg_net_return_pct if top.avg_net_return_pct is not None else 'n/a'}%, "
             f"trades={top.total_trades}, sufficient_sample={top.sample_size_sufficient})."
@@ -1032,19 +1080,36 @@ class StrategyEvaluationEngine:
         for _spec, recs in grouped:
             first = recs[0]
             nets = [r.metrics.net_return_pct for r in recs if r.metrics.net_return_pct is not None]
-            grosses = [r.metrics.gross_return_pct for r in recs if r.metrics.gross_return_pct is not None]
+            grosses = [
+                r.metrics.gross_return_pct for r in recs if r.metrics.gross_return_pct is not None
+            ]
             sharpes = [r.metrics.sharpe_ratio for r in recs if r.metrics.sharpe_ratio is not None]
-            sortinos = [r.metrics.sortino_ratio for r in recs if r.metrics.sortino_ratio is not None]
-            dds = [r.metrics.max_drawdown_pct for r in recs if r.metrics.max_drawdown_pct is not None]
+            sortinos = [
+                r.metrics.sortino_ratio for r in recs if r.metrics.sortino_ratio is not None
+            ]
+            dds = [
+                r.metrics.max_drawdown_pct for r in recs if r.metrics.max_drawdown_pct is not None
+            ]
             wrs = [r.metrics.win_rate_pct for r in recs if r.metrics.win_rate_pct is not None]
             pfs = [r.metrics.profit_factor for r in recs if r.metrics.profit_factor is not None]
-            exps = [r.metrics.expectancy_per_trade for r in recs if r.metrics.expectancy_per_trade is not None]
+            exps = [
+                r.metrics.expectancy_per_trade
+                for r in recs
+                if r.metrics.expectancy_per_trade is not None
+            ]
             exposures = [r.metrics.exposure_pct for r in recs if r.metrics.exposure_pct is not None]
-            holds = [r.metrics.avg_holding_period_days for r in recs if r.metrics.avg_holding_period_days is not None]
+            holds = [
+                r.metrics.avg_holding_period_days
+                for r in recs
+                if r.metrics.avg_holding_period_days is not None
+            ]
 
             total_trades = sum(r.metrics.total_trades for r in recs)
             sufficient_cases = sum(1 for r in recs if r.metrics.sample_size_sufficient)
-            overall_sufficient = sufficient_cases == len(recs) and total_trades >= criteria.min_trades_for_significance
+            overall_sufficient = (
+                sufficient_cases == len(recs)
+                and total_trades >= criteria.min_trades_for_significance
+            )
 
             avg_net = round(sum(nets) / len(nets), 4) if nets else None
             avg_gross = round(sum(grosses) / len(grosses), 4) if grosses else None
@@ -1074,25 +1139,34 @@ class StrategyEvaluationEngine:
 
             # 3. Drawdown discipline component [0..100]
             if worst_dd is not None:
-                dd_score = _clamp(100.0 * (1.0 - worst_dd / max(criteria.max_drawdown_penalty_pct, 1.0)))
+                dd_score = _clamp(
+                    100.0 * (1.0 - worst_dd / max(criteria.max_drawdown_penalty_pct, 1.0))
+                )
             else:
                 dd_score = 0.0
 
-            # 4. Profit quality component [0..100] (uses PF; fallback mild positive if expectancy > 0 with zero losses)
+            # 4. Profit quality component [0..100] (uses PF; fallback mild positive if expectancy >
+            # 0 with zero losses)
             if avg_pf is not None:
                 pf_score = _clamp((avg_pf / 2.5) * 100.0)
             elif avg_exp is not None and avg_exp > 0 and total_trades > 0:
                 pf_score = 65.0
-                notes.append("All winning trades (PF undefined); capped profit quality at 65 pending loss sample.")
+                notes.append(
+                    "All winning trades (PF undefined); capped profit quality at 65 pending loss "
+                    "sample."
+                )
             else:
                 pf_score = 0.0
 
             # 5. Sample reliability component [0..100]
             avg_trades_per_case = total_trades / len(recs)
-            sample_score = _clamp((avg_trades_per_case / criteria.min_trades_for_significance) * 100.0)
+            sample_score = _clamp(
+                (avg_trades_per_case / criteria.min_trades_for_significance) * 100.0
+            )
             if not overall_sufficient:
                 notes.append(
-                    f"Sample size below threshold ({total_trades} trades; {sufficient_cases}/{len(recs)} cases sufficient)."
+                    f"Sample size below threshold ({total_trades} trades; "
+                    f"{sufficient_cases}/{len(recs)} cases sufficient)."
                 )
 
             agg = (
@@ -1103,32 +1177,34 @@ class StrategyEvaluationEngine:
                 + sample_score * criteria.sample_reliability_weight
             ) / total_w
 
-            raw_entries.append({
-                "first": first,
-                "recs": recs,
-                "aggregate_score": round(agg, 4),
-                "score_components": {
-                    "risk_adjusted": round(ra_score, 2),
-                    "net_return": round(ret_score, 2),
-                    "drawdown_control": round(dd_score, 2),
-                    "profit_quality": round(pf_score, 2),
-                    "sample_reliability": round(sample_score, 2),
-                },
-                "score_notes": notes,
-                "cases_with_sufficient_sample": sufficient_cases,
-                "sample_size_sufficient": overall_sufficient,
-                "avg_net_return_pct": avg_net,
-                "avg_gross_return_pct": avg_gross,
-                "avg_sharpe": avg_sharpe,
-                "avg_sortino": avg_sortino,
-                "worst_max_drawdown_pct": worst_dd,
-                "avg_win_rate_pct": avg_wr,
-                "avg_profit_factor": avg_pf,
-                "avg_expectancy_per_trade": avg_exp,
-                "total_trades": total_trades,
-                "avg_exposure_pct": avg_expo,
-                "avg_holding_period_days": avg_hold,
-            })
+            raw_entries.append(
+                {
+                    "first": first,
+                    "recs": recs,
+                    "aggregate_score": round(agg, 4),
+                    "score_components": {
+                        "risk_adjusted": round(ra_score, 2),
+                        "net_return": round(ret_score, 2),
+                        "drawdown_control": round(dd_score, 2),
+                        "profit_quality": round(pf_score, 2),
+                        "sample_reliability": round(sample_score, 2),
+                    },
+                    "score_notes": notes,
+                    "cases_with_sufficient_sample": sufficient_cases,
+                    "sample_size_sufficient": overall_sufficient,
+                    "avg_net_return_pct": avg_net,
+                    "avg_gross_return_pct": avg_gross,
+                    "avg_sharpe": avg_sharpe,
+                    "avg_sortino": avg_sortino,
+                    "worst_max_drawdown_pct": worst_dd,
+                    "avg_win_rate_pct": avg_wr,
+                    "avg_profit_factor": avg_pf,
+                    "avg_expectancy_per_trade": avg_exp,
+                    "total_trades": total_trades,
+                    "avg_exposure_pct": avg_expo,
+                    "avg_holding_period_days": avg_hold,
+                }
+            )
 
         raw_entries.sort(
             key=lambda e: (
@@ -1137,7 +1213,11 @@ class StrategyEvaluationEngine:
                 else 0,
                 e["aggregate_score"],
                 e["avg_sharpe"] if e["avg_sharpe"] is not None else -999.0,
-                -(e["worst_max_drawdown_pct"] if e["worst_max_drawdown_pct"] is not None else 999.0),
+                -(
+                    e["worst_max_drawdown_pct"]
+                    if e["worst_max_drawdown_pct"] is not None
+                    else 999.0
+                ),
             ),
             reverse=True,
         )
@@ -1146,12 +1226,22 @@ class StrategyEvaluationEngine:
         for idx, e in enumerate(raw_entries, start=1):
             first = e["first"]
             recs = e["recs"]
-            why = recs[0].why_summary if len(recs) == 1 else (
-                f"{first.strategy_name} across {len(recs)} cases: "
-                f"avg_net={e['avg_net_return_pct'] if e['avg_net_return_pct'] is not None else 'n/a'}%, "
-                f"avg_PF={e['avg_profit_factor'] if e['avg_profit_factor'] is not None else 'n/a'}, "
-                f"worst_DD={e['worst_max_drawdown_pct'] if e['worst_max_drawdown_pct'] is not None else 'n/a'}%, "
-                f"trades={e['total_trades']}."
+            why = (
+                recs[0].why_summary
+                if len(recs) == 1
+                else (
+                    f"{first.strategy_name} across {len(recs)} cases: "
+                    f"avg_net={e[(
+                        'avg_net_return_pct'
+                    )] if e['avg_net_return_pct'] is not None else 'n/a'}%, "
+                    f"avg_PF={e[(
+                        'avg_profit_factor'
+                    )] if e['avg_profit_factor'] is not None else 'n/a'}, "
+                    f"worst_DD={e[(
+                        'worst_max_drawdown_pct'
+                    )] if e['worst_max_drawdown_pct'] is not None else 'n/a'}%, "
+                    f"trades={e['total_trades']}."
+                )
             )
             ranked_out.append(
                 RankedStrategyEntry(

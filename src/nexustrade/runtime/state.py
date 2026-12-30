@@ -396,7 +396,9 @@ class RuntimeState:
             )
         self._publish({"type": "risk", "data": asdict(trace)})
 
-    def record_order(self, order: Order, order_id: str, broker: str, correlation_id: str = "") -> None:
+    def record_order(
+        self, order: Order, order_id: str, broker: str, correlation_id: str = ""
+    ) -> None:
         trace = OrderTrace(
             timestamp=_now(),
             order_id=order_id,

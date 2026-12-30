@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +54,9 @@ class TradeSetupValidateRequest(BaseModel):
 async def validate_trade_setup(
     payload: TradeSetupValidateRequest,
 ) -> dict[str, Any]:
-    """Validate an opportunity setup using closed candles, structure, costs, and optional committee."""
+    """
+    Validate an opportunity setup using closed candles, structure, costs, and optional committee.
+    """
     from nexustrade.committee import AICommittee, build_evidence_packet
     from nexustrade.context import MarketContextAnalyzer
     from nexustrade.runtime.paper_loop import get_running_loop
@@ -117,6 +119,8 @@ async def validate_trade_setup(
 
     committee_decision = None
     if payload.run_committee and hasattr(loop, "llm_router") and loop.llm_router is not None:
+        from nexustrade.core.config import resolve_committee_config
+
         pkt = build_evidence_packet(
             case_id=f"val_{payload.symbol}_{payload.timeframe}",
             symbol=payload.symbol,
@@ -125,7 +129,10 @@ async def validate_trade_setup(
             market_context=sym_ctx,
             as_of=as_of,
         )
-        committee_decision = await AICommittee(loop.llm_router).evaluate(pkt)
+        committee_cfg = resolve_committee_config(getattr(loop, "config", None))
+        committee_decision = await AICommittee(
+            loop.llm_router, config=committee_cfg
+        ).evaluate(pkt)
 
     store = _validation_store()
     validator = TradeSetupValidator(

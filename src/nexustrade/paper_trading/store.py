@@ -346,7 +346,9 @@ class PaperTradingStore:
         finally:
             conn.close()
 
-    def list_audit(self, *, event_type: str | None = None, limit: int = 200) -> list[PaperAuditEvent]:
+    def list_audit(
+        self, *, event_type: str | None = None, limit: int = 200
+    ) -> list[PaperAuditEvent]:
         sql = "SELECT payload_json FROM paper_audit"
         params: list[object] = []
         if event_type:

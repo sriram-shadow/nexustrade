@@ -79,7 +79,8 @@ class AlpacaBackend(BrokerBackendInterface):
     ) -> None:
         if paper is not True:
             raise ValueError(
-                "AlpacaBackend is strictly paper-trading only; live trading (paper=False) is prohibited."
+                "AlpacaBackend is strictly paper-trading only; live trading (paper=False) is "
+                "prohibited."
             )
 
         resolved_url = str(base_url or _PAPER_BASE_URL).rstrip("/")
@@ -172,7 +173,10 @@ class AlpacaBackend(BrokerBackendInterface):
 
     def _ensure_credentials(self) -> None:
         if not self.is_configured:
-            msg = "Alpaca paper-broker credentials not configured (set ALPACA_API_KEY and ALPACA_SECRET_KEY)."
+            msg = (
+                "Alpaca paper-broker credentials not configured (set ALPACA_API_KEY and "
+                "ALPACA_SECRET_KEY)."
+            )
             self._last_error = msg
             raise RuntimeError(msg)
 
@@ -223,7 +227,9 @@ class AlpacaBackend(BrokerBackendInterface):
             self._record_audit("network_error", self._last_error, method=method, path=path)
             raise RuntimeError(self._last_error) from exc
 
-    def _order_response_to_fill(self, data: dict[str, Any], fallback_symbol: str, fallback_side: OrderSide) -> Fill:
+    def _order_response_to_fill(
+        self, data: dict[str, Any], fallback_symbol: str, fallback_side: OrderSide
+    ) -> Fill:
         raw_status = str(data.get("status") or "pending")
         filled_qty = float(data.get("filled_qty") or 0.0)
         avg_price = float(data.get("filled_avg_price") or 0.0)
@@ -253,7 +259,11 @@ class AlpacaBackend(BrokerBackendInterface):
 
     @staticmethod
     def _build_order_payload(order: Order, client_order_id: str | None) -> dict[str, Any]:
-        if order.quantity is None or not math.isfinite(float(order.quantity)) or float(order.quantity) <= 0.0:
+        if (
+            order.quantity is None
+            or not math.isfinite(float(order.quantity))
+            or float(order.quantity) <= 0.0
+        ):
             raise ValueError("Order quantity must be finite and > 0")
         otype = order.order_type.value.lower()
         tif_map = {"GTC": "gtc", "DAY": "day", "IOC": "ioc", "FOK": "fok"}
@@ -266,11 +276,17 @@ class AlpacaBackend(BrokerBackendInterface):
             "time_in_force": tif,
         }
         if payload["type"] in {"limit", "stop_limit"}:
-            if order.price is None or not math.isfinite(float(order.price)) or float(order.price) <= 0.0:
+            if (
+                order.price is None
+                or not math.isfinite(float(order.price))
+                or float(order.price) <= 0.0
+            ):
                 raise ValueError(f"{payload['type']} order requires a finite positive limit price")
             payload["limit_price"] = str(float(order.price))
         if payload["type"] in {"stop", "stop_limit"}:
-            stop_px = order.stop_loss if order.stop_loss is not None else order.metadata.get("stop_price")
+            stop_px = order.stop_loss if order.stop_loss is not None else order.metadata.get(
+                "stop_price"
+            )
             if stop_px is None or not math.isfinite(float(stop_px)) or float(stop_px) <= 0.0:
                 raise ValueError(f"{payload['type']} order requires a finite positive stop_price")
             payload["stop_price"] = str(float(stop_px))
@@ -367,7 +383,9 @@ class AlpacaBackend(BrokerBackendInterface):
                     "approved_by": verified_auth.approved_by,
                     "approved_at": verified_auth.approved_at.isoformat(),
                     "order_fingerprint": verified_auth.order_fingerprint,
-                    "consumed_at": verified_auth.consumed_at.isoformat() if verified_auth.consumed_at else None,
+                    "consumed_at": verified_auth.consumed_at.isoformat()
+                    if verified_auth.consumed_at
+                    else None,
                 }
             )
         self._record_audit(
@@ -409,7 +427,9 @@ class AlpacaBackend(BrokerBackendInterface):
         )
         if resp.status_code >= 400:
             safe_body = _redact(resp.text[:240], self._api_key, self._secret_key)
-            raise RuntimeError(f"Alpaca get_order_history failed (HTTP {resp.status_code}): {safe_body}")
+            raise RuntimeError(
+                f"Alpaca get_order_history failed (HTTP {resp.status_code}): {safe_body}"
+            )
         data = resp.json()
         return data if isinstance(data, list) else []
 
@@ -417,7 +437,9 @@ class AlpacaBackend(BrokerBackendInterface):
         """Cancel an open paper order on Alpaca."""
         resp = await self._request("DELETE", f"/v2/orders/{order_id}")
         if resp.status_code in (200, 204):
-            self._record_audit("order_cancelled", f"Cancelled Alpaca paper order {order_id}", order_id=order_id)
+            self._record_audit((
+                "order_cancelled"
+            ), f"Cancelled Alpaca paper order {order_id}", order_id=order_id)
             return True
         if resp.status_code in (404, 422):
             self._record_audit(
@@ -436,7 +458,9 @@ class AlpacaBackend(BrokerBackendInterface):
         resp = await self._request("GET", "/v2/positions")
         if resp.status_code >= 400:
             safe_body = _redact(resp.text[:240], self._api_key, self._secret_key)
-            raise RuntimeError(f"Alpaca get_positions failed (HTTP {resp.status_code}): {safe_body}")
+            raise RuntimeError(
+                f"Alpaca get_positions failed (HTTP {resp.status_code}): {safe_body}"
+            )
         raw = resp.json()
         positions: list[Position] = []
         for p in raw if isinstance(raw, list) else []:
@@ -487,7 +511,10 @@ class AlpacaBackend(BrokerBackendInterface):
         alpaca_pos = {p.symbol: float(p.quantity) for p in await self.get_positions()}
         discrepancies: list[dict[str, Any]] = []
 
-        if internal_cash is not None and abs(alpaca_acct["cash"] - float(internal_cash)) > tolerance:
+        if (
+            internal_cash is not None
+            and abs(alpaca_acct["cash"] - float(internal_cash)) > tolerance
+        ):
             discrepancies.append(
                 {
                     "kind": "cash_mismatch",
@@ -498,7 +525,11 @@ class AlpacaBackend(BrokerBackendInterface):
             )
 
         if internal_positions is not None:
-            norm_internal = {k.strip().upper(): float(v) for k, v in internal_positions.items() if abs(float(v)) > tolerance}
+            norm_internal = {
+                k.strip().upper(): float(v)
+                for k, v in internal_positions.items()
+                if abs(float(v)) > tolerance
+            }
             all_syms = sorted(set(norm_internal.keys()) | set(alpaca_pos.keys()))
             for sym in all_syms:
                 i_qty = norm_internal.get(sym, 0.0)
@@ -522,11 +553,15 @@ class AlpacaBackend(BrokerBackendInterface):
             "alpaca_equity": alpaca_acct["equity"],
             "alpaca_positions": alpaca_pos,
             "discrepancies": discrepancies,
-            "note": "Read-only reconciliation; NexusTrade internal SQLite ledger remains authoritative.",
+            "note": (
+                "Read-only reconciliation; NexusTrade internal SQLite ledger remains authoritative."
+            ),
         }
         self._record_audit(
             "reconciliation",
-            f"Alpaca reconciliation complete (in_sync={report['in_sync']}, discrepancies={len(discrepancies)})",
+            f"Alpaca reconciliation complete (in_sync={report[(
+                'in_sync'
+            )]}, discrepancies={len(discrepancies)})",
         )
         return report
 

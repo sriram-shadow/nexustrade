@@ -17,15 +17,18 @@ import pytest
 
 
 def _stub_streamlit() -> None:
-    """Install a no-op Streamlit shim so the dashboard module can import.
+    """Install a no-op Streamlit shim only when real Streamlit is not installed.
 
-    The real Streamlit needs a running script-runner; for unit tests we
-    only need the module-level constants to load.
+    Never clobber the real installed ``streamlit`` package during pytest
+    collection, because ``streamlit.testing.v1.AppTest`` tests depend on it.
     """
-    if "streamlit" in sys.modules and not isinstance(
-        sys.modules["streamlit"], types.ModuleType
-    ):
+    if "streamlit" in sys.modules:
         return
+    try:
+        import streamlit  # noqa: F401
+        return
+    except ImportError:
+        pass
     st = types.ModuleType("streamlit")
 
     class _Sidebar:

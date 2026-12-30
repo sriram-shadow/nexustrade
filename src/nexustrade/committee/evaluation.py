@@ -89,7 +89,9 @@ class ModelEvaluationSummary(BaseModel):
 
 
 class EvaluationReport(BaseModel):
-    """Persistable, exportable benchmark report (synthetic archetypes kept separate from real data)."""
+    """
+    Persistable, exportable benchmark report (synthetic archetypes kept separate from real data).
+    """
 
     evaluation_id: str
     profile_name: str
@@ -108,10 +110,12 @@ class EvaluationReport(BaseModel):
     model_summaries: dict[str, ModelEvaluationSummary] = Field(default_factory=dict)
     provider_health: dict[str, ProviderHealthSnapshot] = Field(default_factory=dict)
     confidence_note: str = (
-        "All agent confidence values are model-reported/self-assessed, not calibrated probabilities."
+        "All agent confidence values are model-reported/self-assessed, not calibrated "
+        "probabilities."
     )
     evaluation_scope_note: str = (
-        "Consistent_case_rate and disagreement_rate measure repeatability and inter-agent consensus only; "
+        "Consistent_case_rate and disagreement_rate measure repeatability and inter-agent "
+        "consensus only; "
         "predictive accuracy requires verified forward outcomes and is NOT claimed here."
     )
     advisory_only: bool = True
@@ -133,8 +137,10 @@ class ProfileComparisonReport(BaseModel):
     )
     unanimous_profile_agreement_rate: float = 0.0
     evaluation_scope_note: str = (
-        "Comparison contrasts profile verdicts, repeatability, latency, and reported token consumption "
-        "on identical closed evidence; it does not rank trading profitability without forward outcomes."
+        "Comparison contrasts profile verdicts, repeatability, latency, and reported token "
+        "consumption "
+        "on identical closed evidence; it does not rank trading profitability without forward "
+        "outcomes."
     )
 
 
@@ -205,25 +211,67 @@ def build_synthetic_benchmark_cases(
     ref = as_of.astimezone(UTC) if as_of is not None else datetime(2025, 4, 15, 12, 0, tzinfo=UTC)
     ctx_analyzer = analyzer or MarketContextAnalyzer()
 
-    bull_1d = _synth_bars([100.0 + i * 1.2 for i in range(45)], symbol="AAPL", timeframe="1d", as_of=ref)
-    bull_1h = _synth_bars([140.0 + i * 0.4 for i in range(45)], symbol="AAPL", timeframe="1h", as_of=ref)
-    bear_1d = _synth_bars([220.0 - i * 1.3 for i in range(45)], symbol="MSFT", timeframe="1d", as_of=ref)
-    bear_1h = _synth_bars([170.0 - i * 0.5 for i in range(45)], symbol="MSFT", timeframe="1h", as_of=ref)
+    bull_1d = _synth_bars(
+        [100.0 + i * 1.2 for i in range(45)], symbol="AAPL", timeframe="1d", as_of=ref
+    )
+    bull_1h = _synth_bars(
+        [140.0 + i * 0.4 for i in range(45)], symbol="AAPL", timeframe="1h", as_of=ref
+    )
+    bear_1d = _synth_bars(
+        [220.0 - i * 1.3 for i in range(45)], symbol="MSFT", timeframe="1d", as_of=ref
+    )
+    bear_1h = _synth_bars([170.0 - i * 0.5 for i in range(45)], symbol=(
+        "MSFT"
+    ), timeframe="1h", as_of=ref)
 
     cycle = [100.0, 100.7, 101.1, 100.7, 100.0, 99.3, 98.9, 99.3]
-    side_1d = _synth_bars([cycle[i % len(cycle)] for i in range(48)], symbol="EURUSD=X", timeframe="1d", as_of=ref)
+    side_1d = _synth_bars(
+        [cycle[i % len(cycle)] for i in range(48)], symbol="EURUSD=X", timeframe="1d", as_of=ref
+    )
 
-    conf_1d = _synth_bars([100.0 + i * 1.2 for i in range(45)], symbol="INFY.NS", timeframe="1d", as_of=ref)
-    conf_1h = _synth_bars([160.0 - i * 0.6 for i in range(45)], symbol="INFY.NS", timeframe="1h", as_of=ref)
+    conf_1d = _synth_bars(
+        [100.0 + i * 1.2 for i in range(45)], symbol="INFY.NS", timeframe="1d", as_of=ref
+    )
+    conf_1h = _synth_bars([160.0 - i * 0.6 for i in range(45)], symbol=(
+        "INFY.NS"
+    ), timeframe="1h", as_of=ref)
 
     short_1d = _synth_bars([100.0, 101.0, 102.0, 101.5], symbol="XAUUSD", timeframe="1d", as_of=ref)
 
     specs: list[tuple[str, str, str, str, dict[str, list[OHLCV]], dict[str, Any]]] = [
-        ("synth_bullish", "bullish", "AAPL", "us_equity", {"1h": bull_1h, "1d": bull_1d}, {"pe_ratio": 24.5}),
-        ("synth_bearish", "bearish", "MSFT", "us_equity", {"1h": bear_1h, "1d": bear_1d}, {"pe_ratio": 36.0}),
+        (
+            "synth_bullish",
+            "bullish",
+            "AAPL",
+            "us_equity",
+            {"1h": bull_1h, "1d": bull_1d},
+            {"pe_ratio": 24.5},
+        ),
+        (
+            "synth_bearish",
+            "bearish",
+            "MSFT",
+            "us_equity",
+            {"1h": bear_1h, "1d": bear_1d},
+            {"pe_ratio": 36.0},
+        ),
         ("synth_sideways", "sideways", "EURUSD=X", "forex", {"1d": side_1d}, {}),
-        ("synth_conflicting", "conflicting_timeframes", "INFY.NS", "india_equity", {"1h": conf_1h, "1d": conf_1d}, {}),
-        ("synth_insufficient", "insufficient_data", "XAUUSD", "precious_metals", {"1d": short_1d}, {}),
+        (
+            "synth_conflicting",
+            "conflicting_timeframes",
+            "INFY.NS",
+            "india_equity",
+            {"1h": conf_1h, "1d": conf_1d},
+            {},
+        ),
+        (
+            "synth_insufficient",
+            "insufficient_data",
+            "XAUUSD",
+            "precious_metals",
+            {"1d": short_1d},
+            {},
+        ),
     ]
 
     cases: list[EvaluationCase] = []
@@ -299,7 +347,8 @@ def build_historical_cases_from_store(
     inventory = store.list_available_series()
     if not inventory:
         raise HistoricalDataUnavailableError(
-            "No historical OHLCV bars exist in HistoricalBarStore; cannot run real historical benchmark."
+            "No historical OHLCV bars exist in HistoricalBarStore; cannot run real historical "
+            "benchmark."
         )
 
     sym_filter = {s.strip().upper() for s in symbols} if symbols else None
@@ -316,7 +365,9 @@ def build_historical_cases_from_store(
             continue
         if source is not None and src != source:
             continue
-        if int(row["bar_count"]) < min_candles:
+        bar_count_obj = row["bar_count"]
+        bar_count = int(bar_count_obj) if isinstance(bar_count_obj, (int, float, str)) else 0
+        if bar_count < min_candles:
             continue
         by_symbol[sym].append(row)
 
@@ -341,9 +392,19 @@ def build_historical_cases_from_store(
             per_tf[str(ent["timeframe"])].append(ent)
 
         for tf, opts in sorted(per_tf.items()):
-            best = max(opts, key=lambda o: (int(o["bar_count"]), str(o["source"])))
-            q_start = max(start, best["start"]) if start is not None else best["start"]  # type: ignore[arg-type]
-            q_end = min(end, best["end"]) if end is not None else best["end"]  # type: ignore[arg-type]
+            best = max(
+                opts,
+                key=lambda o: (
+                    int(o["bar_count"]) if isinstance(o["bar_count"], (int, float, str)) else 0,
+                    str(o["source"]),
+                ),
+            )
+            best_start = best["start"]
+            best_end = best["end"]
+            if not isinstance(best_start, datetime) or not isinstance(best_end, datetime):
+                continue
+            q_start = max(start, best_start) if start is not None else best_start
+            q_end = min(end, best_end) if end is not None else best_end
             if q_start > q_end:
                 continue
             loaded = store.load(sym, tf, q_start, q_end, source=str(best["source"]))
@@ -439,7 +500,8 @@ class EvaluationStore:
                 }
                 if "data_origin" not in cols:
                     conn.execute(
-                        "ALTER TABLE committee_evaluations ADD COLUMN data_origin TEXT NOT NULL DEFAULT 'real_historical'"
+                        "ALTER TABLE committee_evaluations ADD COLUMN data_origin TEXT NOT NULL "
+                        "DEFAULT 'real_historical'"
                     )
         finally:
             conn.close()
@@ -550,7 +612,13 @@ class CommitteeEvaluator:
 
         fingerprint = _compute_evidence_fingerprint(cases)
         available_symbols = sorted({c.symbol for c in cases})
-        available_timeframes = sorted({tf for c in cases for tf in (c.timeframes or list(c.evidence.timeframe_candles.keys()))})
+        available_timeframes = sorted(
+            {
+                tf
+                for c in cases
+                for tf in (c.timeframes or list(c.evidence.timeframe_candles.keys()))
+            }
+        )
         historical_sources = sorted({src for c in cases for src in c.sources})
 
         case_records: list[CaseRunRecord] = []

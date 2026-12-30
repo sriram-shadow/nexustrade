@@ -10,8 +10,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from nexustrade.web.auth import require_api_auth
-
 from nexustrade.core.models import OHLCV
 from nexustrade.evaluation.models import (
     EvaluationCostConfig,
@@ -35,6 +33,7 @@ from nexustrade.web.api.evaluations import (
     _resolve_date_bounds,
     _to_ohlcv_list,
 )
+from nexustrade.web.auth import require_api_auth
 
 router = APIRouter(dependencies=[Depends(require_api_auth)])
 
@@ -168,7 +167,9 @@ async def run_walk_forward_endpoint(payload: WalkForwardRequest) -> dict[str, An
             created_at=datetime.now(UTC),
             strategy_name=payload.strategy.name or payload.strategy.strategy_type or "strategy",
             strategy_type=payload.strategy.strategy_type or "yaml_rules",
-            strategy_id=f"wf:{payload.strategy.name or payload.strategy.strategy_type or 'strategy'}",
+            strategy_id=f"wf:{payload.strategy.name or payload.strategy.strategy_type or (
+                'strategy'
+            )}",
             strategy_config=payload.strategy.model_dump(mode="json"),
             symbol=sym,
             market=payload.market,
@@ -245,7 +246,9 @@ async def run_parameter_sensitivity_endpoint(
             created_at=datetime.now(UTC),
             strategy_name=payload.strategy.name or payload.strategy.strategy_type or "strategy",
             strategy_type=payload.strategy.strategy_type or "yaml_rules",
-            strategy_id=f"ps:{payload.strategy.name or payload.strategy.strategy_type or 'strategy'}",
+            strategy_id=f"ps:{payload.strategy.name or payload.strategy.strategy_type or (
+                'strategy'
+            )}",
             strategy_config=payload.strategy.model_dump(mode="json"),
             symbol=sym,
             market=payload.market,
@@ -318,7 +321,9 @@ async def run_cost_stress_endpoint(payload: CostStressRequest) -> dict[str, Any]
             created_at=datetime.now(UTC),
             strategy_name=payload.strategy.name or payload.strategy.strategy_type or "strategy",
             strategy_type=payload.strategy.strategy_type or "yaml_rules",
-            strategy_id=f"cs:{payload.strategy.name or payload.strategy.strategy_type or 'strategy'}",
+            strategy_id=f"cs:{payload.strategy.name or payload.strategy.strategy_type or (
+                'strategy'
+            )}",
             strategy_config=payload.strategy.model_dump(mode="json"),
             symbol=sym,
             market=payload.market,

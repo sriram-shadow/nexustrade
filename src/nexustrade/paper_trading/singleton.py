@@ -51,7 +51,10 @@ def _resolve_db_path(
 
 
 def _engine_has_trading_records(engine: RealisticPaperTradingEngine) -> bool:
-    """Return True if the engine or its store holds ANY trading, balance, audit, or idempotency activity."""
+    """
+    Return True if the engine or its store holds ANY trading, balance, audit, or idempotency
+    activity.
+    """
     if (
         engine._orders
         or engine._executions
@@ -106,21 +109,36 @@ def _detect_config_conflicts(
         conflicts.append(
             f"database_path differs (active={existing_db_path}, requested={target_db_path})"
         )
-    if not math.isclose(existing_engine._initial_cash, float(initial_cash), rel_tol=0.0, abs_tol=1e-6):
+    if not math.isclose(
+        existing_engine._initial_cash, float(initial_cash), rel_tol=0.0, abs_tol=1e-6
+    ):
         conflicts.append(
-            f"initial_cash differs (active={existing_engine._initial_cash:.2f}, requested={float(initial_cash):.2f})"
+            f"initial_cash differs (active={existing_engine._initial_cash:.2f}, "
+            f"requested={float(initial_cash):.2f})"
         )
-    if cost_model is not None and existing_engine.cost_model.model_dump() != cost_model.model_dump():
+    if (
+        cost_model is not None
+        and existing_engine.cost_model.model_dump() != cost_model.model_dump()
+    ):
         conflicts.append(
-            f"cost_model differs (active={existing_engine.cost_model.model_dump()}, requested={cost_model.model_dump()})"
+            f"cost_model differs (active={existing_engine.cost_model.model_dump()}, "
+            f"requested={cost_model.model_dump()})"
         )
-    if risk_config is not None and existing_engine._risk_config.model_dump() != risk_config.model_dump():
+    if (
+        risk_config is not None
+        and existing_engine._risk_config.model_dump() != risk_config.model_dump()
+    ):
         conflicts.append(
-            f"risk_config differs (active={existing_engine._risk_config.model_dump()}, requested={risk_config.model_dump()})"
+            f"risk_config differs (active={existing_engine._risk_config.model_dump()}, "
+            f"requested={risk_config.model_dump()})"
         )
-    if shortable_markets is not None and frozenset(existing_engine._shortable_markets) != shortable_markets:
+    if (
+        shortable_markets is not None
+        and frozenset(existing_engine._shortable_markets) != shortable_markets
+    ):
         conflicts.append(
-            f"shortable_markets differs (active={sorted(existing_engine._shortable_markets)}, requested={sorted(shortable_markets)})"
+            f"shortable_markets differs (active={sorted(existing_engine._shortable_markets)}, "
+            f"requested={sorted(shortable_markets)})"
         )
     return conflicts
 
@@ -173,9 +191,15 @@ def initialize_shared_paper_engine(
        identical initialization is idempotent; conflicting configuration raises
        :class:`PaperEngineConfigConflictError` without mutating balances or state.
     """
-    global _SHARED_ENGINE, _SHARED_ENGINE_DB_PATH, _SHARED_ENGINE_IS_PROVISIONAL, _SHARED_ENGINE_SHORTABLE
+    global \
+        _SHARED_ENGINE, \
+        _SHARED_ENGINE_DB_PATH, \
+        _SHARED_ENGINE_IS_PROVISIONAL, \
+        _SHARED_ENGINE_SHORTABLE
 
-    req_shortable = frozenset(m.strip().lower() for m in (shortable_markets or []) if m and m.strip())
+    req_shortable = frozenset(
+        m.strip().lower() for m in (shortable_markets or []) if m and m.strip()
+    )
     root, target_db = _resolve_db_path(base_dir=base_dir, database_path=database_path)
 
     with _LOCK:
@@ -196,7 +220,8 @@ def initialize_shared_paper_engine(
                 )
                 if conflicts:
                     raise PaperEngineConfigConflictError(
-                        "Authoritative paper engine already initialized with incompatible configuration: "
+                        "Authoritative paper engine already initialized with incompatible "
+                        "configuration: "
                         + "; ".join(conflicts)
                         + ". Refusing to overwrite active engine or persisted account state."
                     )
@@ -224,7 +249,8 @@ def initialize_shared_paper_engine(
                     target_store, db_path=target_db, initial_cash=initial_cash
                 )
             logger.info(
-                "Promoting provisional pre-runtime paper engine to configured runtime engine (db=%s, initial_cash=%.2f)",
+                "Promoting provisional pre-runtime paper engine to configured runtime engine "
+                "(db=%s, initial_cash=%.2f)",
                 target_db,
                 float(initial_cash),
             )
@@ -309,7 +335,8 @@ def get_shared_paper_engine(
     the default SQLite path so read/write API endpoints still work without
     permanently locking the runtime into default settings when no records exist.
     """
-    global _SHARED_ENGINE, _SHARED_ENGINE_DB_PATH, _SHARED_ENGINE_IS_PROVISIONAL, _SHARED_ENGINE_SHORTABLE
+    global _SHARED_ENGINE, _SHARED_ENGINE_DB_PATH, _SHARED_ENGINE_IS_PROVISIONAL
+    global _SHARED_ENGINE_SHORTABLE
 
     with _LOCK:
         if _SHARED_ENGINE is None:
@@ -317,7 +344,9 @@ def get_shared_paper_engine(
             store = PaperTradingStore(target_db)
             had_existing_account = store.load_account() is not None
             had_records = _store_has_trading_records(store)
-            req_shortable = frozenset(m.strip().lower() for m in (shortable_markets or []) if m and m.strip())
+            req_shortable = frozenset(
+        m.strip().lower() for m in (shortable_markets or []) if m and m.strip()
+    )
             engine = RealisticPaperTradingEngine(
                 initial_cash=initial_cash,
                 cost_model=cost_model,
@@ -343,7 +372,9 @@ def get_shared_paper_engine(
 
 
 def is_shared_paper_engine_provisional() -> bool:
-    """Return True if the current shared engine was provisionally bootstrapped before runtime init."""
+    """
+    Return True if the current shared engine was provisionally bootstrapped before runtime init.
+    """
     with _LOCK:
         return _SHARED_ENGINE is not None and _SHARED_ENGINE_IS_PROVISIONAL
 
@@ -355,7 +386,8 @@ def set_shared_paper_engine(
     provisional: bool = False,
 ) -> None:
     """Replace the shared authoritative engine (used by runtime bootstrap and tests)."""
-    global _SHARED_ENGINE, _SHARED_ENGINE_DB_PATH, _SHARED_ENGINE_IS_PROVISIONAL, _SHARED_ENGINE_SHORTABLE
+    global _SHARED_ENGINE, _SHARED_ENGINE_DB_PATH, _SHARED_ENGINE_IS_PROVISIONAL
+    global _SHARED_ENGINE_SHORTABLE
     with _LOCK:
         _SHARED_ENGINE = engine
         if engine is None:

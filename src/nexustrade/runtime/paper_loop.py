@@ -14,8 +14,8 @@ import math
 import os
 import sqlite3
 import uuid
-from pathlib import Path
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 
@@ -47,13 +47,9 @@ from nexustrade.execution.engine import ExecutionEngine
 from nexustrade.llm.router import LLMRouter
 from nexustrade.paper_trading import (
     PaperCostModel,
-    PaperTradingStore,
-    PaperEngineConfigConflictError,
     RealisticPaperBrokerAdapter,
     RealisticPaperTradingEngine,
-    get_shared_paper_engine,
     initialize_shared_paper_engine,
-    set_shared_paper_engine,
 )
 from nexustrade.paper_trading.engine import ExternalFillDiscrepancyError
 from nexustrade.risk.circuit_breaker import CircuitBreaker
@@ -310,7 +306,8 @@ class PaperTradingLoop:
             cfg = entry.config or {}
             if cfg.get("paper", True) is not True:
                 raise ValueError(
-                    "Alpaca broker configuration must remain paper=True; live trading is prohibited."
+                    "Alpaca broker configuration must remain paper=True; live trading is "
+                    "prohibited."
                 )
 
             from nexustrade.execution.backends.alpaca import AlpacaBackend
@@ -336,7 +333,10 @@ class PaperTradingLoop:
                 approval_registry=self.approval_registry,
             )
             if not backend.is_configured:
-                err = "Alpaca broker enabled but credentials are missing (set ALPACA_API_KEY and ALPACA_SECRET_KEY)."
+                err = (
+                    "Alpaca broker enabled but credentials are missing (set ALPACA_API_KEY and "
+                    "ALPACA_SECRET_KEY)."
+                )
                 logger.warning(err)
                 self._broker_status["alpaca"] = {
                     **backend.status_snapshot(),
@@ -459,7 +459,8 @@ class PaperTradingLoop:
         if configured_fno and explicit_is_fno is False:
             return (
                 False,
-                f"Contradictory constraint: is_fno=False cannot bypass F&O lot validation for {symbol} ({market})",
+                "Contradictory constraint: is_fno=False cannot bypass F&O lot validation for "
+                f"{symbol} ({market})",
             )
         if configured_fno:
             return True, None
@@ -489,12 +490,18 @@ class PaperTradingLoop:
     ) -> MarketConstraints:
         eff_shortable = shortable
         if eff_shortable is None:
-            shortable_set = getattr(self.broker, "_shortable_markets", set())
-            eff_shortable = (market or "").strip().lower() in shortable_set if shortable_set else False
+            shortable_set: set[str] | frozenset[str] = getattr(
+                self.broker, "_shortable_markets", set()
+            )
+            eff_shortable = (
+                (market or "").strip().lower() in shortable_set if shortable_set else False
+            )
         kwargs: dict[str, Any] = {
             "market": market,
             "shortable": bool(eff_shortable),
-            "is_fno": bool(is_fno) if is_fno is not None else ((market or "").strip().lower() == "india_fno"),
+            "is_fno": bool(is_fno)
+            if is_fno is not None
+            else ((market or "").strip().lower() == "india_fno"),
         }
         if lot_size is not None:
             kwargs["lot_size"] = float(lot_size)
@@ -513,7 +520,11 @@ class PaperTradingLoop:
                 return False
         for num_attr in ("total_value", "cash", "daily_pnl"):
             val = getattr(portfolio, num_attr)
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            if (
+                isinstance(val, bool)
+                or not isinstance(val, (int, float))
+                or not math.isfinite(float(val))
+            ):
                 return False
         if float(portfolio.total_value) <= 0.0 or float(portfolio.cash) < 0.0:
             return False
@@ -731,7 +742,7 @@ class PaperTradingLoop:
             if quote is None or not math.isfinite(float(quote.last)) or quote.last <= 0:
                 raise RuntimeError("Approval blocked: no valid fresh quote")
             latest_price = float(quote.last)
-            if latest_price != float(order.price):
+            if order.price is None or latest_price != float(order.price):
                 order.price = latest_price
                 self.state.update_quote(order.symbol, quote.to_dict())
                 try:
@@ -739,7 +750,8 @@ class PaperTradingLoop:
                 except sqlite3.Error:
                     pass
                 raise RuntimeError(
-                    f"Quote changed to {latest_price:.8g}; review the updated order and approve again"
+                    f"Quote changed to {latest_price:.8g}; review the updated order and approve "
+                    "again"
                 )
             self.state.update_quote(order.symbol, quote.to_dict())
 
@@ -747,7 +759,9 @@ class PaperTradingLoop:
                 portfolio = await self._portfolio_snapshot()
             except Exception as exc:
                 logger.exception("Approval portfolio snapshot failed for %s", order.symbol)
-                raise RuntimeError("Approval blocked: could not fetch fresh portfolio snapshot") from exc
+                raise RuntimeError(
+                    "Approval blocked: could not fetch fresh portfolio snapshot"
+                ) from exc
             if not self._has_valid_portfolio_snapshot(portfolio):
                 raise RuntimeError(
                     "Approval blocked: fresh portfolio snapshot lacks required risk fields"
@@ -755,10 +769,16 @@ class PaperTradingLoop:
 
             meta = dict(order.metadata or {})
             plan_id = meta.get("plan_id") or item.get("plan_id")
-            decision_id = meta.get("risk_decision_id") or meta.get("decision_id") or item.get("decision_id")
+            decision_id = (
+                meta.get("risk_decision_id") or meta.get("decision_id") or item.get("decision_id")
+            )
             direction_str: str = "LONG" if order.side == OrderSide.BUY else "SHORT"
-            explicit_is_fno_meta = meta.get("is_fno") if isinstance(meta.get("is_fno"), bool) else None
-            eff_is_fno, fno_err = self._is_fno_instrument(order.symbol, market, explicit_is_fno_meta)
+            explicit_is_fno_meta = (
+                meta.get("is_fno") if isinstance(meta.get("is_fno"), bool) else None
+            )
+            eff_is_fno, fno_err = self._is_fno_instrument(
+                order.symbol, market, explicit_is_fno_meta
+            )
             if fno_err:
                 raise RuntimeError(f"Approval blocked: {fno_err}")
 
@@ -781,16 +801,22 @@ class PaperTradingLoop:
                                 prior.model_copy(
                                     update={
                                         "verdict": RiskVerdict.REJECTED,
-                                        "rejection_reasons": [f"Trade plan status is {plan.status.value}"],
+                                        "rejection_reasons": [
+                                            f"Trade plan status is {plan.status.value}"
+                                        ],
                                     }
                                 )
                             )
                     raise RuntimeError(
                         f"Approval blocked: trade plan {plan_id!r} has status {plan.status.value}"
                     )
-                if plan.symbol.strip().upper() != order.symbol.strip().upper() or plan.direction != direction_str:
+                if (
+                    plan.symbol.strip().upper() != order.symbol.strip().upper()
+                    or plan.direction != direction_str
+                ):
                     raise RuntimeError(
-                        f"Approval blocked: trade plan {plan_id!r} does not match order {direction_str} {order.symbol}"
+                        f"Approval blocked: trade plan {plan_id!r} does not match order "
+                        f"{direction_str} {order.symbol}"
                     )
 
             if decision_id and dec_store is not None:
@@ -801,11 +827,13 @@ class PaperTradingLoop:
                     )
                 if prior_decision.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
                     raise RuntimeError(
-                        f"Approval blocked: persisted risk decision {decision_id!r} has verdict {prior_decision.verdict.value}"
+                        f"Approval blocked: persisted risk decision {decision_id!r} has verdict "
+                        f"{prior_decision.verdict.value}"
                     )
                 if plan is not None and prior_decision.plan_id != plan.plan_id:
                     raise RuntimeError(
-                        f"Approval blocked: risk decision {decision_id!r} does not match plan {plan.plan_id!r}"
+                        f"Approval blocked: risk decision {decision_id!r} does not match plan "
+                        f"{plan.plan_id!r}"
                     )
 
             # Determine active constraints (always enforcing F&O for india_fno/configured symbols)
@@ -855,7 +883,8 @@ class PaperTradingLoop:
                     or float(order.stop_loss) <= 0.0
                 ):
                     raise RuntimeError(
-                        "Approval blocked: order lacks a valid structural stop_loss or validated trade plan"
+                        "Approval blocked: order lacks a valid structural stop_loss or validated "
+                        "trade plan"
                     )
                 market_data["stop_loss_price"] = float(order.stop_loss)
                 refreshed = p9_manager.evaluate_order_proposal(
@@ -882,7 +911,9 @@ class PaperTradingLoop:
                 dec_store.save(refreshed)
 
             if refreshed.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
-                reasons = "; ".join(refreshed.rejection_reasons or refreshed.warnings or [refreshed.summary])
+                reasons = (
+                    "; "
+                ).join(refreshed.rejection_reasons or refreshed.warnings or [refreshed.summary])
                 self.state.record_audit(
                     "risk",
                     "warn",
@@ -890,7 +921,8 @@ class PaperTradingLoop:
                     metadata={"approval_id": approval_id, "correlation_id": correlation_id},
                 )
                 raise RuntimeError(
-                    f"Approval blocked by fresh risk revalidation ({refreshed.verdict.value}): {reasons}"
+                    f"Approval blocked by fresh risk revalidation ({refreshed.verdict.value}): "
+                    f"{reasons}"
                 )
 
             eff_constraints = refreshed.constraints or constraints
@@ -907,19 +939,23 @@ class PaperTradingLoop:
                 self.state.record_audit(
                     "order",
                     "warn",
-                    f"Pending quantity updated for {order.symbol}: {prev_qty:g} -> {new_qty:g}; user must review and approve again",
+                    f"Pending quantity updated for {order.symbol}: {prev_qty:g} -> {new_qty:g}; "
+                    "user must review and approve again",
                     metadata={"approval_id": approval_id, "correlation_id": correlation_id},
                 )
                 raise RuntimeError(
-                    f"Approved quantity decreased from {prev_qty:g} to {new_qty:g} under fresh risk evaluation; "
+                    f"Approved quantity decreased from {prev_qty:g} to {new_qty:g} under fresh "
+                    "risk evaluation; "
                     "review the updated order and approve again"
                 )
 
             if float(order.quantity) < eff_min_qty or (
-                eff_lot > 1.0 and not math.isclose(float(order.quantity) % eff_lot, 0.0, abs_tol=1e-6)
+                eff_lot > 1.0
+                and not math.isclose(float(order.quantity) % eff_lot, 0.0, abs_tol=1e-6)
             ):
                 raise RuntimeError(
-                    f"Approval blocked: order quantity {order.quantity} violates lot_size={eff_lot}, min={eff_min_qty}"
+                    f"Approval blocked: order quantity {order.quantity} violates "
+                    f"lot_size={eff_lot}, min={eff_min_qty}"
                 )
 
             try:
@@ -953,7 +989,9 @@ class PaperTradingLoop:
             try:
                 self._delete_pending_approval(approval_id)
             except sqlite3.Error as exc:
-                raise RuntimeError("Approval blocked: could not safely consume pending ticket") from exc
+                raise RuntimeError(
+                    "Approval blocked: could not safely consume pending ticket"
+                ) from exc
             self._pending_approvals.pop(approval_id, None)
             # Keep the authoritative paper engine pointed at the loop's active
             # validation/decision stores so plan-backed approvals stay consistent.
@@ -979,8 +1017,10 @@ class PaperTradingLoop:
                 )
                 order.metadata.pop("_approval_token", None)
                 self.state.record_audit(
-                    "error", "error",
-                    f"Approval {approval_id} consumed; execution outcome requires inspection: {exc}",
+                    "error",
+                    "error",
+                    f"Approval {approval_id} consumed; execution outcome requires inspection: "
+                    f"{exc}",
                     metadata={
                         "approval_id": approval_id,
                         "correlation_id": correlation_id,
@@ -989,7 +1029,8 @@ class PaperTradingLoop:
                     },
                 )
                 raise RuntimeError(
-                    f"Approval consumed because {selected_broker.name} execution outcome may be uncertain; "
+                    f"Approval consumed because {selected_broker.name} execution outcome may be "
+                    "uncertain; "
                     "inspect account before retrying"
                 ) from exc
             order.metadata.pop("_approval_token", None)
@@ -997,7 +1038,8 @@ class PaperTradingLoop:
             if is_external:
                 if fill.status == CoreOrderStatus.REJECTED:
                     self.state.record_audit(
-                        "order", "error",
+                        "order",
+                        "error",
                         f"External {fill.broker} paper order rejected (no internal fill created)",
                         metadata={
                             "approval_id": approval_id,
@@ -1007,11 +1049,13 @@ class PaperTradingLoop:
                         },
                     )
                     raise RuntimeError(
-                        f"External {fill.broker} paper order {fill.order_id} was rejected; no internal fill recorded."
+                        f"External {fill.broker} paper order {fill.order_id} was rejected; no "
+                        "internal fill recorded."
                     )
                 if fill.status == CoreOrderStatus.CANCELLED:
                     self.state.record_audit(
-                        "order", "warn",
+                        "order",
+                        "warn",
                         f"External {fill.broker} paper order cancelled (no internal fill created)",
                         metadata={
                             "approval_id": approval_id,
@@ -1034,7 +1078,11 @@ class PaperTradingLoop:
                         "execution_target": f"external_{fill.broker}_paper",
                         "authoritative_ledger": "realistic_paper_engine",
                     }
-                if fill.status == CoreOrderStatus.PENDING or fill.filled_qty <= 0.0 or fill.avg_price <= 0.0:
+                if (
+                    fill.status == CoreOrderStatus.PENDING
+                    or fill.filled_qty <= 0.0
+                    or fill.avg_price <= 0.0
+                ):
                     # Durably track accepted/unfilled external order so restart-safe
                     # reconciliation resumes polling for asynchronous fills.
                     if self.paper_engine is not None and fill.order_id:
@@ -1047,7 +1095,9 @@ class PaperTradingLoop:
                             order_type=order.order_type.value,
                             requested_qty=float(order.quantity),
                             reference_price=order.price,
-                            limit_price=order.price if order.order_type.value in {"limit", "stop_limit"} else None,
+                            limit_price=order.price
+                            if order.order_type.value in {"limit", "stop_limit"}
+                            else None,
                             stop_loss=order.stop_loss,
                             take_profit=order.take_profit,
                             external_status=str(fill.metadata.get("alpaca_status") or "accepted"),
@@ -1057,12 +1107,16 @@ class PaperTradingLoop:
                             submitted_at=fill.timestamp,
                         )
                     self.state.record_order(
-                        order, order_id=fill.order_id, broker=fill.broker,
+                        order,
+                        order_id=fill.order_id,
+                        broker=fill.broker,
                         correlation_id=correlation_id,
                     )
                     self.state.record_audit(
-                        "order", "info",
-                        f"External {fill.broker} paper order submitted and tracked for reconciliation (no internal fill fabricated)",
+                        "order",
+                        "info",
+                        f"External {fill.broker} paper order submitted and tracked for "
+                        "reconciliation (no internal fill fabricated)",
                         metadata={
                             "approval_id": approval_id,
                             "external_order_id": fill.order_id,
@@ -1085,8 +1139,12 @@ class PaperTradingLoop:
                         "execution_target": f"external_{fill.broker}_paper",
                         "authoritative_ledger": "realistic_paper_engine",
                     }
-                # Reconcile confirmed external fill (full or partial) into authoritative internal ledger.
-                is_partial = fill.status == CoreOrderStatus.PARTIAL or fill.filled_qty + 1e-8 < float(order.quantity)
+                # Reconcile confirmed external fill (full or partial) into authoritative internal
+                # ledger.
+                is_partial = (
+                    fill.status == CoreOrderStatus.PARTIAL
+                    or fill.filled_qty + 1e-8 < float(order.quantity)
+                )
                 if self.paper_engine is not None:
                     self.paper_engine.record_external_paper_fill(
                         broker=fill.broker,
@@ -1104,18 +1162,26 @@ class PaperTradingLoop:
                         approval_id=approval_id,
                         approved_by=approver,
                         client_order_id=str(order.metadata.get("client_order_id") or ""),
-                        external_status=str(fill.metadata.get("alpaca_status") or ("partially_filled" if is_partial else "filled")),
+                        external_status=str(
+                            fill.metadata.get("alpaca_status")
+                            or ("partially_filled" if is_partial else "filled")
+                        ),
                         executed_at=fill.timestamp,
                     )
                 self.state.record_order(
-                    order, order_id=fill.order_id, broker=fill.broker,
+                    order,
+                    order_id=fill.order_id,
+                    broker=fill.broker,
                     correlation_id=correlation_id,
                 )
                 self.state.record_fill(fill, correlation_id=correlation_id)
                 await self._refresh_portfolio_snapshot()
                 self.state.record_audit(
-                    "order", "info",
-                    f"External {fill.broker} paper {'partial fill' if is_partial else 'fill'} reconciled: "
+                    "order",
+                    "info",
+                    f"External {fill.broker} paper {(
+                        'partial fill'
+                    ) if is_partial else 'fill'} reconciled: "
                     f"{fill.side.value} {fill.filled_qty} {fill.symbol}",
                     metadata={
                         "approval_id": approval_id,
@@ -1187,13 +1253,18 @@ class PaperTradingLoop:
         strategy_config_ids: list[str] | None = None,
         max_stage: int = 5,
     ) -> Any:
-        """Execute Strategy -> Scanner -> Context -> Committee -> Validator -> Risk -> PENDING_APPROVAL."""
+        """
+        Execute Strategy -> Scanner -> Context -> Committee -> Validator -> Risk ->
+        PENDING_APPROVAL.
+        """
         from nexustrade.runtime.pipeline import IntelligencePipeline
         from nexustrade.strategy import StrategyConfigStore, default_strategy_config_db_path
         from nexustrade.strategy.base import timeframe_duration
 
         if self.paper_engine is None:
-            raise RuntimeError("Authoritative RealisticPaperTradingEngine is not configured on this loop.")
+            raise RuntimeError(
+                "Authoritative RealisticPaperTradingEngine is not configured on this loop."
+            )
 
         as_of = datetime.now(UTC)
         bars_by_key: dict[tuple[str, str], list[Any]] = {}
@@ -1209,13 +1280,19 @@ class PaperTradingLoop:
                     if bars:
                         bars_by_key[(item.symbol.upper(), tf)] = bars
                 except Exception as exc:
-                    logger.warning("Pipeline OHLCV fetch failed for %s (%s): %s", item.symbol, tf, exc)
+                    logger.warning((
+                        "Pipeline OHLCV fetch failed for %s (%s): %s"
+                    ), item.symbol, tf, exc)
+
+        from nexustrade.core.config import resolve_committee_config
 
         config_store = StrategyConfigStore(default_strategy_config_db_path())
+        committee_cfg = resolve_committee_config(self.config)
         pipeline = IntelligencePipeline(
             paper_engine=self.paper_engine,
             strategy_config_store=config_store,
             llm_router=self.llm_router,
+            committee_config=committee_cfg,
         )
         return await pipeline.run_on_bars(
             bars_by_key,
@@ -1247,7 +1324,7 @@ class PaperTradingLoop:
             if task is not None:
                 try:
                     await asyncio.wait_for(task, timeout=5.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     task.cancel()
                     try:
                         await task
@@ -1294,7 +1371,9 @@ class PaperTradingLoop:
             ]
             for order in pending:
                 ext_id = str((order.metadata or {}).get("external_order_id") or "").strip()
-                cid = str(order.client_order_id or (order.metadata or {}).get("client_order_id") or "").strip()
+                cid = str(order.client_order_id or (order.metadata or {}).get(
+                    "client_order_id"
+                ) or "").strip()
                 track_key = ext_id or cid or order.order_id
 
                 next_at = self._reconcile_next_attempt.get(track_key, 0.0)
@@ -1371,7 +1450,8 @@ class PaperTradingLoop:
                 except (TypeError, ValueError):
                     _defer_with_discrepancy(
                         "invalid_cumulative_qty",
-                        f"Invalid filled_qty={raw_filled!r} reported for Alpaca order {resolved_ext_id}; retaining pending order.",
+                        f"Invalid filled_qty={raw_filled!r} reported for Alpaca order "
+                        f"{resolved_ext_id}; retaining pending order.",
                     )
                     continue
 
@@ -1408,7 +1488,8 @@ class PaperTradingLoop:
                         "cumulative_qty_regression",
                         (
                             f"Cumulative quantity regression on Alpaca order {resolved_ext_id}: "
-                            f"reconciled_filled_qty={prev_filled}, broker_reported_cumulative_qty={cum_filled}."
+                            f"reconciled_filled_qty={prev_filled}, "
+                            f"broker_reported_cumulative_qty={cum_filled}."
                         ),
                         rep_qty=cum_filled,
                         rep_avg=cum_avg,
@@ -1417,13 +1498,15 @@ class PaperTradingLoop:
 
                 did_fill = False
                 if cum_filled > prev_filled + 1e-8:
-                    # Guard 3: Never drop confirmed fills on terminal/open orders when price is missing!
+                    # Guard 3: Never drop confirmed fills on terminal/open orders when price is
+                    # missing!
                     if cum_avg is None:
                         _defer_with_discrepancy(
                             "missing_fill_price",
                             (
                                 f"Unreconciled fill on Alpaca order {resolved_ext_id} "
-                                f"(status={raw_status}, reconciled={prev_filled}, reported={cum_filled}) "
+                                f"(status={raw_status}, reconciled={prev_filled}, "
+                                f"reported={cum_filled}) "
                                 "deferred because filled_avg_price is missing or invalid."
                             ),
                             rep_qty=cum_filled,
@@ -1505,7 +1588,7 @@ class PaperTradingLoop:
                 if self.state.kill_switch_engaged or self.state.is_paused:
                     try:
                         await asyncio.wait_for(self._stop_event.wait(), timeout=1.0)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         pass
                     continue
                 try:
@@ -1520,7 +1603,7 @@ class PaperTradingLoop:
                     await asyncio.wait_for(
                         self._stop_event.wait(), timeout=self.tick_seconds
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         finally:
             self.state.is_running = False
@@ -1655,7 +1738,9 @@ class PaperTradingLoop:
             ):
                 quote = None
         except Exception as exc:
-            logger.info("No executable quote for %s; checking candle-only analysis: %s", symbol, exc)
+            logger.info((
+                "No executable quote for %s; checking candle-only analysis: %s"
+            ), symbol, exc)
 
         if quote is not None:
             current_price = float(quote.last)
@@ -1686,8 +1771,10 @@ class PaperTradingLoop:
                 return None
             current_price = float(latest_bar.close)
             self.state.record_audit(
-                "tick", "info",
-                f"Analysis-only candle price used for {symbol}; order placement disabled without a fresh quote",
+                "tick",
+                "info",
+                f"Analysis-only candle price used for {symbol}; order placement disabled without a "
+                "fresh quote",
                 metadata={
                     "correlation_id": correlation_id,
                     "source": latest_bar.source,
@@ -1791,7 +1878,9 @@ class PaperTradingLoop:
                 ),
                 correlation_id=correlation_id,
             )
-            self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+            self.state.record_audit(
+                "risk", "warn", reason, metadata={"correlation_id": correlation_id}
+            )
             return False
 
         direction_str: str = (
@@ -1852,7 +1941,9 @@ class PaperTradingLoop:
                     ),
                     correlation_id=correlation_id,
                 )
-                self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+                self.state.record_audit(
+                "risk", "warn", reason, metadata={"correlation_id": correlation_id}
+            )
                 return False
             structural_stop = float(plan.stop_loss.stop_loss_price)
             structural_tp = plan.targets[0].price if plan.targets else None
@@ -1890,7 +1981,8 @@ class PaperTradingLoop:
 
         if structural_stop is None:
             reason = (
-                f"Blocked {composite.symbol}: missing valid structural stop-loss or validated trade plan; "
+                f"Blocked {composite.symbol}: missing valid structural stop-loss or validated "
+                "trade plan; "
                 "refusing to invent risk parameters"
             )
             self.state.record_risk(
@@ -1907,7 +1999,9 @@ class PaperTradingLoop:
                 ),
                 correlation_id=correlation_id,
             )
-            self.state.record_audit("risk", "warn", reason, metadata={"correlation_id": correlation_id})
+            self.state.record_audit(
+                "risk", "warn", reason, metadata={"correlation_id": correlation_id}
+            )
             await self.alerts.dispatch(
                 "risk_blocked", f"Risk blocked {composite.symbol}", reason, level="warning"
             )
@@ -1919,7 +2013,9 @@ class PaperTradingLoop:
             explicit_is_fno=meta.get("is_fno") if isinstance(meta.get("is_fno"), bool) else None,
         )
         if fno_err:
-            self.state.record_audit("risk", "warn", fno_err, metadata={"correlation_id": correlation_id})
+            self.state.record_audit(
+                "risk", "warn", fno_err, metadata={"correlation_id": correlation_id}
+            )
             return False
 
         lot_meta = meta.get("lot_size")
@@ -1927,7 +2023,9 @@ class PaperTradingLoop:
             composite.symbol,
             market,
             is_fno=eff_is_fno,
-            lot_size=float(lot_meta) if isinstance(lot_meta, (int, float)) and not isinstance(lot_meta, bool) else None,
+            lot_size=float(lot_meta)
+            if isinstance(lot_meta, (int, float)) and not isinstance(lot_meta, bool)
+            else None,
         )
 
         # Do not invent synthetic ATR defaults (such as 2% of price).
@@ -1971,7 +2069,11 @@ class PaperTradingLoop:
             )
 
         p9_ok = p9_decision.verdict in {RiskVerdict.APPROVED, RiskVerdict.REDUCED}
-        final_qty = min(float(assessment.position_size), float(p9_decision.approved_quantity)) if (assessment.approved and p9_ok) else 0.0
+        final_qty = (
+            min(float(assessment.position_size), float(p9_decision.approved_quantity))
+            if (assessment.approved and p9_ok)
+            else 0.0
+        )
         eff_constraints = p9_decision.constraints or constraints
         eff_lot = float(eff_constraints.lot_size)
         if eff_lot > 1.0 and final_qty > 0.0:
@@ -1985,10 +2087,14 @@ class PaperTradingLoop:
                 approved=False,
                 position_size=0.0,
                 stop_loss_price=structural_stop,
-                take_profit_price=structural_tp if structural_tp is not None else getattr(assessment, "take_profit_price", current_price),
+                take_profit_price=structural_tp
+                if structural_tp is not None
+                else getattr(assessment, "take_profit_price", current_price),
                 risk_reward_ratio=getattr(assessment, "risk_reward_ratio", 0.0),
                 max_loss_amount=0.0,
-                sizing_model=getattr(assessment, "sizing_model", self.risk_engine.sizing_model.name),
+                sizing_model=getattr(
+                    assessment, "sizing_model", self.risk_engine.sizing_model.name
+                ),
                 risk_debate_summary=getattr(assessment, "risk_debate_summary", None),
                 warnings=combined_warnings,
             )
@@ -2054,7 +2160,9 @@ class PaperTradingLoop:
             quantity=float(final_qty),
             price=current_price,
             stop_loss=structural_stop,
-            take_profit=structural_tp if structural_tp is not None else getattr(assessment, "take_profit_price", None),
+            take_profit=structural_tp
+            if structural_tp is not None
+            else getattr(assessment, "take_profit_price", None),
             strategy_name="paper_loop",
             metadata=order_meta,
         )
@@ -2145,6 +2253,7 @@ def _instantiate_data_provider(name: str, cfg: dict[str, Any]) -> DataProviderIn
         return TradingViewMCPAdapter(cfg)
     if name in {"broker_data", "broker_data_mcx"}:
         import os
+
         from nexustrade.data.adapters.broker_data import BrokerDataAdapter
         is_mcx = name == "broker_data_mcx"
         return BrokerDataAdapter(
@@ -2316,22 +2425,30 @@ async def submit_manual_order(
             )
         if plan.symbol.strip().upper() != symbol.strip().upper() or plan.direction != direction_str:
             raise ValueError(
-                f"Manual order rejected: trade plan {plan_id!r} does not match {direction_str} {symbol}"
+                f"Manual order rejected: trade plan {plan_id!r} does not match {direction_str} "
+                f"{symbol}"
             )
         if plan.stop_loss is None or not math.isfinite(float(plan.stop_loss.stop_loss_price)):
-            raise ValueError(f"Manual order rejected: trade plan {plan_id!r} lacks a valid structural stop")
+            raise ValueError(
+                f"Manual order rejected: trade plan {plan_id!r} lacks a valid structural stop"
+            )
         structural_stop = float(plan.stop_loss.stop_loss_price)
         if eff_take_profit is None and plan.targets:
             eff_take_profit = float(plan.targets[0].price)
     elif stop_loss is not None:
-        if isinstance(stop_loss, bool) or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0.0:
+        if (
+            isinstance(stop_loss, bool)
+            or not math.isfinite(float(stop_loss))
+            or float(stop_loss) <= 0.0
+        ):
             raise ValueError("Manual order rejected: stop_loss must be finite and positive")
         cand_stop = float(stop_loss)
         if (direction_str == "LONG" and cand_stop >= px) or (
             direction_str == "SHORT" and cand_stop <= px
         ):
             raise ValueError(
-                f"Manual order rejected: structural stop_loss ({cand_stop}) is on the wrong side of price ({px}) for {direction_str}"
+                f"Manual order rejected: structural stop_loss ({cand_stop}) is on the wrong side "
+                f"of price ({px}) for {direction_str}"
             )
         structural_stop = cand_stop
     else:
@@ -2398,7 +2515,9 @@ async def submit_manual_order(
         )
 
     if p9_decision.verdict in {RiskVerdict.REJECTED, RiskVerdict.NEEDS_REVIEW}:
-        reason = "; ".join(p9_decision.rejection_reasons or p9_decision.warnings) or p9_decision.summary
+        reason = (
+            "; "
+        ).join(p9_decision.rejection_reasons or p9_decision.warnings) or p9_decision.summary
         loop.state.record_audit(
             "risk", "warn", f"Manual order blocked by Phase 9 risk controls for {symbol}: {reason}",
             metadata={"correlation_id": correlation_id},
@@ -2412,11 +2531,13 @@ async def submit_manual_order(
         eff_lot > 1.0 and not math.isclose(requested_quantity % eff_lot, 0.0, abs_tol=1e-6)
     ):
         raise ValueError(
-            f"Manual order rejected: quantity {requested_quantity} violates lot_size={eff_lot}, minimum_quantity={eff_min_qty}"
+            f"Manual order rejected: quantity {requested_quantity} violates lot_size={eff_lot}, "
+            f"minimum_quantity={eff_min_qty}"
         )
     if requested_quantity > p9_decision.approved_quantity + 1e-9:
         raise ValueError(
-            f"Manual order quantity {requested_quantity} exceeds Phase 9 risk-approved quantity {p9_decision.approved_quantity}."
+            f"Manual order quantity {requested_quantity} exceeds Phase 9 risk-approved quantity "
+            f"{p9_decision.approved_quantity}."
         )
 
     order_meta: dict[str, Any] = {
@@ -2484,7 +2605,9 @@ async def submit_manual_order(
             loop._persist_pending_approval(approval_id, pending_item)
         except sqlite3.Error as exc:
             logger.exception("Could not persist manual approval for %s", symbol)
-            raise RuntimeError("Manual order was not queued because durable approval storage failed") from exc
+            raise RuntimeError(
+                "Manual order was not queued because durable approval storage failed"
+            ) from exc
         loop._pending_approvals[approval_id] = pending_item
 
     loop.state.record_audit(
