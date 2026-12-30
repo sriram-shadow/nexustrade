@@ -744,3 +744,179 @@ async def test_pr40_apply_config_patch_reports_in_memory_only_not_persisted(
     assert any("IN-MEMORY ONLY" in e.message for e in get_runtime_state().audit)
     if before_yaml is not None:
         assert demo_yaml.read_text(encoding="utf-8") == before_yaml
+
+
+# ---------------------------------------------------------------------------
+# CI mypy remediation regressions (PR #40 run 52688335470)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ci_mypy_make_tool_handler_enforces_input_model_type(isolated_state: Path) -> None:
+    from nexustrade.command_center.registry import make_tool_handler
+
+    class _ExpectedIn(BaseModel):
+        count: int
+
+    class _WrongIn(BaseModel):
+        count: int
+
+    seen: list[int] = []
+
+    async def _typed_handler(args: _ExpectedIn, _ctx: ToolContext) -> dict[str, Any]:
+        seen.append(args.count)
+        return {"count": args.count}
+
+    wrapped = make_tool_handler(_ExpectedIn, _typed_handler)
+    ctx = ToolContext(
+        task_id="cct_typed",
+        actor="actor_a",
+        config=CommandCenterConfig(db_path=str(isolated_state / "cc.sqlite3")),
+    )
+    ok = await wrapped(_ExpectedIn(count=3), ctx)
+    assert ok == {"count": 3}
+    assert seen == [3]
+
+    with pytest.raises(TypeError, match="Expected _ExpectedIn, got _WrongIn"):
+        await wrapped(_WrongIn(count=9), ctx)
+    assert seen == [3]
+
+
+@pytest.mark.asyncio
+async def test_ci_mypy_run_robustness_forwards_walk_forward_config(
+    isolated_state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nexustrade.command_center import tools as cc_tools
+    from nexustrade.core.models import OHLCV
+    from nexustrade.robustness import WalkForwardConfig
+
+    captured_configs: list[Any] = []
+
+    async def _fake_bars(_sym: str, _tf: str, _days: int, _ctx: ToolContext) -> tuple[list[OHLCV], str]:
+        base = datetime(2025, 1, 1, tzinfo=UTC)
+        bars = [
+            OHLCV(
+                symbol="AAPL",
+                timeframe="1d",
+                timestamp=base + timedelta(days=i),
+                open=100.0 + i,
+                high=101.0 + i,
+                low=99.0 + i,
+                close=100.5 + i,
+                volume=1000.0,
+                source="synthetic_test",
+            )
+            for i in range(100)
+        ]
+        return bars, "synthetic_test"
+
+    class _FakeTester:
+        def __init__(self, store: Any) -> None:
+            self.store = store
+
+        def evaluate(self, _spec: Any, _bars: Any, **kwargs: Any) -> Any:
+            captured_configs.append(kwargs["robustness_config"])
+            return SimpleNamespace(
+                report_id="rep_wf_test",
+                strategy_type="ema_crossover",
+                symbol="AAPL",
+                timeframe="1d",
+                verdict=SimpleNamespace(value="moderate"),
+                model_dump=lambda mode="json": {"report_id": "rep_wf_test"},
+            )
+
+    monkeypatch.setattr(cc_tools, "_load_historical_bars_for_tool", _fake_bars)
+    monkeypatch.setattr(cc_tools, "RobustnessTester", _FakeTester)
+
+    ctx = ToolContext(
+        task_id="cct_wf",
+        actor="actor_a",
+        config=CommandCenterConfig(db_path=str(isolated_state / "cc.sqlite3")),
+    )
+    out_on = await cc_tools._handle_run_robustness(
+        cc_tools.RunRobustnessInput(
+            strategy_type="ema_crossover",
+            symbol="AAPL",
+            days=120,
+            run_walk_forward=True,
+        ),
+        ctx,
+    )
+    out_off = await cc_tools._handle_run_robustness(
+        cc_tools.RunRobustnessInput(
+            strategy_type="ema_crossover",
+            symbol="AAPL",
+            days=120,
+            run_walk_forward=False,
+        ),
+        ctx,
+    )
+    assert out_on.report_id == "rep_wf_test"
+    assert out_off.report_id == "rep_wf_test"
+    assert len(captured_configs) == 2
+    assert isinstance(captured_configs[0].walk_forward, WalkForwardConfig)
+    assert captured_configs[1].walk_forward is None
+
+
+@pytest.mark.asyncio
+async def test_ci_mypy_event_bus_consume_ignores_malformed_xreadgroup_payloads(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from nexustrade.core.events import AsyncEventBus, Event
+
+    bus = AsyncEventBus()
+    valid_event = bus.create_event(
+        event_type="test.ping",
+        payload={"ok": True},
+        source_service="unit_test",
+    )
+    responses: list[Any] = [
+        "unexpected-string-response",
+        [
+            ("bad-entry",),
+            ("stream:ok", "not-a-list"),
+            (
+                "stream:ok",
+                [
+                    ("bad-msg",),
+                    ("1-0", {"missing_data": "nope"}),
+                    ("1-1", {"data": 12345}),
+                    ("2-0", {"data": valid_event.to_json()}),
+                ],
+            ),
+        ],
+    ]
+    acked: list[tuple[str, str, str]] = []
+    seen: list[str] = []
+
+    class _FakeRedis:
+        async def xreadgroup(self, *_args: Any, **_kwargs: Any) -> Any:
+            if responses:
+                return responses.pop(0)
+            bus._running = False
+            return []
+
+        async def xack(self, stream: str, group: str, event_id: str) -> None:
+            acked.append((stream, group, event_id))
+
+    bus._redis = _FakeRedis()  # type: ignore[assignment]
+    bus._running = True
+
+    async def _cb(event: Event) -> None:
+        seen.append(event.event_type)
+
+    with caplog.at_level(logging.WARNING, logger="nexustrade.core.events"):
+        await bus._consume("stream:ok", "grp", "consumer", _cb)
+
+    assert seen == ["test.ping"]
+    assert acked == [("stream:ok", "grp", "2-0")]
+
+    warning_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warning_messages) == 6
+    assert all("stream:ok" in msg for msg in warning_messages)
+    assert any("msg_id=bad-msg" in msg for msg in warning_messages)
+    assert any("1-0" in msg and "missing or invalid data" in msg for msg in warning_messages)
+    assert any("1-1" in msg and "expected str data" in msg for msg in warning_messages)

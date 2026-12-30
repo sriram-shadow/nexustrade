@@ -1369,8 +1369,9 @@ def render_ai_committee_ws(
         else:
             verdict = str(comm.get("verdict") or "INSUFFICIENT_DATA").upper()
             v_color = "green" if "BUY" in verdict else ("red" if "SELL" in verdict else "orange")
+            plan_sym = latest_plan.get("symbol", "—") if isinstance(latest_plan, dict) else "—"
             st.markdown(
-                f"### {latest_plan.get('symbol', '—')}  {_badge(verdict, v_color)}  "
+                f"### {plan_sym}  {_badge(verdict, v_color)}  "
                 f"{_badge('ADVISORY ONLY', 'gray')}"
             )
             k1, k2, k3, k4 = st.columns(4)

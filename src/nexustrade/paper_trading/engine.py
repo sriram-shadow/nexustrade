@@ -2024,7 +2024,6 @@ class RealisticPaperTradingEngine:
                 quote_timestamp=now.isoformat(),
                 created_at=now,
                 updated_at=now,
-                approved_at=now,
                 metadata={
                     "execution_broker": broker,
                     "external_order_id": str(external_order_id),
@@ -2491,7 +2490,6 @@ class RealisticPaperTradingEngine:
                         quote_timestamp=now.isoformat(),
                         created_at=now,
                         updated_at=now,
-                        approved_at=now,
                         metadata={
                             "execution_broker": broker,
                             "external_order_id": str(external_order_id),

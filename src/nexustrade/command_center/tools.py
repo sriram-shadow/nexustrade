@@ -26,7 +26,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from nexustrade.command_center.models import ToolPermission, redact_secrets
-from nexustrade.command_center.registry import RegisteredTool, ToolContext, ToolRegistry
+from nexustrade.command_center.registry import (
+    RegisteredTool,
+    ToolContext,
+    ToolRegistry,
+    make_tool_handler,
+)
 from nexustrade.core.models import OHLCV
 from nexustrade.evaluation import (
     EvaluationCostConfig,
@@ -47,7 +52,12 @@ from nexustrade.risk.portfolio_risk import (
     RiskDecisionStore,
     RiskVerdict,
 )
-from nexustrade.robustness import RobustnessConfig, RobustnessStore, RobustnessTester
+from nexustrade.robustness import (
+    RobustnessConfig,
+    RobustnessStore,
+    RobustnessTester,
+    WalkForwardConfig,
+)
 from nexustrade.runtime.paper_loop import get_running_loop
 from nexustrade.runtime.state import get_runtime_state
 from nexustrade.strategy import (
@@ -1411,7 +1421,9 @@ async def _handle_run_robustness(args: RunRobustnessInput, ctx: ToolContext) -> 
             commission_pct=args.commission_pct,
             slippage_pct=args.slippage_pct,
         ),
-        robustness_config=RobustnessConfig(run_walk_forward=args.run_walk_forward),
+        robustness_config=RobustnessConfig(
+            walk_forward=WalkForwardConfig() if args.run_walk_forward else None
+        ),
         persist=True,
     )
     return RunRobustnessOutput(
@@ -2197,7 +2209,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=SystemHealthOutput,
-            handler=_handle_get_system_health,
+            handler=make_tool_handler(_EmptyInput, _handle_get_system_health),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"status={d.get('status')}, loop_running={d.get('loop_running')}, "
@@ -2216,7 +2228,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=WorkspaceExplainInput,
             output_model=WorkspaceExplainOutput,
-            handler=_handle_explain_workspace,
+            handler=make_tool_handler(WorkspaceExplainInput, _handle_explain_workspace),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"Returned {len(d.get('workspaces', {}))} workspace description(s)."
@@ -2234,7 +2246,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=MetricsGuideInput,
             output_model=MetricsGuideOutput,
-            handler=_handle_explain_metrics_guide,
+            handler=make_tool_handler(MetricsGuideInput, _handle_explain_metrics_guide),
             timeout_seconds=5.0,
             summarizer=lambda d: f"Explained {len(d.get('metrics', {}))} metric(s).",
         )
@@ -2250,7 +2262,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=NavigationGuidanceInput,
             output_model=NavigationGuidanceOutput,
-            handler=_handle_navigation_guidance,
+            handler=make_tool_handler(NavigationGuidanceInput, _handle_navigation_guidance),
             timeout_seconds=5.0,
             summarizer=lambda d: f"Recommended workspace: {d.get('recommended_workspace')}",
         )
@@ -2266,7 +2278,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=ExplainRejectionInput,
             output_model=ExplainRejectionOutput,
-            handler=_handle_explain_rejection,
+            handler=make_tool_handler(ExplainRejectionInput, _handle_explain_rejection),
             timeout_seconds=15.0,
             summarizer=lambda d: (
                 f"found_evidence={d.get('found_evidence')}, reasons={len(d.get((
@@ -2288,7 +2300,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=ListStrategiesOutput,
-            handler=_handle_list_strategies,
+            handler=make_tool_handler(_EmptyInput, _handle_list_strategies),
             timeout_seconds=10.0,
             summarizer=lambda d: f"Listed {d.get('count', 0)} built-in strategies.",
         )
@@ -2304,7 +2316,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=StrategyDetailsInput,
             output_model=StrategyDetailsOutput,
-            handler=_handle_get_strategy_details,
+            handler=make_tool_handler(StrategyDetailsInput, _handle_get_strategy_details),
             timeout_seconds=10.0,
             summarizer=lambda d: f"Loaded schema for {d.get('strategy_type')}.",
         )
@@ -2320,7 +2332,9 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=CompatibleStrategiesInput,
             output_model=CompatibleStrategiesOutput,
-            handler=_handle_list_compatible_strategies,
+            handler=make_tool_handler(
+                CompatibleStrategiesInput, _handle_list_compatible_strategies
+            ),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"{len(d.get('builtin_strategies', []))} built-in, {len(d.get((
@@ -2337,7 +2351,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=SavedStrategyConfigsOutput,
-            handler=_handle_get_saved_strategy_configs,
+            handler=make_tool_handler(_EmptyInput, _handle_get_saved_strategy_configs),
             timeout_seconds=10.0,
             summarizer=lambda d: f"Retrieved {d.get('count', 0)} saved strategy config(s).",
         )
@@ -2355,7 +2369,7 @@ def build_default_tool_registry(
             permission=ToolPermission.ANALYSIS,
             input_model=RunBacktestInput,
             output_model=BacktestResultOutput,
-            handler=_handle_run_backtest,
+            handler=make_tool_handler(RunBacktestInput, _handle_run_backtest),
             timeout_seconds=30.0,
             summarizer=lambda d: (
                 f"Backtest {d.get(
@@ -2375,7 +2389,7 @@ def build_default_tool_registry(
             permission=ToolPermission.ANALYSIS,
             input_model=CompareStrategiesInput,
             output_model=CompareStrategiesOutput,
-            handler=_handle_compare_strategies,
+            handler=make_tool_handler(CompareStrategiesInput, _handle_compare_strategies),
             timeout_seconds=45.0,
             summarizer=lambda d: (
                 f"Compared {len(d.get('ranked_strategies', []))} strategies on {d.get('symbol')} "
@@ -2394,7 +2408,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=BacktestHistoryInput,
             output_model=BacktestHistoryOutput,
-            handler=_handle_backtest_history,
+            handler=make_tool_handler(BacktestHistoryInput, _handle_backtest_history),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"Retrieved {len(d.get((
@@ -2416,7 +2430,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=GetEvaluationInput,
             output_model=GetEvaluationOutput,
-            handler=_handle_get_evaluation,
+            handler=make_tool_handler(GetEvaluationInput, _handle_get_evaluation),
             timeout_seconds=10.0,
             summarizer=lambda d: f"found={d.get('found')}",
         )
@@ -2432,7 +2446,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=GetRobustnessInput,
             output_model=GetRobustnessOutput,
-            handler=_handle_get_robustness,
+            handler=make_tool_handler(GetRobustnessInput, _handle_get_robustness),
             timeout_seconds=10.0,
             summarizer=lambda d: f"available={d.get('available')}",
         )
@@ -2448,7 +2462,7 @@ def build_default_tool_registry(
             permission=ToolPermission.ANALYSIS,
             input_model=RunRobustnessInput,
             output_model=RunRobustnessOutput,
-            handler=_handle_run_robustness,
+            handler=make_tool_handler(RunRobustnessInput, _handle_run_robustness),
             timeout_seconds=45.0,
             summarizer=lambda d: (
                 f"Robustness {d.get(
@@ -2470,7 +2484,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=ScannerResultsFilterInput,
             output_model=ScannerResultsOutput,
-            handler=_handle_get_scanner_results,
+            handler=make_tool_handler(ScannerResultsFilterInput, _handle_get_scanner_results),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"available={d.get('available')}, candidates={len(d.get('candidates', []))}"
@@ -2488,7 +2502,7 @@ def build_default_tool_registry(
             permission=ToolPermission.ANALYSIS,
             input_model=RunScannerInput,
             output_model=ScannerResultsOutput,
-            handler=_handle_run_scanner,
+            handler=make_tool_handler(RunScannerInput, _handle_run_scanner),
             timeout_seconds=30.0,
             summarizer=lambda d: (
                 f"Scan produced {len(d.get('candidates', []))} candidate(s), {len(d.get((
@@ -2508,7 +2522,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=MarketBarsSummaryInput,
             output_model=MarketBarsSummaryOutput,
-            handler=_handle_market_bars_summary,
+            handler=make_tool_handler(MarketBarsSummaryInput, _handle_market_bars_summary),
             timeout_seconds=20.0,
             summarizer=lambda d: (
                 f"{d.get('symbol')} ({d.get('timeframe')}): {d.get('bar_count', 0)} bars from "
@@ -2529,7 +2543,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=BotConfigsOutput,
-            handler=_handle_list_bot_configs,
+            handler=make_tool_handler(_EmptyInput, _handle_list_bot_configs),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"Retrieved active config + {len(d.get((
@@ -2549,7 +2563,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=StrategyConfigChangeInput,
             output_model=ProposeStrategyConfigOutput,
-            handler=_handle_propose_strategy_config,
+            handler=make_tool_handler(StrategyConfigChangeInput, _handle_propose_strategy_config),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"validation_passed={d.get('validation_passed')}, errors={len(d.get('errors', []))}"
@@ -2567,7 +2581,7 @@ def build_default_tool_registry(
             permission=ToolPermission.CONFIG_CHANGE,
             input_model=StrategyConfigChangeInput,
             output_model=ApplyStrategyConfigOutput,
-            handler=_handle_apply_strategy_config,
+            handler=make_tool_handler(StrategyConfigChangeInput, _handle_apply_strategy_config),
             timeout_seconds=10.0,
             requires_confirmation=True,
             summarizer=lambda d: (
@@ -2588,7 +2602,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=ConfigPatchInput,
             output_model=ProposeConfigPatchOutput,
-            handler=_handle_propose_config_patch,
+            handler=make_tool_handler(ConfigPatchInput, _handle_propose_config_patch),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"validation_passed={d.get(
@@ -2610,7 +2624,7 @@ def build_default_tool_registry(
             permission=ToolPermission.CONFIG_CHANGE,
             input_model=ConfigPatchInput,
             output_model=ApplyConfigPatchOutput,
-            handler=_handle_apply_config_patch,
+            handler=make_tool_handler(ConfigPatchInput, _handle_apply_config_patch),
             timeout_seconds=10.0,
             requires_confirmation=True,
             summarizer=lambda d: (
@@ -2633,7 +2647,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=_EmptyInput,
             output_model=PaperPortfolioOutput,
-            handler=_handle_get_paper_portfolio,
+            handler=make_tool_handler(_EmptyInput, _handle_get_paper_portfolio),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"equity={d.get('total_value')}, positions={d.get('num_positions')}, "
@@ -2652,7 +2666,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=PaperHistoryInput,
             output_model=PaperHistoryOutput,
-            handler=_handle_get_paper_history,
+            handler=make_tool_handler(PaperHistoryInput, _handle_get_paper_history),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"orders={len(d.get('orders', []))}, pending={len(d.get((
@@ -2672,7 +2686,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=RiskDecisionsInput,
             output_model=RiskDecisionsOutput,
-            handler=_handle_get_risk_decisions,
+            handler=make_tool_handler(RiskDecisionsInput, _handle_get_risk_decisions),
             timeout_seconds=10.0,
             summarizer=lambda d: (
                 f"decisions={len(d.get((
@@ -2693,7 +2707,7 @@ def build_default_tool_registry(
             permission=ToolPermission.PAPER_ACTION,
             input_model=PreparePaperOrderInput,
             output_model=PreparePaperOrderOutput,
-            handler=_handle_prepare_paper_order,
+            handler=make_tool_handler(PreparePaperOrderInput, _handle_prepare_paper_order),
             timeout_seconds=15.0,
             requires_confirmation=True,
             summarizer=lambda d: (
@@ -2713,7 +2727,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=CommitteeEvalsInput,
             output_model=CommitteeEvalsOutput,
-            handler=_handle_get_committee_evals,
+            handler=make_tool_handler(CommitteeEvalsInput, _handle_get_committee_evals),
             timeout_seconds=10.0,
             summarizer=lambda d: f"Retrieved {d.get('count', 0)} committee evaluation report(s).",
         )
@@ -2730,7 +2744,7 @@ def build_default_tool_registry(
             permission=ToolPermission.READ_ONLY,
             input_model=ExplainCommitteeInput,
             output_model=ExplainCommitteeOutput,
-            handler=_handle_explain_committee,
+            handler=make_tool_handler(ExplainCommitteeInput, _handle_explain_committee),
             timeout_seconds=10.0,
             summarizer=lambda d: f"found={d.get('found')}, source={d.get('source')}",
         )
@@ -2762,7 +2776,7 @@ def build_default_tool_registry(
                 permission=ToolPermission.PROHIBITED,
                 input_model=_EmptyInput,
                 output_model=_DictOutput,
-                handler=_handle_prohibited,
+                handler=make_tool_handler(_EmptyInput, _handle_prohibited),
                 timeout_seconds=1.0,
             )
         )

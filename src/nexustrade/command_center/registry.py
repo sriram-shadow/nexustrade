@@ -49,6 +49,20 @@ class ToolContext:
 ToolHandler = Callable[[BaseModel, ToolContext], Awaitable[BaseModel | dict[str, Any]]]
 
 
+def make_tool_handler[InputT: BaseModel](
+    input_model: type[InputT],
+    handler: Callable[[InputT, ToolContext], Awaitable[BaseModel | dict[str, Any]]],
+) -> ToolHandler:
+    """Adapt a strongly typed handler into the registry's validated BaseModel entrypoint."""
+
+    async def _dispatch(args: BaseModel, ctx: ToolContext) -> BaseModel | dict[str, Any]:
+        if not isinstance(args, input_model):
+            raise TypeError(f"Expected {input_model.__name__}, got {type(args).__name__}.")
+        return await handler(args, ctx)
+
+    return _dispatch
+
+
 @dataclass(frozen=True)
 class RegisteredTool:
     """Explicitly registered, typed, permission-classified application tool."""

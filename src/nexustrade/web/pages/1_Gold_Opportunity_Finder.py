@@ -75,7 +75,8 @@ if run_scan:
     else:
         st.session_state["gold_opportunity_result"] = result
 
-result = st.session_state.get("gold_opportunity_result")
+cached_result = st.session_state.get("gold_opportunity_result")
+result = cached_result if isinstance(cached_result, dict) else {}
 if result:
     st.divider()
     st.caption(

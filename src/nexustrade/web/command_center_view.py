@@ -16,7 +16,7 @@ import json
 import math
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 import streamlit as st
@@ -800,7 +800,7 @@ def _render_results_panel(task: dict[str, Any] | None) -> None:
             st.dataframe(df, hide_index=True, alt="Strategy comparison metrics table")
             st.echarts_chart(
                 build_comparison_chart_option(comp_rows),
-                height="220px",
+                height=220,
                 alt="Strategy comparison score and net return bar chart",
             )
             st.divider()
@@ -1090,14 +1090,18 @@ def _render_conversation_panel(
             with st.chat_message(role, avatar=avatar):
                 # Show compact tool timeline on the last assistant message.
                 if role == "assistant" and idx == len(messages) - 1 and tool_results:
-                    t_state = "error" if task.get("status") == "failed" else "complete"
+                    t_state: Literal["running", "complete", "error"] = (
+                        "error" if task.get("status") == "failed" else "complete"
+                    )
                     with st.status(
                         f"Executed {len(tool_results)} tool call(s)",
                         type="compact",
                         state=t_state,
                     ):
                         for tr in tool_results:
-                            s_state = "complete" if tr.get("status") == "succeeded" else "error"
+                            s_state: Literal["running", "complete", "error"] = (
+                                "complete" if tr.get("status") == "succeeded" else "error"
+                            )
                             with st.status(
                                 f"{tr.get('tool_name')} · {tr.get('status')} ({float(tr.get(
                                     'duration_ms'

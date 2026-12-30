@@ -22,6 +22,10 @@ from nexustrade.context.models import (
 from nexustrade.strategy.base import TIMEFRAME_SECONDS
 
 
+def _default_allowed_directions() -> list[Literal["long", "short"]]:
+    return ["long", "short"]
+
+
 class WatchlistItem(BaseModel):
     """An instrument in a configured watchlist."""
 
@@ -88,7 +92,7 @@ class ScannerConfig(BaseModel):
     max_candidates: int = 20
     deduplicate: bool = True
     allowed_directions: list[Literal["long", "short"]] = Field(
-        default_factory=lambda: ["long", "short"]
+        default_factory=_default_allowed_directions
     )
     allowed_trends: list[MarketTrend] = Field(
         default_factory=lambda: [

@@ -200,7 +200,8 @@ if st.button(
     else:
         st.session_state["watchlist_opportunity_result"] = result
 
-result = st.session_state.get("watchlist_opportunity_result")
+cached_result = st.session_state.get("watchlist_opportunity_result")
+result = cached_result if isinstance(cached_result, dict) else {}
 if result:
     st.divider()
     cols = st.columns(3)
