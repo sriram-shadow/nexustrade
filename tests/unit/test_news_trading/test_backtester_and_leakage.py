@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from nexustrade.core.models import OHLCV
 from nexustrade.news_trading.backtester import (
     NewsEventBacktester,
@@ -16,6 +18,8 @@ from nexustrade.news_trading.models import (
     NewsBacktestConfig,
     NewsEventRecord,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def _series(sym: str, days: int = 80, boost_after: int | None = None) -> list[OHLCV]:

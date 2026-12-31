@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from nexustrade.news_trading.entities import (
     classify_event_category,
     extract_entities_and_symbols,
@@ -18,6 +20,8 @@ from nexustrade.news_trading.ingestion import (
 )
 from nexustrade.news_trading.models import EventCategory, MarketType
 from nexustrade.news_trading.store import NewsTradingStore
+
+pytestmark = pytest.mark.unit
 
 
 def test_entity_mapping_prioritizes_nse_then_us_gold_fx() -> None:

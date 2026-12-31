@@ -6,6 +6,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from nexustrade.core.models import OHLCV
 from nexustrade.news_trading.ai_intelligence import AINewsIntelligenceEngine
 from nexustrade.news_trading.analyzer import (
@@ -15,6 +17,8 @@ from nexustrade.news_trading.analyzer import (
 )
 from nexustrade.news_trading.models import EventCategory, MarketType, NewsEventRecord
 from nexustrade.news_trading.store import NewsTradingStore
+
+pytestmark = pytest.mark.unit
 
 
 def _bars(sym: str, n: int = 50, spike_idx: int = 30, mode: str = "cont") -> list[OHLCV]:

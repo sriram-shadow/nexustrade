@@ -62,6 +62,8 @@ from nexustrade.news_trading.models import (
 from nexustrade.news_trading.paper_engine import NewsPaperTradingEngine
 from nexustrade.news_trading.store import LATEST_SCHEMA_VERSION, NewsTradingStore
 
+pytestmark = pytest.mark.unit
+
 
 def _make_daily_bars(
     symbol: str,

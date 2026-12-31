@@ -21,6 +21,8 @@ from nexustrade.news_trading.models import (
 from nexustrade.news_trading.paper_engine import NewsPaperTradingEngine
 from nexustrade.news_trading.store import NewsTradingStore
 
+pytestmark = pytest.mark.unit
+
 APP_PATH = str(
     Path(__file__).resolve().parents[3] / "src" / "nexustrade" / "web" / "news_trading_app.py"
 )

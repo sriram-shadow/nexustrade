@@ -45,6 +45,8 @@ from nexustrade.news_trading.paper_engine import NewsPaperTradingEngine
 from nexustrade.news_trading.pipeline import NewsIntelligenceOrchestrator
 from nexustrade.news_trading.store import LATEST_SCHEMA_VERSION, NewsTradingStore
 
+pytestmark = pytest.mark.unit
+
 
 def _make_daily_bars(symbol: str, start: datetime, n: int = 45, px: float = 100.0) -> list[OHLCV]:
     bars: list[OHLCV] = []

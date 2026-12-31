@@ -28,6 +28,8 @@ from nexustrade.news_trading.paper_engine import NewsPaperTradingEngine
 from nexustrade.news_trading.pipeline import NewsIntelligenceOrchestrator
 from nexustrade.news_trading.store import NewsTradingStore
 
+pytestmark = pytest.mark.unit
+
 
 def _make_event(
     ev_id: str = "evt_sm_1", sym: str = "AAPL", precision: str = "minute_exact"

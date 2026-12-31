@@ -15,6 +15,8 @@ from nexustrade.news_trading.ingestion import assess_eps_surprise_quality
 from nexustrade.news_trading.models import EventCategory, MarketType, NewsEventRecord
 from nexustrade.news_trading.store import NewsTradingStore
 
+pytestmark = pytest.mark.unit
+
 
 def _bars(sym: str, n: int = 30, start: datetime | None = None) -> list[OHLCV]:
     base = start or datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
