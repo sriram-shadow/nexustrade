@@ -186,13 +186,21 @@ class NewsPaperTradingEngine:
         max_stop_distance_pct: float = 0.25,
         min_confidence: float = 0.50,
         max_thesis_age_hours: float | None = 24.0,
+        max_context_age_seconds: float = 3600.0,
+        max_future_skew_seconds: float = 60.0,
         now_utc: datetime | None = None,
     ) -> NewsPaperOrderRecord:
         """Create a PENDING_APPROVAL proposal ONLY from a committee-cleared ENTER_NOW thesis.
 
-        Hard execution gate: rejects ABSTAIN, WAIT_FOR_CONFIRMATION, stale theses,
-        stale/mismatched committee snapshot hashes, blocking market confirmation states,
-        insufficient quorum, invalid stops, and duplicate active orders per event/thesis.
+        Independent hard execution gate:
+          - Requires valid ENTER_NOW thesis with long/short direction.
+          - Requires timezone-aware, non-future, non-stale thesis decision_timestamp.
+          - Requires present, timezone-aware, non-future, fresh thesis.market_context
+            relative to proposal time (``now_utc``), with usable price and non-blocking,
+            non-insufficient confirmation state.
+          - Requires mandatory non-empty exact match between
+            ``committee_review.evidence_snapshot_hash`` and ``thesis.evidence_snapshot_hash``.
+          - Requires APPROVE_FOR_MANUAL_REVIEW, quorum >= 2, valid stops, and idempotency.
         """
         eval_now = _ensure_utc(now_utc or _utc_now())
         if thesis.entry_recommendation != "ENTER_NOW":
@@ -200,38 +208,80 @@ class NewsPaperTradingEngine:
                 f"Cannot propose order for entry_recommendation={thesis.entry_recommendation!r}; "
                 "only ENTER_NOW is eligible for paper-order proposals."
             )
-        if thesis.direction_decision == "abstain":
-            raise ValueError("Cannot propose trade order for an abstain direction.")
+        if thesis.direction_decision not in ("long", "short"):
+            raise ValueError(
+                f"Invalid direction_decision={thesis.direction_decision!r}; "
+                "must be 'long' or 'short'."
+            )
         if not thesis.valid_for_evaluation:
             raise ValueError("Cannot propose trade order from an invalidated thesis.")
+
+        # Validate thesis decision_timestamp (timezone-aware, not future, not stale).
+        dec_ts = thesis.decision_timestamp
+        if dec_ts.tzinfo is None or dec_ts.utcoffset() is None:
+            raise ValueError("thesis.decision_timestamp must be timezone-aware.")
+        dec_utc = dec_ts.astimezone(UTC)
+        if (dec_utc - eval_now).total_seconds() > max_future_skew_seconds:
+            raise ValueError(
+                "thesis.decision_timestamp is in the future relative to proposal time."
+            )
         if max_thesis_age_hours is not None:
-            age_h = (eval_now - _ensure_utc(thesis.decision_timestamp)).total_seconds() / 3600.0
+            age_h = (eval_now - dec_utc).total_seconds() / 3600.0
             if age_h > max_thesis_age_hours:
                 raise ValueError(
                     f"Thesis is stale ({age_h:.1f}h > max {max_thesis_age_hours:.1f}h); "
                     "fresh analysis and committee review required."
                 )
-        if (
-            thesis.market_context is not None
-            and thesis.market_context.confirmation_state in BLOCKING_CONFIRMATION_STATES
-        ):
-            raise PermissionError(
-                "Market confirmation state blocks proposal: "
-                f"{thesis.market_context.confirmation_state!r}."
+
+        # Require fresh, valid, timezone-aware MarketContextSnapshot relative to proposal time.
+        mctx = thesis.market_context
+        if mctx is None:
+            raise ValueError("thesis.market_context is required for paper-order proposals.")
+        ctx_ts = mctx.as_of
+        if ctx_ts.tzinfo is None or ctx_ts.utcoffset() is None:
+            raise ValueError("thesis.market_context.as_of must be timezone-aware.")
+        ctx_utc = ctx_ts.astimezone(UTC)
+        if (ctx_utc - eval_now).total_seconds() > max_future_skew_seconds:
+            raise ValueError(
+                "thesis.market_context.as_of is in the future relative to proposal time."
             )
+        ctx_age_s = (eval_now - ctx_utc).total_seconds()
+        if ctx_age_s > max_context_age_seconds:
+            raise ValueError(
+                f"Market context is stale ({ctx_age_s:.0f}s > max {max_context_age_seconds:.0f}s)."
+            )
+        if mctx.price is None or not math.isfinite(mctx.price) or mctx.price <= 0:
+            raise ValueError("thesis.market_context.price must be positive and finite.")
+        if mctx.confirmation_state == "insufficient_evidence":
+            raise PermissionError(
+                "Market confirmation state is 'insufficient_evidence'; proposal blocked."
+            )
+        if mctx.confirmation_state in BLOCKING_CONFIRMATION_STATES:
+            raise PermissionError(
+                f"Market confirmation state blocks proposal: {mctx.confirmation_state!r}."
+            )
+
         if committee_review.event_id != event.event_id:
             raise ValueError("committee_review.event_id does not match event.event_id.")
         if thesis.event_id != event.event_id:
             raise ValueError("thesis.event_id does not match event.event_id.")
         if committee_review.thesis_id != thesis.thesis_id:
             raise ValueError("committee_review.thesis_id does not match thesis.thesis_id.")
-        if (
-            committee_review.evidence_snapshot_hash is not None
-            and committee_review.evidence_snapshot_hash != thesis.evidence_snapshot_hash
-        ):
+
+        # Mandatory non-empty exact evidence_snapshot_hash binding (zero legacy bypass).
+        th_hash = (thesis.evidence_snapshot_hash or "").strip()
+        rev_hash = (committee_review.evidence_snapshot_hash or "").strip()
+        if not th_hash:
+            raise ValueError("thesis.evidence_snapshot_hash is required and must be non-empty.")
+        if not rev_hash:
+            raise ValueError(
+                "committee_review.evidence_snapshot_hash is required and must be non-empty."
+            )
+        if rev_hash != th_hash:
             raise ValueError(
                 "Stale committee approval: evidence_snapshot_hash does not match thesis."
             )
+
         if committee_review.recommendation != "APPROVE_FOR_MANUAL_REVIEW":
             raise PermissionError(
                 f"Committee review recommendation is {committee_review.recommendation!r}; "

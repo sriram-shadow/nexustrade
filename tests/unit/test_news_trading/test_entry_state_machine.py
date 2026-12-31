@@ -18,6 +18,7 @@ from nexustrade.news_trading.models import (
     CommitteeReviewRecord,
     EventCategory,
     EventTradeThesis,
+    IntradayBarRecord,
     MarketContextSnapshot,
     MarketType,
     NewsEventRecord,
@@ -410,3 +411,182 @@ def test_9_enter_now_and_stale_thesis_gate(tmp_path: Path) -> None:
         ev, fresh_th, fresh_rev, qty=2, reference_price=100.0, now_utc=now
     )
     assert ord_ok.status == NewsPaperOrderStatus.PENDING_APPROVAL
+
+
+def test_gap1_force_true_cannot_review_wait_or_abstain(tmp_path: Path) -> None:
+    store = NewsTradingStore(tmp_path / "g1.sqlite3")
+    ev = _make_event()
+    router = _AlwaysBuyRouter("ENTER_NOW")
+    reviewer = NewsCommitteeReviewer(router, store=store, config=_committee_cfg())
+    for rec, direction in [("WAIT_FOR_CONFIRMATION", "long"), ("ABSTAIN", "abstain")]:
+        th = _make_thesis(ev, thesis_id=f"th_force_{rec}", entry_rec=rec, direction=direction)
+        rev = reviewer.review_thesis(ev, th, force=True)
+        assert rev.recommendation == "ABSTAIN"
+        assert rev.evidence_snapshot_hash == th.evidence_snapshot_hash
+    assert router.committee_calls == 0
+
+
+def test_gap2_mandatory_snapshot_hash_binding(tmp_path: Path) -> None:
+    store = NewsTradingStore(tmp_path / "g2.sqlite3")
+    paper = NewsPaperTradingEngine(store)
+    paper.resume(confirm=True)
+    ev = _make_event()
+    now = datetime.now(UTC)
+    th = _make_thesis(
+        ev,
+        thesis_id="th_hash",
+        entry_rec="ENTER_NOW",
+        ctx=_make_ctx(now),
+        decision_ts=now,
+        snap_hash="valid_snap_hash",
+    )
+    for bad_hash in (None, "", "   ", "different_snap_hash"):
+        rev = _make_review(ev, th, rec="APPROVE_FOR_MANUAL_REVIEW")
+        rev = rev.model_copy(update={"evidence_snapshot_hash": bad_hash})
+        with pytest.raises(ValueError, match="evidence_snapshot_hash"):
+            paper.propose_from_thesis_and_review(
+                ev, th, rev, qty=2, reference_price=100.0, now_utc=now
+            )
+
+
+def test_gap3_independent_market_context_and_timestamp_gate(tmp_path: Path) -> None:
+    store = NewsTradingStore(tmp_path / "g3.sqlite3")
+    paper = NewsPaperTradingEngine(store)
+    paper.resume(confirm=True)
+    ev = _make_event()
+    now = datetime.now(UTC)
+
+    # 1. Missing market_context
+    th_no_ctx = _make_thesis(
+        ev, thesis_id="th_noctx", entry_rec="ENTER_NOW", ctx=None, decision_ts=now
+    )
+    with pytest.raises(ValueError, match="market_context is required"):
+        paper.propose_from_thesis_and_review(
+            ev, th_no_ctx, _make_review(ev, th_no_ctx), qty=2, reference_price=100.0, now_utc=now
+        )
+
+    # 2. Recent decision_timestamp paired with STALE market_context (3h old!)
+    stale_ctx = _make_ctx(now - timedelta(hours=3))
+    th_stale_ctx = _make_thesis(
+        ev, thesis_id="th_sctx", entry_rec="ENTER_NOW", ctx=stale_ctx, decision_ts=now
+    )
+    with pytest.raises(ValueError, match="Market context is stale"):
+        paper.propose_from_thesis_and_review(
+            ev,
+            th_stale_ctx,
+            _make_review(ev, th_stale_ctx),
+            qty=2,
+            reference_price=100.0,
+            now_utc=now,
+        )
+
+    # 3. Future market_context timestamp
+    fut_ctx = _make_ctx(now + timedelta(minutes=10))
+    th_fut_ctx = _make_thesis(
+        ev, thesis_id="th_fctx", entry_rec="ENTER_NOW", ctx=fut_ctx, decision_ts=now
+    )
+    with pytest.raises(ValueError, match="in the future"):
+        paper.propose_from_thesis_and_review(
+            ev, th_fut_ctx, _make_review(ev, th_fut_ctx), qty=2, reference_price=100.0, now_utc=now
+        )
+
+    # 4. Future decision_timestamp
+    th_fut_dec = _make_thesis(
+        ev,
+        thesis_id="th_fdec",
+        entry_rec="ENTER_NOW",
+        ctx=_make_ctx(now),
+        decision_ts=now + timedelta(minutes=10),
+    )
+    with pytest.raises(ValueError, match="decision_timestamp is in the future"):
+        paper.propose_from_thesis_and_review(
+            ev, th_fut_dec, _make_review(ev, th_fut_dec), qty=2, reference_price=100.0, now_utc=now
+        )
+
+    # 5. Naive market_context timestamp
+    naive_ctx = _make_ctx(now).model_copy(update={"as_of": now.replace(tzinfo=None)})
+    th_naive_ctx = _make_thesis(
+        ev, thesis_id="th_nctx", entry_rec="ENTER_NOW", ctx=naive_ctx, decision_ts=now
+    )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        paper.propose_from_thesis_and_review(
+            ev,
+            th_naive_ctx,
+            _make_review(ev, th_naive_ctx),
+            qty=2,
+            reference_price=100.0,
+            now_utc=now,
+        )
+
+    # 6. insufficient_evidence confirmation state blocked
+    ins_ctx = _make_ctx(now, state="insufficient_evidence")
+    th_ins = _make_thesis(
+        ev, thesis_id="th_ins", entry_rec="ENTER_NOW", ctx=ins_ctx, decision_ts=now
+    )
+    with pytest.raises(PermissionError, match="insufficient_evidence"):
+        paper.propose_from_thesis_and_review(
+            ev, th_ins, _make_review(ev, th_ins), qty=2, reference_price=100.0, now_utc=now
+        )
+
+    # 7. Invalid direction_decision rejected
+    th_bad_dir = _make_thesis(
+        ev,
+        thesis_id="th_bdir",
+        entry_rec="ENTER_NOW",
+        direction="abstain",
+        ctx=_make_ctx(now),
+        decision_ts=now,
+    )
+    with pytest.raises(ValueError, match="Invalid direction_decision"):
+        paper.propose_from_thesis_and_review(
+            ev, th_bad_dir, _make_review(ev, th_bad_dir), qty=2, reference_price=100.0, now_utc=now
+        )
+
+
+def test_gap4_intraday_only_activates_confirmation_lifecycle(tmp_path: Path) -> None:
+    store = NewsTradingStore(tmp_path / "g4.sqlite3")
+    paper = NewsPaperTradingEngine(store)
+    paper.resume(confirm=True)
+    ev = _make_event()
+    store.insert_event_if_new(ev)
+    waiting = _make_thesis(
+        ev, thesis_id="th_wait_id", entry_rec="WAIT_FOR_CONFIRMATION", decision_ts=ev.published_at
+    )
+    store.save_event_thesis(waiting, evidence_snapshot={"wait": True})
+
+    # Populate ONLY intraday bars (bars_by_symbol={}) -> lifecycle MUST still run!
+    ibars = [
+        IntradayBarRecord(
+            symbol="AAPL",
+            timeframe="15m",
+            ts_utc=ev.published_at + timedelta(minutes=15 * i),
+            open=100.0 + i * 0.4,
+            high=100.8 + i * 0.4,
+            low=99.8 + i * 0.4,
+            close=100.6 + i * 0.4,
+            volume=100_000.0,
+        )
+        for i in range(4)
+    ]
+    router = _AlwaysBuyRouter("WAIT_FOR_CONFIRMATION")
+    reviewer = NewsCommitteeReviewer(router, store=store, config=_committee_cfg())
+    orch = NewsIntelligenceOrchestrator(
+        store,
+        adapters=[],
+        bars_by_symbol={},
+        intraday_by_symbol={"AAPL": ibars},
+        llm_bridge=NewsLLMBridge(router),  # type: ignore[arg-type]
+        committee_reviewer=reviewer,
+        paper_engine=paper,
+    )
+    summary = orch.run_cycle(
+        allow_paper_proposals=True,
+        now_utc=ev.published_at + timedelta(minutes=60),
+    )
+    # Must actually evaluate the waiting thesis even with bars_by_symbol={}
+    assert summary["confirmation"]["checked"] == 1
+    # Without pre_event_close (no daily bar), MUST NOT fabricate confirmation -> stays waiting!
+    assert summary["confirmation"]["still_waiting_or_insufficient"] == 1
+    assert summary["confirmation"]["confirmed_enter_now"] == 0
+    assert summary["proposals_created"] == 0
+    assert router.committee_calls == 0

@@ -186,8 +186,10 @@ class NewsCommitteeReviewer:
         *,
         force: bool = False,
     ) -> CommitteeReviewRecord:
+        """Review ONLY eligible ENTER_NOW theses. ``force=True`` never bypasses eligibility."""
+        del force  # Entry-state and confirmation-state gates are unconditionally enforced.
         now = datetime.now(UTC)
-        # Hard defense in depth: even force=True cannot override failed entry state.
+        # Hard block on adverse/blocking confirmation states.
         if (
             thesis.market_context is not None
             and thesis.market_context.confirmation_state in BLOCKING_CONFIRMATION_STATES
@@ -212,7 +214,8 @@ class NewsCommitteeReviewer:
                 self._store.save_committee_review(rec_blk)
             return rec_blk
 
-        if not force and not self.should_review(thesis):
+        # Hard block on non-ENTER_NOW, non-directional, missing symbol, or invalidated theses.
+        if not self.should_review(thesis):
             rec = CommitteeReviewRecord(
                 review_id=_new_id("crev"),
                 event_id=event.event_id,
@@ -224,8 +227,10 @@ class NewsCommitteeReviewer:
                 confidence=0.0,
                 consensus_ratio=0.0,
                 summary=(
-                    f"Skipped 4-AI committee: entry_recommendation={thesis.entry_recommendation!r} "
-                    "(only ENTER_NOW theses are eligible for committee review)."
+                    f"Blocked 4-AI committee: entry_rec={thesis.entry_recommendation!r}, "
+                    f"direction={thesis.direction_decision!r}, "
+                    f"valid={thesis.valid_for_evaluation} "
+                    "(only valid directional ENTER_NOW theses may be reviewed)."
                 ),
                 reviewed_at=now,
             )

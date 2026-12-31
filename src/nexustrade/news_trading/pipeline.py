@@ -139,6 +139,7 @@ class NewsIntelligenceOrchestrator:
         rxns_by_event = {r.event_id: r for r in self._store.load_reactions()}
 
         # 3. Queue recovery + atomic claim + structured EventTradeThesis analysis
+        has_market_data = bool(self._bars or self._intraday)
         queue_stats = self._intel.process_pending_queue(
             all_events=events,
             reactions_by_event=rxns_by_event,
@@ -149,7 +150,7 @@ class NewsIntelligenceOrchestrator:
                     all_events=events,
                     include_reaction_bar=True,
                 )
-                if self._bars
+                if has_market_data
                 else None
             ),
             max_items=max_queue_items,
@@ -170,7 +171,7 @@ class NewsIntelligenceOrchestrator:
             "invalidated_abstain": 0,
             "still_waiting_or_insufficient": 0,
         }
-        if self._bars:
+        if has_market_data:
             for th in list(stored_theses):
                 if th.entry_recommendation != "WAIT_FOR_CONFIRMATION":
                     continue

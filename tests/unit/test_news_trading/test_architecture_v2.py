@@ -532,6 +532,16 @@ def test_committee_review_disagreement_and_thesis_paper_gate(tmp_path: Path) -> 
     )
     thesis, st = eng.analyze_event_to_thesis(ev, evs, rxns, market_ctx=ctx)
     assert st == "completed"
+    # Attach confirmed, fresh point-in-time market context matching thesis decision_timestamp
+    # so the independent paper-engine freshness & confirmation gates pass legitimately.
+    confirmed_ctx = ctx.model_copy(
+        update={
+            "as_of": thesis.decision_timestamp,
+            "confirmation_state": "strong_confirmed_move",
+        }
+    )
+    thesis = thesis.model_copy(update={"market_context": confirmed_ctx})
+    eval_now = thesis.decision_timestamp
 
     members = [
         AgentMemberConfig(agent_name="a1", role=CommitteeRole.MARKET_ANALYST, stage=1, model="m1"),
@@ -561,7 +571,9 @@ def test_committee_review_disagreement_and_thesis_paper_gate(tmp_path: Path) -> 
 
     paper = NewsPaperTradingEngine(store, initial_capital=100_000.0)
     with pytest.raises(PermissionError):
-        paper.propose_from_thesis_and_review(ev, thesis, rev_bad, qty=50, reference_price=100.0)
+        paper.propose_from_thesis_and_review(
+            ev, thesis, rev_bad, qty=50, reference_price=100.0, now_utc=eval_now
+        )
 
     # Unanimous BUY passes committee -> manual-approval queue + idempotency + kill switch
     agree_router = _FakeRouter(_opinion_json("BUY", 0.85))
@@ -572,13 +584,17 @@ def test_committee_review_disagreement_and_thesis_paper_gate(tmp_path: Path) -> 
 
     # Paused by default -> rejects
     ord_paused = paper.propose_from_thesis_and_review(
-        ev, thesis, rev_ok, qty=50, reference_price=100.0
+        ev, thesis, rev_ok, qty=50, reference_price=100.0, now_utc=eval_now
     )
     assert ord_paused.status == NewsPaperOrderStatus.REJECTED
 
     paper.resume(confirm=True)
-    ord1 = paper.propose_from_thesis_and_review(ev, thesis, rev_ok, qty=50, reference_price=100.0)
-    ord2 = paper.propose_from_thesis_and_review(ev, thesis, rev_ok, qty=50, reference_price=100.0)
+    ord1 = paper.propose_from_thesis_and_review(
+        ev, thesis, rev_ok, qty=50, reference_price=100.0, now_utc=eval_now
+    )
+    ord2 = paper.propose_from_thesis_and_review(
+        ev, thesis, rev_ok, qty=50, reference_price=100.0, now_utc=eval_now
+    )
     assert ord1.status == NewsPaperOrderStatus.PENDING_APPROVAL
     assert ord1.stop_loss == 95.0 and ord1.take_profit == 108.0  # Uses thesis levels!
     assert ord1.order_id == ord2.order_id  # Idempotent!

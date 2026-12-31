@@ -36,6 +36,7 @@ from nexustrade.news_trading.models import (
     DataHealthReport,
     EventCategory,
     EventTradeThesis,
+    MarketContextSnapshot,
     MarketType,
     NewsEventRecord,
     PendingAnalysisItem,
@@ -329,6 +330,7 @@ def test_paper_engine_blocks_invalidated_and_low_quorum_reviews(tmp_path: Path) 
     ev = FixtureNewsAdapter(
         [{"title": "AAPL beat", "published_at": "2025-05-01T20:00:00Z", "symbol": "AAPL"}]
     ).fetch()[0][0]
+    now = datetime.now(UTC)
     th = EventTradeThesis(
         thesis_id="th1",
         event_id=ev.event_id,
@@ -344,7 +346,17 @@ def test_paper_engine_blocks_invalidated_and_low_quorum_reviews(tmp_path: Path) 
         stop_loss_price=95.0,
         take_profit_price=110.0,
         supporting_evidence=["ok"],
-        decision_timestamp=datetime.now(UTC),
+        market_context=MarketContextSnapshot(
+            as_of=now,
+            symbol="AAPL",
+            market=MarketType.US_EQUITY,
+            benchmark_symbol="SPY",
+            data_granularity="intraday_15m",
+            price=100.0,
+            pre_event_close=98.0,
+            confirmation_state="strong_confirmed_move",
+        ),
+        decision_timestamp=now,
         evidence_snapshot_hash="h1",
         valid_for_evaluation=True,
     )
@@ -352,13 +364,14 @@ def test_paper_engine_blocks_invalidated_and_low_quorum_reviews(tmp_path: Path) 
         review_id="r1",
         event_id=ev.event_id,
         thesis_id=th.thesis_id,
+        evidence_snapshot_hash="h1",
         symbol="AAPL",
         verdict="BUY",
         recommendation="APPROVE_FOR_MANUAL_REVIEW",
         confidence=0.8,
         consensus_ratio=1.0,
         valid_agents=1,
-        reviewed_at=datetime.now(UTC),
+        reviewed_at=now,
     )
     with pytest.raises(PermissionError, match="quorum insufficient"):
         paper.propose_from_thesis_and_review(ev, th, low_q, qty=1, reference_price=100.0)
