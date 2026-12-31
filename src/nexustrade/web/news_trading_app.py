@@ -312,7 +312,9 @@ elif section == "AI intelligence":
             st.caption("No Four-AI committee reviews recorded yet.")
 
     with st.container(border=True):
-        st.subheader(f"Analysis queue ({len(queue_items)}) & forecast evaluation ({len(forecast_evals)})")
+        st.subheader(
+            f"Analysis queue ({len(queue_items)}) & forecast evaluation ({len(forecast_evals)})"
+        )
         if queue_items:
             st.dataframe(
                 pd.DataFrame(
