@@ -28,6 +28,9 @@ from nexustrade.news_trading.ai_backtest import (
     ReplayDecisionCache,
     build_deterministic_eps_decisions,
     evaluate_with_splits,
+    exchange_session_close_utc,
+    exchange_tz_for,
+    market_for_symbol,
     run_causal_ai_replay_batch,
 )
 from nexustrade.news_trading.ai_intelligence import AINewsIntelligenceEngine
@@ -77,18 +80,24 @@ def fetch_daily_bars_for_symbols(
                 dt = ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else datetime.fromisoformat(
                     str(ts)
                 )
-                dt = (
-                    dt.replace(tzinfo=UTC)
-                    if (dt.tzinfo is None or dt.utcoffset() is None)
-                    else dt.astimezone(UTC)
-                )
-                if dt in seen:
+                mkt = market_for_symbol(sym)
+                # Preserve exact EXCHANGE-LOCAL trading date!
+                # - If tz-aware (e.g., yfinance Ticker.history Asia/Kolkata midnight),
+                #   convert into the exchange timezone BEFORE extracting .date() so
+                #   NSE bars never shift back one calendar day into UTC.
+                # - If naive (e.g., yf.download), the calendar date is already local.
+                if dt.tzinfo is None or dt.utcoffset() is None:
+                    local_d = dt.date()
+                else:
+                    local_d = dt.astimezone(exchange_tz_for(mkt)).date()
+                close_utc = exchange_session_close_utc(local_d, mkt)
+                if close_utc in seen:
                     continue
-                seen.add(dt)
+                seen.add(close_utc)
                 bars.append(
                     OHLCV(
                         symbol=sym,
-                        timestamp=dt,
+                        timestamp=close_utc,
                         open=o,
                         high=hi,
                         low=lo,
@@ -170,31 +179,51 @@ def run_backtest(
             reviewer = NewsCommitteeReviewer(router, store=None, config=comm_cfg)
             cache = ReplayDecisionCache(output_dir / "replay_cache.jsonl")
 
-            # Prioritise verified numeric EPS events stratified across Train/Val/OOS
-            eligible = [
-                e
-                for e in events
-                if e.primary_symbol
-                and e.primary_symbol in bars_by_sym
-                and e.eps_surprise_reliable
-                and e.numeric_surprise_pct is not None
-                and abs(e.numeric_surprise_pct) >= cfg.min_eps_surprise_pct
-            ]
-            # Take evenly spaced chronological sample capped at max_ai_events
-            if len(eligible) > max_ai_events:
-                step = len(eligible) / max_ai_events
-                sample = [eligible[int(i * step)] for i in range(max_ai_events)]
-            else:
-                sample = eligible
+            # Stratify across ALL available event categories (NOT restricted to EPS!)
+            from collections import Counter, defaultdict
+
+            by_cat_all: dict[str, list[Any]] = defaultdict(list)
+            for e in events:
+                if e.primary_symbol and e.primary_symbol in bars_by_sym:
+                    by_cat_all[e.category.value].append(e)
+            eligible_by_category = {k: len(v) for k, v in sorted(by_cat_all.items())}
+
+            # Guarantee every category gets at least 1 event (up to max_ai_events),
+            # then fill remaining slots round-robin evenly across categories.
+            sample_picked: list[Any] = []
+            seen_pick: set[str] = set()
+            cat_keys = sorted(by_cat_all.keys())
+            round_idx = 0
+            while len(sample_picked) < max_ai_events:
+                added_this_round = False
+                for ck in cat_keys:
+                    items = by_cat_all[ck]
+                    if round_idx < len(items):
+                        # Spread picks chronologically within each category
+                        stride = max(1, len(items) // max(1, (max_ai_events // len(cat_keys)) + 1))
+                        idx = (round_idx * stride) % len(items)
+                        cand = items[idx]
+                        if cand.event_id not in seen_pick:
+                            sample_picked.append(cand)
+                            seen_pick.add(cand.event_id)
+                            added_this_round = True
+                            if len(sample_picked) >= max_ai_events:
+                                break
+                if not added_this_round:
+                    break
+                round_idx += 1
+            sample = sorted(sample_picked, key=lambda e: e.published_at)
 
             print(
-                f"Starting retrospective causal AI replay on {len(sample)} events "
-                f"(4-agent committee roles: {[a.role.value for a in comm_cfg.agents]})..."
+                f"Starting multi-category retrospective causal AI replay on {len(sample)} events "
+                f"across {len({e.category.value for e in sample})}/{len(cat_keys)} categories "
+                f"(4-agent roles: {[a.role.value for a in comm_cfg.agents]})..."
             )
 
             def _prog(idx: int, total: int, label: str) -> None:
                 print(f"  [{idx}/{total}] {label}")
 
+            primary_model = router.resolve_provider_config(channel="fast").model
             ai_decs = run_causal_ai_replay_batch(
                 events=sample,
                 reactions_by_event=reactions,
@@ -202,6 +231,7 @@ def run_backtest(
                 intelligence_engine=intel,
                 committee_reviewer=reviewer,
                 config=cfg,
+                model_id=primary_model,
                 cache=cache,
                 progress_cb=_prog,
             )
@@ -235,10 +265,31 @@ def run_backtest(
                 train_end=train_end,
                 val_end=val_end,
             )
+            cat_breakdown: dict[str, dict[str, int]] = {}
+            for ck in sorted(eligible_by_category):
+                c_decs = [d for d in ai_decs if d.category == ck]
+                status_c = Counter(d.ai_response_status for d in c_decs)
+                rec_c = Counter(d.entry_recommendation for d in c_decs)
+                cat_breakdown[ck] = {
+                    "eligible": eligible_by_category[ck],
+                    "replayed": len(c_decs),
+                    "enter_now": rec_c.get("ENTER_NOW", 0),
+                    "wait": rec_c.get("WAIT_FOR_CONFIRMATION", 0),
+                    "abstained": rec_c.get("ABSTAIN", 0),
+                    "untestable": rec_c.get("UNTESTABLE", 0),
+                    "malformed_json": status_c.get("malformed_json", 0),
+                    "timeout": status_c.get("timeout", 0),
+                }
+            ai_status_totals = dict(Counter(d.ai_response_status for d in ai_decs))
             ai_meta = {
                 "ran": True,
                 "retrospective_causal_ai_replay": True,
+                "run_version": "v2_exchange_local_multicategory",
                 "sample_events": len(sample),
+                "categories_covered": len({d.category for d in ai_decs}),
+                "categories_available": len(eligible_by_category),
+                "by_category": cat_breakdown,
+                "response_status_counts": ai_status_totals,
                 "committee_roles": [a.role.value for a in comm_cfg.agents],
                 "committee_models": {a.role.value: a.model for a in comm_cfg.agents},
                 "untestable_or_cooldown": sum(

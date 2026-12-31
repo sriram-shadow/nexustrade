@@ -21,6 +21,7 @@ unavailable, runs are explicitly marked ``retrospective_causal_ai_replay=True``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import uuid
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from nexustrade.core.models import OHLCV
 from nexustrade.news_trading.analyzer import classify_market_session
@@ -43,8 +45,76 @@ from nexustrade.news_trading.models import (
     default_news_cost_profiles,
 )
 
-PROMPT_VERSION = "nt_causal_replay_v1"
-CONFIG_VERSION = "nt_bt_cfg_v1"
+PROMPT_VERSION = "nt_causal_replay_v2"
+CONFIG_VERSION = "nt_bt_cfg_v2"
+
+_IST = ZoneInfo("Asia/Kolkata")
+_NY = ZoneInfo("America/New_York")
+
+
+def market_for_symbol(symbol: str) -> MarketType:
+    """Infer MarketType deterministically from ticker suffix/convention."""
+    sym = symbol.upper().strip()
+    if sym.endswith((".NS", ".BO")) or sym in ("^NSEI", "^BSESN"):
+        return MarketType.INDIA_EQUITY
+    if sym.endswith("=X"):
+        return MarketType.FOREX
+    if sym.endswith("=F"):
+        return MarketType.PRECIOUS_METALS
+    return MarketType.US_EQUITY
+
+
+def exchange_tz_for(market: MarketType) -> ZoneInfo:
+    """Return canonical exchange timezone for a market."""
+    if market == MarketType.INDIA_EQUITY:
+        return _IST
+    if market == MarketType.US_EQUITY:
+        return _NY
+    return ZoneInfo("UTC")
+
+
+def exchange_local_date_of_bar(bar: OHLCV, market: MarketType | None = None) -> date:
+    """Return the true exchange-local trading date of a daily OHLCV bar.
+
+    Critical correctness guarantee:
+      - If ``bar.timestamp`` is timezone-aware (e.g., an NSE daily bar stored as
+        ``2026-12-30T18:30:00+00:00`` representing ``2026-12-31 00:00:00+05:30``),
+        converting into ``Asia/Kolkata`` recovers the TRUE trading date
+        ``2026-12-31`` instead of the shifted UTC date ``2026-12-30``.
+      - If ``bar.timestamp`` is naive (as returned by ``yf.download``), its
+        calendar date already represents the exchange-local trading date.
+    """
+    dt = bar.timestamp
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return dt.date()
+    mkt = market or market_for_symbol(bar.symbol)
+    return dt.astimezone(exchange_tz_for(mkt)).date()
+
+
+def exchange_session_open_utc(local_d: date, market: MarketType) -> datetime:
+    """Return the exact exchange session OPEN timestamp in UTC for ``local_d``."""
+    tz = exchange_tz_for(market)
+    if market == MarketType.INDIA_EQUITY:
+        return datetime(local_d.year, local_d.month, local_d.day, 9, 15, tzinfo=tz).astimezone(UTC)
+    if market == MarketType.US_EQUITY:
+        return datetime(local_d.year, local_d.month, local_d.day, 9, 30, tzinfo=tz).astimezone(UTC)
+    return datetime(local_d.year, local_d.month, local_d.day, 0, 0, tzinfo=UTC)
+
+
+def exchange_session_close_utc(local_d: date, market: MarketType) -> datetime:
+    """Return the exact exchange session CLOSE timestamp in UTC for ``local_d``."""
+    tz = exchange_tz_for(market)
+    if market == MarketType.INDIA_EQUITY:
+        return datetime(local_d.year, local_d.month, local_d.day, 15, 30, tzinfo=tz).astimezone(UTC)
+    if market == MarketType.US_EQUITY:
+        return datetime(local_d.year, local_d.month, local_d.day, 16, 0, tzinfo=tz).astimezone(UTC)
+    return datetime(local_d.year, local_d.month, local_d.day, 21, 0, tzinfo=UTC)
+
+
+def config_fingerprint(config: BacktestConfig, *, model_id: str = "") -> str:
+    """Stable short hash of backtest configuration and model identifier."""
+    payload = json.dumps({"cfg": config.__dict__, "model_id": model_id}, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 DecisionMode = Literal["ai_committee_on", "ai_committee_off", "deterministic_eps_baseline"]
 ExitReason = Literal[
@@ -174,6 +244,15 @@ class ReplayDecisionRecord:
     retrospective_causal_ai_replay: bool = True
     analogue_count_with_outcomes: int = 0
     priced_in_prob: float | None = None
+    # Enhanced v2 auditability fields
+    exchange_local_event_date: str = ""
+    latest_visible_bar_date: str | None = None
+    config_hash: str = ""
+    ai_response_status: str = ""
+    committee_agent_statuses: dict[str, dict[str, Any]] = field(default_factory=dict)
+    earliest_eligible_entry_at: str | None = None
+    actual_entry_at: str | None = None
+    actual_exit_at: str | None = None
 
 
 @dataclass
@@ -290,19 +369,24 @@ def find_causal_entry_bar(
 ) -> tuple[int | None, int]:
     """Find the earliest tradable bar open strictly AFTER ``decision_ready_at``.
 
-    Critical session-awareness rule:
-      - If ``decision_ready_at`` is ``pre_market`` on local date D: earliest fill
-        is bar D's open (market has not opened yet!).
-      - If ``decision_ready_at`` is ``regular_session`` or ``after_market`` on D:
-        bar D's open ALREADY passed — MUST advance to strictly next trading bar
-        with ``bar.timestamp.date() > D``!
-    Returns ``(bar_index, delay_sessions_from_decision_date)``.
+    Uses **exchange-local** trading dates (never shifted UTC dates for NSE/US!)
+    and checks the actual session open timestamp in UTC:
+      - If ``decision_ready_at`` is strictly before bar D's exchange open in UTC
+        (e.g., pre-market on D, or weekend/holiday before next open), bar D's
+        open is eligible.
+      - If ``decision_ready_at`` is at/after bar D's exchange open (regular or
+        after-market), bar D's open ALREADY passed — MUST advance to the next
+        trading bar whose exchange-local open UTC is strictly > ``decision_ready_at``.
+    Returns ``(bar_index, delay_calendar_days_from_decision_date)``.
     """
     ready_utc = _ensure_utc(decision_ready_at)
     phase, local_d, _after_close = classify_market_session(ready_utc, market)
     can_use_same_day_open = phase == "pre_market"
     for idx, bar in enumerate(bars):
-        bd = bar.timestamp.date()
+        bd = exchange_local_date_of_bar(bar, market)
+        open_utc = exchange_session_open_utc(bd, market)
+        if open_utc < ready_utc:
+            continue
         if can_use_same_day_open and bd >= local_d:
             return idx, max((bd - local_d).days, 0)
         if not can_use_same_day_open and bd > local_d:
@@ -344,8 +428,9 @@ def check_bar_exit(
     if hit_tp:
         return "take_profit", pos.take_profit
 
-    # 3) Explicit thesis invalidation date
-    if pos.invalidation_date is not None and bar.timestamp.date() >= pos.invalidation_date:
+    # 3) Explicit thesis invalidation date (exchange-local bar date)
+    bar_local_d = exchange_local_date_of_bar(bar)
+    if pos.invalidation_date is not None and bar_local_d >= pos.invalidation_date:
         return "thesis_invalidation", bar.close
 
     # 4) Max holding bars exit
@@ -400,7 +485,8 @@ class NewsPortfolioSimulator:
         self._cfg = config
         self._bars = bars_by_symbol
         self._bar_by_sym_date: dict[str, dict[date, OHLCV]] = {
-            sym: {b.timestamp.date(): b for b in blist} for sym, blist in bars_by_symbol.items()
+            sym: {exchange_local_date_of_bar(b, market_for_symbol(sym)): b for b in blist}
+            for sym, blist in bars_by_symbol.items()
         }
         self.cash: float = config.initial_capital
         self.locked_collateral: float = 0.0
@@ -416,7 +502,11 @@ class NewsPortfolioSimulator:
         self.risk_blocked_events: list[dict[str, Any]] = []
         self.duplicate_events_skipped: int = 0
         self._trading_dates: list[date] = sorted(
-            {b.timestamp.date() for blist in bars_by_symbol.values() for b in blist}
+            {
+                exchange_local_date_of_bar(b, market_for_symbol(sym))
+                for sym, blist in bars_by_symbol.items()
+                for b in blist
+            }
         )
         self._date_to_idx: dict[date, int] = {d: i for i, d in enumerate(self._trading_dates)}
 
@@ -799,7 +889,8 @@ class NewsPortfolioSimulator:
                 untestable += 1
                 continue
             entry_bar = bars[bar_idx]
-            ed = entry_bar.timestamp.date()
+            ed = exchange_local_date_of_bar(entry_bar, mkt)
+            dec.earliest_eligible_entry_at = exchange_session_open_utc(ed, mkt).isoformat()
             if start_date and ed < start_date:
                 continue
             if end_date and ed > end_date:
@@ -854,6 +945,14 @@ class NewsPortfolioSimulator:
                     reason="end_of_data_mark_close",
                 )
             self.equity_curve[-1] = (last_d.isoformat(), round(self.current_equity(), 4))
+
+        # Backfill actual simulated entry/exit timestamps on decision records for full auditability
+        trades_by_ev: dict[str, ClosedBacktestTrade] = {t.event_id: t for t in self.closed_trades}
+        for dec in decisions:
+            tr = trades_by_ev.get(dec.event_id)
+            if tr is not None:
+                dec.actual_entry_at = tr.entry_timestamp
+                dec.actual_exit_at = tr.exit_timestamp
 
         report = summarize_backtest_run(
             mode=mode,
@@ -1047,6 +1146,7 @@ def build_deterministic_eps_decisions(
         if ev.is_duplicate_alias or not ev.primary_symbol:
             continue
         pub = _ensure_utc(ev.published_at)
+        _, local_ev_d, _ = classify_market_session(pub, ev.primary_market)
         ready = pub + timedelta(seconds=config.analysis_latency_seconds)
         if not ev.eps_surprise_reliable or ev.numeric_surprise_pct is None or (
             abs(ev.numeric_surprise_pct) < config.min_eps_surprise_pct
@@ -1070,6 +1170,9 @@ def build_deterministic_eps_decisions(
                     model_used="eps_surprise_rule_v1",
                     abstain_reason="missing_or_small_reliable_eps_surprise",
                     retrospective_causal_ai_replay=False,
+                    exchange_local_event_date=local_ev_d.isoformat(),
+                    config_hash=config_fingerprint(config, model_id="eps_surprise_rule_v1"),
+                    ai_response_status="abstained",
                 )
             )
             continue
@@ -1092,6 +1195,9 @@ def build_deterministic_eps_decisions(
                 provider_used="deterministic",
                 model_used="eps_surprise_rule_v1",
                 retrospective_causal_ai_replay=False,
+                exchange_local_event_date=local_ev_d.isoformat(),
+                config_hash=config_fingerprint(config, model_id="eps_surprise_rule_v1"),
+                ai_response_status="ok",
             )
         )
     return out
@@ -1194,8 +1300,10 @@ def make_replay_cache_key(
     mode: str,
     *,
     prompt_version: str = PROMPT_VERSION,
+    model_id: str = "",
+    config_hash: str = "",
 ) -> str:
-    return f"{event_id}|{cutoff_iso[:10]}|{mode}|{prompt_version}"
+    return f"{event_id}|{cutoff_iso[:10]}|{mode}|{prompt_version}|{model_id}|{config_hash}"
 
 
 def run_causal_ai_replay_batch(
@@ -1206,6 +1314,7 @@ def run_causal_ai_replay_batch(
     intelligence_engine: Any,
     committee_reviewer: Any | None,
     config: BacktestConfig,
+    model_id: str = "",
     cache: ReplayDecisionCache | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> list[ReplayDecisionRecord]:
@@ -1232,11 +1341,18 @@ def run_causal_ai_replay_batch(
     ctx_builder = MarketContextBuilder(bars_by_symbol)
     results: list[ReplayDecisionRecord] = []
 
+    cfg_hash = config_fingerprint(config, model_id=model_id)
     for i, ev in enumerate(ordered, 1):
         sym = ev.primary_symbol or ""
         pub = _ensure_utc(ev.published_at)
         _, local_d, _ = classify_market_session(pub, ev.primary_market)
-        ckey = make_replay_cache_key(ev.event_id, pub.isoformat(), "ai_replay")
+        ckey = make_replay_cache_key(
+            ev.event_id,
+            pub.isoformat(),
+            "ai_replay",
+            model_id=model_id,
+            config_hash=cfg_hash,
+        )
 
         if cache is not None:
             hit = cache.get(ckey)
@@ -1250,6 +1366,17 @@ def run_causal_ai_replay_batch(
         prior_events = [e for e in ordered[: i - 1] if _ensure_utc(e.published_at) < pub]
         causal_rxns = mask_future_analogue_horizons(
             reactions_by_event, target_local_date=local_d
+        )
+        sym_bars_all = bars_by_symbol.get(sym, [])
+        visible_bars = [
+            b
+            for b in sym_bars_all
+            if exchange_local_date_of_bar(b, ev.primary_market) < local_d
+        ]
+        latest_vis_date = (
+            exchange_local_date_of_bar(visible_bars[-1], ev.primary_market).isoformat()
+            if visible_bars
+            else None
         )
         mctx = ctx_builder.build_context(
             ev, as_of=pub, all_events=prior_events, include_reaction_bar=False
@@ -1289,9 +1416,11 @@ def run_causal_ai_replay_batch(
         wait_outcome: str | None = None
         if thesis.entry_recommendation == "WAIT_FOR_CONFIRMATION":
             sym_bars = bars_by_symbol.get(sym, [])
-            future_bars = [b for b in sym_bars if b.timestamp.date() > local_d][
-                : config.max_wait_sessions
-            ]
+            future_bars = [
+                b
+                for b in sym_bars
+                if exchange_local_date_of_bar(b, ev.primary_market) > local_d
+            ][: config.max_wait_sessions]
             resolved = False
             for fb in future_bars:
                 w_ctx = ctx_builder.build_context(
@@ -1348,6 +1477,44 @@ def run_causal_ai_replay_batch(
         if status == "deferred_cooldown":
             dec.entry_recommendation = "UNTESTABLE"
             dec.abstain_reason = dec.abstain_reason or "llm_unavailable_or_cooldown"
+        # Populate v2 auditability fields
+        dec.exchange_local_event_date = local_d.isoformat()
+        dec.latest_visible_bar_date = latest_vis_date
+        dec.config_hash = cfg_hash
+        if dec.entry_recommendation == "UNTESTABLE":
+            reason_low = (dec.abstain_reason or "").lower()
+            dec.ai_response_status = (
+                "timeout"
+                if "timeout" in reason_low
+                else ("deferred_cooldown" if status == "deferred_cooldown" else "error")
+            )
+        elif "invalid thesis json" in (dec.abstain_reason or "").lower():
+            dec.ai_response_status = "malformed_json"
+        elif dec.entry_recommendation == "ABSTAIN":
+            dec.ai_response_status = "abstained"
+        else:
+            dec.ai_response_status = "ok"
+        if review is not None and review.opinions_json:
+            dec.committee_agent_statuses = {
+                str(op.get("role", f"agent_{idx}")): {
+                    "provider": op.get("provider", ""),
+                    "model": op.get("model", ""),
+                    "status": op.get("status", "ok"),
+                    "verdict": op.get("verdict", ""),
+                    "confidence": op.get("confidence", 0.0),
+                    "latency_ms": op.get("latency_ms", 0.0),
+                }
+                for idx, op in enumerate(review.opinions_json)
+            }
+        # Compute earliest eligible entry open timestamp in UTC
+        if dec.entry_recommendation == "ENTER_NOW" and sym_bars_all:
+            ready_dt = datetime.fromisoformat(dec.decision_ready_at)
+            e_idx, _ = find_causal_entry_bar(sym_bars_all, ready_dt, ev.primary_market)
+            if e_idx is not None:
+                e_date = exchange_local_date_of_bar(sym_bars_all[e_idx], ev.primary_market)
+                dec.earliest_eligible_entry_at = exchange_session_open_utc(
+                    e_date, ev.primary_market
+                ).isoformat()
         results.append(dec)
         if cache is not None and status not in ("deferred_cooldown", "failed"):
             cache.put(ckey, {"decision": dec.__dict__, "status": status})

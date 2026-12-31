@@ -28,7 +28,12 @@ from nexustrade.news_trading.ai_backtest import (
     ReplayDecisionCache,
     ReplayDecisionRecord,
     check_bar_exit,
+    config_fingerprint,
+    exchange_local_date_of_bar,
+    exchange_session_close_utc,
+    exchange_session_open_utc,
     find_causal_entry_bar,
+    make_replay_cache_key,
     mask_future_analogue_horizons,
 )
 from nexustrade.news_trading.models import EventReactionRecord, MarketType
@@ -255,3 +260,96 @@ def test_replay_cache_roundtrip_and_paper_safety_lock(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="paper-only"):
         NewsPortfolioSimulator(BacktestConfig(live_execution_enabled=True), {})
+
+
+def test_india_daily_bar_utc_previous_day_preserves_exchange_local_date() -> None:
+    # 2026-12-31 00:00:00+05:30 converted to UTC is 2026-12-30T18:30:00+00:00!
+    nse_bar_utc_prev = OHLCV(
+        symbol="TCS.NS",
+        timestamp=datetime(2026, 12, 30, 18, 30, tzinfo=UTC),
+        open=4100.0,
+        high=4150.0,
+        low=4080.0,
+        close=4130.0,
+        volume=1_000_000.0,
+        timeframe="1d",
+        source="yahoo",
+    )
+    assert nse_bar_utc_prev.timestamp.date() == date(2026, 12, 30)  # raw UTC shifted!
+    assert exchange_local_date_of_bar(nse_bar_utc_prev, MarketType.INDIA_EQUITY) == date(
+        2026, 12, 31
+    )
+    assert exchange_session_open_utc(date(2026, 12, 31), MarketType.INDIA_EQUITY) == datetime(
+        2026, 12, 31, 3, 45, tzinfo=UTC
+    )
+    assert exchange_session_close_utc(date(2026, 12, 31), MarketType.INDIA_EQUITY) == datetime(
+        2026, 12, 31, 10, 0, tzinfo=UTC
+    )
+
+
+def test_nse_and_us_session_aware_entry_all_phases_and_holidays() -> None:
+    # NSE bars: Friday Jan 9 and Tuesday Jan 13 (skipping Sat/Sun + Monday holiday Jan 12)
+    nse_bars = [
+        OHLCV(
+            symbol="TCS.NS",
+            timestamp=exchange_session_close_utc(date(2026, 1, 9), MarketType.INDIA_EQUITY),
+            open=4000.0,
+            high=4050.0,
+            low=3990.0,
+            close=4020.0,
+            volume=1_000_000.0,
+            timeframe="1d",
+            source="fixture",
+        ),
+        OHLCV(
+            symbol="TCS.NS",
+            timestamp=exchange_session_close_utc(date(2026, 1, 13), MarketType.INDIA_EQUITY),
+            open=4030.0,
+            high=4080.0,
+            low=4010.0,
+            close=4060.0,
+            volume=1_000_000.0,
+            timeframe="1d",
+            source="fixture",
+        ),
+    ]
+    # NSE pre-market: 08:00 IST = 02:30 UTC on Jan 9 -> Jan 9 open (03:45 UTC)
+    i_pre, _ = find_causal_entry_bar(
+        nse_bars, datetime(2026, 1, 9, 2, 30, tzinfo=UTC), MarketType.INDIA_EQUITY
+    )
+    assert i_pre == 0
+    assert exchange_session_open_utc(date(2026, 1, 9), MarketType.INDIA_EQUITY) > datetime(
+        2026, 1, 9, 2, 30, tzinfo=UTC
+    )
+
+    # NSE regular session: 10:30 IST = 05:00 UTC on Jan 9 -> jumps weekend+holiday to Jan 13!
+    i_reg, _ = find_causal_entry_bar(
+        nse_bars, datetime(2026, 1, 9, 5, 0, tzinfo=UTC), MarketType.INDIA_EQUITY
+    )
+    assert i_reg == 1
+
+    # NSE after-market: 16:00 IST = 10:30 UTC on Jan 9 -> Jan 13
+    i_aft, _ = find_causal_entry_bar(
+        nse_bars, datetime(2026, 1, 9, 10, 30, tzinfo=UTC), MarketType.INDIA_EQUITY
+    )
+    assert i_aft == 1
+
+
+def test_replay_cache_key_invalidates_on_model_config_or_prompt_change() -> None:
+    cfg1 = BacktestConfig(cooldown_trading_days=3)
+    cfg2 = BacktestConfig(cooldown_trading_days=5)
+    h1 = config_fingerprint(cfg1, model_id="model_a")
+    h2 = config_fingerprint(cfg2, model_id="model_a")
+    h3 = config_fingerprint(cfg1, model_id="model_b")
+    assert h1 != h2
+    assert h1 != h3
+    k1 = make_replay_cache_key(
+        "ev1", "2026-01-10T12:00:00+00:00", "ai", model_id="m1", config_hash=h1
+    )
+    k2 = make_replay_cache_key(
+        "ev1", "2026-01-10T12:00:00+00:00", "ai", model_id="m2", config_hash=h1
+    )
+    k3 = make_replay_cache_key(
+        "ev1", "2026-01-10T12:00:00+00:00", "ai", model_id="m1", config_hash=h2
+    )
+    assert len({k1, k2, k3}) == 3

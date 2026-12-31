@@ -109,7 +109,53 @@ pytest -p no:cacheprovider tests/unit/test_news_trading/test_ai_backtest.py test
 # Run standalone backtest & retrospective AI replay
 python scripts/run_news_ai_backtest.py `
   --news-db <path-to-news_trading.sqlite3> `
-  --output-dir .nexustrade/news_ai_backtest `
-  --max-ai-events 12 `
+  --output-dir .nexustrade/news_ai_backtest_v2 `
+  --max-ai-events 18 `
   --cooldown-days 3
 ```
+
+## 6. Corrected-Run Pass (`v2_exchange_local_multicategory`)
+
+The first-run baseline above is preserved unchanged. This separate v2 pass fixes:
+- **Exchange-local daily bar dates & true session UTC open/close timestamps:**
+  - `exchange_local_date_of_bar()` recovers `Asia/Kolkata` / `America/New_York` trading dates even
+    when a tz-aware bar's UTC timestamp falls on the previous calendar day
+    (e.g., `2026-12-30T18:30:00+00:00` → `2026-12-31` for NSE).
+  - `fetch_daily_bars_for_symbols()` stores true exchange session close UTC
+    (`15:30 IST = 10:00 UTC` for NSE, DST-aware `16:00 ET` for US).
+  - **Did the NSE date issue affect v1 results?** **No calendar-date shift occurred**
+    (`entry_date_diffs = 0` across 310 trades; v1 `-$15,328.30` vs v2 `-$15,328.33`,
+    `diff = $0.00` reconciliation on both) because `yf.download()` returns naive local dates;
+    all `310` entry timestamps are now corrected from `00:00:00Z` to true exchange close UTC
+    (e.g., `LT.NS`: `2022-05-13T10:00:00+00:00`).
+- **Expanded AI event coverage:** `1/9` categories (`earnings`, 12 events) → **`9/9` categories**
+  (`18` events sampled across `1,027` eligible events with mapped symbols):
+
+| Category | Eligible | Replayed | ENTER_NOW | WAIT | Abstained | Untestable | Malformed JSON | Timeout |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `central_bank` | 205 | 3 | 0 | 0 | 0 | 3 | 0 | 3 |
+| `commodity_gold` | 31 | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `corporate_action` | 5 | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `earnings` | 498 | 2 | 0 | 0 | 1 | 1 | 0 | 1 |
+| `general_market` | 174 | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `geopolitics` | 27 | 2 | 0 | 0 | 0 | 2 | 0 | 2 |
+| `guidance` | 52 | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `macro_inflation` | 34 | 2 | 0 | 0 | 1 | 1 | 1 | 1 |
+| `regulatory` | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 1 |
+| **Total** | **1,027** | **18** | **0** | **0** | **10** | **8** | **1** | **8** |
+
+- **Replay auditability & cache isolation:** Added `exchange_local_event_date`,
+  `latest_visible_bar_date`, `config_hash`, `ai_response_status`, per-role
+  `committee_agent_statuses`, `earliest_eligible_entry_at`, `actual_entry_at`, and
+  `actual_exit_at`. Upgraded cache keys to include `prompt_version` (`nt_causal_replay_v2`),
+  `model_id`, and `config_hash` so stale decisions are never silently reused.
+- **Offline 4-agent committee validation (`tests/integration/test_news_ai_backtest_e2e.py`):**
+  Verified all 4 roles invoked (`fundamental_value`, `technical_analysis`, `momentum_trend`,
+  `risk_challenge`), single-agent timeout recovery (3/4 valid), multi-agent failure fail-closed,
+  conflicting verdict rejection, and committee latency included in `earliest_eligible_entry_at`.
+- **v2 Validation results:** `11 passed in 4.15s` (new unit + E2E integration),
+  `51 passed in 30.74s` (full News Trading unit suite), Ruff `All checks passed!`,
+  Mypy `Success: no issues found in 199 source files`.
+- **Remote CI:** `gh` CLI remains unauthenticated in this session, so remote GitHub Actions
+  status cannot be read directly.
+
