@@ -424,6 +424,8 @@ class PendingAnalysisItem(BaseModel):
     priority: float = Field(default=0.0, ge=0.0, le=1.0)
     attempts: int = 0
     max_attempts: int = 3
+    worker_id: str | None = None
+    claimed_at: datetime | None = None
     next_retry_at: datetime | None = None
     last_error: str | None = None
     last_provider: str | None = None

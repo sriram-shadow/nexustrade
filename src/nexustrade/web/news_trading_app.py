@@ -47,6 +47,11 @@ st.caption(
 events = store.load_events(limit=1000)
 reactions = store.load_reactions()
 assessments = store.load_ai_assessments()
+theses = store.load_event_theses(limit=200)
+committee_reviews = store.load_committee_reviews(limit=200)
+queue_items = store.load_queue_items(limit=200)
+forecast_evals = store.load_forecast_evals(limit=200)
+reliability = store.load_source_reliability()
 ai_audit = store.load_ai_audit(limit=200)
 health = store.load_data_health()
 bt_runs = store.load_backtest_runs()
@@ -251,6 +256,100 @@ elif section == "Event analysis":
         st.caption("No event reactions computed yet.")
 
 elif section == "AI intelligence":
+    with st.container(border=True):
+        st.subheader("Structured event theses (v2)")
+        if theses:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Thesis": t.thesis_id,
+                            "Event": t.event_id,
+                            "Symbol": t.symbol or "—",
+                            "Tier": t.tier_used,
+                            "Model": t.model_used,
+                            "Entry": t.entry_recommendation,
+                            "Direction": t.direction_decision,
+                            "Conf": t.confidence,
+                            "Uncert": t.uncertainty,
+                            "Priced-in": t.already_priced_in_prob,
+                            "Explanation": t.causal_explanation[:120],
+                        }
+                        for t in theses
+                    ]
+                ),
+                hide_index=True,
+                alt="Structured intelligent event theses with entry timing and uncertainty",
+            )
+        else:
+            st.caption("No structured EventTradeThesis records generated yet.")
+
+    with st.container(border=True):
+        st.subheader("Four-AI committee reviews")
+        if committee_reviews:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Review": r.review_id,
+                            "Thesis": r.thesis_id,
+                            "Symbol": r.symbol,
+                            "Verdict": r.verdict,
+                            "Gate": r.recommendation,
+                            "Conf": r.confidence,
+                            "Valid/Failed": f"{r.valid_agents}/{r.failed_agents}",
+                            "Disagreements": "; ".join(r.disagreements) or "—",
+                        }
+                        for r in committee_reviews
+                    ]
+                ),
+                hide_index=True,
+                alt="Four-AI committee challenge reviews and recommendations",
+            )
+        else:
+            st.caption("No Four-AI committee reviews recorded yet.")
+
+    with st.container(border=True):
+        st.subheader(f"Analysis queue ({len(queue_items)}) & forecast evaluation ({len(forecast_evals)})")
+        if queue_items:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Queue ID": q.queue_id,
+                            "Event": q.event_id,
+                            "Status": q.status,
+                            "Priority": q.priority,
+                            "Attempts": f"{q.attempts}/{q.max_attempts}",
+                            "Worker": q.worker_id or "—",
+                            "Last error": q.last_error or "—",
+                        }
+                        for q in queue_items[:100]
+                    ]
+                ),
+                hide_index=True,
+                alt="Non-blocking pending-analysis queue state",
+            )
+        if forecast_evals:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Eval": f.eval_id,
+                            "Symbol": f.symbol,
+                            "Bucket": f.outcome_bucket,
+                            "Pred Dir": f.predicted_direction,
+                            "Correct": f.direction_correct,
+                            "Brier": f.brier_score,
+                            "Abn 5d (%)": f.realized_abnormal_5d_pct,
+                        }
+                        for f in forecast_evals[:100]
+                    ]
+                ),
+                hide_index=True,
+                alt="Post-event forecast evaluation and Brier scores",
+            )
+
     if assessments:
         adf = pd.DataFrame(
             [
@@ -392,7 +491,8 @@ elif section == "Paper trading & approvals":
                         {
                             "Order": o.order_id,
                             "Event": o.event_id,
-                            "Assessment": o.assessment_id,
+                            "Thesis": o.thesis_id or "—",
+                            "Committee": o.committee_review_id or "—",
                             "Symbol": o.symbol,
                             "Intent": o.intent,
                             "Qty": o.qty,
@@ -494,6 +594,27 @@ elif section == "Data health & controls":
             )
         else:
             st.caption("No ingestion health reports recorded yet.")
+        if reliability:
+            st.subheader("Source reliability telemetry")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Source": r.source_name,
+                            "Score": r.reliability_score,
+                            "Runs (ok/deg/un)": (
+                                f"{r.ok_runs}/{r.degraded_runs}/{r.unavailable_runs}"
+                            ),
+                            "Fetched": r.total_fetched,
+                            "Inserted": r.total_inserted,
+                            "Missing TS": r.total_missing_ts,
+                        }
+                        for r in reliability
+                    ]
+                ),
+                hide_index=True,
+                alt="Rolling provider reliability telemetry",
+            )
 
     with st.container(border=True):
         st.subheader("Supervised paper-trading controls")

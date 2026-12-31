@@ -139,11 +139,19 @@ class MarketContextBuilder:
         missing: list[str] = []
 
         bars = self._bars.get(sym, [])
-        prior_bars = [b for b in bars if b.timestamp.date() < local_d]
-        if not after_close and not include_reaction_bar:
-            prior_bars = [b for b in bars if b.timestamp.date() < local_d]
-        elif after_close and not include_reaction_bar:
-            prior_bars = [b for b in bars if b.timestamp.date() <= local_d]
+        # Strictly honour ``as_of`` cutoff across ALL bar lookups (zero future leakage!).
+        cutoff_date = cutoff.date()
+        effective_day = min(local_d, cutoff_date)
+        prior_bars = [
+            b
+            for b in bars
+            if _ensure_utc(b.timestamp) <= cutoff
+            and (
+                b.timestamp.date() <= effective_day
+                if (after_close and local_d <= cutoff_date)
+                else b.timestamp.date() < effective_day
+            )
+        ]
 
         pre_close = prior_bars[-1].close if prior_bars else None
         pre_drift = (
@@ -173,22 +181,31 @@ class MarketContextBuilder:
                 if (after_close and bd > local_d) or (not after_close and bd >= local_d):
                     first_tradable_session = bd.isoformat()
                     reaction_start_utc = _ensure_utc(b.timestamp).isoformat()
-                    if _ensure_utc(b.timestamp) <= cutoff:
-                        price = b.close
-                        vol = b.volume
+                    bar_utc = _ensure_utc(b.timestamp)
+                    if bar_utc <= cutoff:
                         if pre_close:
                             gap_pct = _pct(b.open, pre_close)
-                        intraday_chg = _pct(b.close, b.open)
-                        if prior_bars:
-                            avg_v = sum(x.volume for x in prior_bars[-20:]) / min(
-                                len(prior_bars), 20
-                            )
-                            rel_vol = round(b.volume / avg_v, 3) if avg_v > 0 else None
-                        if b.close > 0:
-                            # Conservative Corwin-Schultz/range-scaled liquidity proxy
-                            spread_bps = round(
-                                max(1.0, ((b.high - b.low) / b.close) * 100.0 * 0.5), 2
-                            )
+                        # Do NOT leak daily EOD close/high/low before exchange session close!
+                        _c_phase, c_local_d, c_after_close = classify_market_session(
+                            cutoff, event.primary_market
+                        )
+                        session_complete = c_local_d > bd or (c_local_d == bd and c_after_close)
+                        if session_complete:
+                            price = b.close
+                            vol = b.volume
+                            intraday_chg = _pct(b.close, b.open)
+                            if prior_bars:
+                                avg_v = sum(x.volume for x in prior_bars[-20:]) / min(
+                                    len(prior_bars), 20
+                                )
+                                rel_vol = round(b.volume / avg_v, 3) if avg_v > 0 else None
+                            if b.close > 0:
+                                spread_bps = round(
+                                    max(1.0, ((b.high - b.low) / b.close) * 100.0 * 0.5), 2
+                                )
+                        else:
+                            price = b.open
+                            missing.append("incomplete_daily_bar_eod_withheld")
                     break
         else:
             missing.append("post_event_reaction_bar")
@@ -223,7 +240,11 @@ class MarketContextBuilder:
 
         # Benchmark, sector ETF & cross-asset strictly pre-event moves
         def _prior_ret(target_sym: str, lookback: int) -> float | None:
-            tb = [b for b in self._bars.get(target_sym, []) if b.timestamp.date() < local_d]
+            tb = [
+                b
+                for b in self._bars.get(target_sym, [])
+                if _ensure_utc(b.timestamp) <= cutoff and b.timestamp.date() < effective_day
+            ]
             if len(tb) <= lookback:
                 return None
             r = _pct(tb[-1].close, tb[-(lookback + 1)].close)

@@ -12,6 +12,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import httpx
 import pandas as pd
@@ -90,14 +91,35 @@ def assess_eps_surprise_quality(
     return surp, "valid", True, None
 
 
-def classify_google_rss_timestamp(pub_dt: datetime) -> tuple[TimestampQuality, TimestampPrecision]:
-    """Identify synthetic PST/PDT midnight date-only pubDates (07:00/08:00 UTC).
+_IST = ZoneInfo("Asia/Kolkata")
+_NY = ZoneInfo("America/New_York")
+_LA = ZoneInfo("America/Los_Angeles")
 
-    Preserves the raw timestamp verbatim while preventing date-only RSS rows
-    from being mistaken for minute-accurate intraday release times.
+
+def _parse_exchange_local_to_utc(dt: datetime, local_tz: ZoneInfo) -> datetime:
+    """Interpret naive exchange timestamps in ``local_tz`` and convert to UTC.
+
+    Already timezone-aware datetimes are converted via ``astimezone(UTC)`` without
+    overwriting their original offset.
+    """
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return dt.replace(tzinfo=local_tz).astimezone(UTC)
+    return dt.astimezone(UTC)
+
+
+def classify_google_rss_timestamp(pub_dt: datetime) -> tuple[TimestampQuality, TimestampPrecision]:
+    """DST-aware Google News RSS timestamp precision check.
+
+    Converts ``pub_dt`` to ``America/Los_Angeles``. Only timestamps falling at
+    exact local Pacific midnight (``00:00:00`` — PDT ``07:00 UTC`` in summer,
+    PST ``08:00 UTC`` in winter) match the synthetic date-only pubDate pattern
+    and are conservatively flagged ``date_only_ambiguous`` / ``date_only``.
+    Winter ``07:00 UTC`` (23:00 PST) and summer ``08:00 UTC`` (01:00 PDT) are
+    preserved as ``rss_pubdate_utc`` / ``minute_exact``.
     """
     utc = _to_utc(pub_dt)
-    if utc.hour in (7, 8) and utc.minute == 0 and utc.second == 0:
+    local_la = utc.astimezone(_LA)
+    if local_la.hour == 0 and local_la.minute == 0 and local_la.second == 0:
         return "date_only_ambiguous", "date_only"
     return "rss_pubdate_utc", "minute_exact"
 
@@ -220,7 +242,9 @@ class YahooEarningsAdapter:
                     continue
                 for ts, row in df.iterrows():
                     raw_ts = str(ts)
-                    pub = _to_utc(ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts)
+                    ts_dt = ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else ts
+                    ex_tz = _IST if sym.upper().endswith((".NS", ".BO")) else _NY
+                    pub = _parse_exchange_local_to_utc(ts_dt, ex_tz)
                     if pub >= now:
                         continue
                     rep_raw = row.get("Reported EPS")
@@ -586,7 +610,9 @@ class NSEAnnouncementsAdapter:
                 if not sym_raw or not (desc or att) or not dt_raw:
                     continue
                 try:
-                    pub_dt = datetime.strptime(dt_raw, "%d-%b-%Y %H:%M:%S").replace(tzinfo=UTC)
+                    naive_dt = datetime.strptime(dt_raw, "%d-%b-%Y %H:%M:%S")
+                    # NSE an_dt is Indian exchange local time (Asia/Kolkata, IST).
+                    pub_dt = _parse_exchange_local_to_utc(naive_dt, _IST)
                 except ValueError:
                     continue
                 sym = f"{sym_raw}.NS"
@@ -668,7 +694,9 @@ class BSEAnnouncementsAdapter:
                 if not headline or not dt_raw:
                     continue
                 try:
-                    pub_dt = _to_utc(datetime.fromisoformat(dt_raw.replace("Z", "+00:00")))
+                    parsed_dt = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+                    # BSE NEWS_DT naive ISO timestamps are Asia/Kolkata (IST); aware kept intact.
+                    pub_dt = _parse_exchange_local_to_utc(parsed_dt, _IST)
                 except ValueError:
                     continue
                 events.append(
@@ -770,9 +798,10 @@ class SECEdgarAdapter:
                             continue
                         try:
                             if acc_dt_raw:
-                                pub_dt = _to_utc(
-                                    datetime.fromisoformat(acc_dt_raw.replace("Z", "+00:00"))
+                                parsed_acc = datetime.fromisoformat(
+                                    acc_dt_raw.replace("Z", "+00:00")
                                 )
+                                pub_dt = _parse_exchange_local_to_utc(parsed_acc, _NY)
                                 prec: TimestampPrecision = "minute_exact"
                             else:
                                 pub_dt = datetime.fromisoformat(f_date).replace(tzinfo=UTC)

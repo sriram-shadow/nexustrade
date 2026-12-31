@@ -6,9 +6,10 @@ import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from nexustrade.news_trading.models import (
     AIEventAssessment,
@@ -31,7 +32,8 @@ from nexustrade.news_trading.models import (
     SourceReliabilityRecord,
 )
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
+_LA_TZ = ZoneInfo("America/Los_Angeles")
 
 
 class NewsTradingStore:
@@ -198,6 +200,12 @@ class NewsTradingStore:
     def _apply_migrations(self) -> None:
         now_iso = datetime.now(UTC).isoformat()
         if self.schema_version() < 2:
+            self._apply_migration_v2(now_iso)
+        if self.schema_version() < 3:
+            self._apply_migration_v3(now_iso)
+
+    def _apply_migration_v2(self, now_iso: str) -> None:
+        if True:
             with self.transaction() as conn:
                 cur_v = conn.execute("SELECT MAX(version) FROM nt_schema_migrations").fetchone()
                 if cur_v and cur_v[0] is not None and int(cur_v[0]) >= 2:
@@ -340,8 +348,59 @@ class NewsTradingStore:
                     INSERT INTO nt_schema_migrations (version, applied_at, description)
                     VALUES (?, ?, ?)
                     """,
-                    (LATEST_SCHEMA_VERSION, now_iso, desc),
+                    (2, now_iso, desc),
                 )
+
+    def _apply_migration_v3(self, now_iso: str) -> None:
+        """Validate Google News RSS precision using DST-aware America/Los_Angeles midnight."""
+        with self.transaction() as conn:
+            cur_v = conn.execute("SELECT MAX(version) FROM nt_schema_migrations").fetchone()
+            if cur_v and cur_v[0] is not None and int(cur_v[0]) >= 3:
+                return
+            rows = conn.execute(
+                "SELECT event_id, published_at, payload_json FROM nt_events "
+                "WHERE source_name = 'google_news_rss'"
+            ).fetchall()
+            restored_exact = 0
+            confirmed_date_only = 0
+            for eid, pub_iso, pj in rows:
+                data = json.loads(pj)
+                if not data.get("raw_published_at"):
+                    data["raw_published_at"] = pub_iso
+                try:
+                    dt = datetime.fromisoformat(str(pub_iso).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=UTC)
+                    local_la = dt.astimezone(_LA_TZ)
+                except ValueError:
+                    continue
+                is_la_midnight = (
+                    local_la.hour == 0 and local_la.minute == 0 and local_la.second == 0
+                )
+                if is_la_midnight:
+                    data["timestamp_precision"] = "date_only"
+                    data["timestamp_quality"] = "date_only_ambiguous"
+                    confirmed_date_only += 1
+                elif data.get("timestamp_precision") == "date_only":
+                    data["timestamp_precision"] = "minute_exact"
+                    data["timestamp_quality"] = "rss_pubdate_utc"
+                    restored_exact += 1
+                conn.execute(
+                    "UPDATE nt_events SET payload_json = ? WHERE event_id = ?",
+                    (json.dumps(data), eid),
+                )
+            desc = (
+                "Schema v3: DST-aware America/Los_Angeles 00:00:00 validation for Google News RSS "
+                f"(date_only={confirmed_date_only}, restored_exact={restored_exact}); "
+                "raw timestamps preserved verbatim."
+            )
+            conn.execute(
+                """
+                INSERT INTO nt_schema_migrations (version, applied_at, description)
+                VALUES (?, ?, ?)
+                """,
+                (LATEST_SCHEMA_VERSION, now_iso, desc),
+            )
 
     def migration_history(self) -> list[dict[str, object]]:
         conn = self._connect()
@@ -636,6 +695,142 @@ class NewsTradingStore:
             return [PendingAnalysisItem.model_validate_json(r[0]) for r in rows]
         finally:
             conn.close()
+
+    def recover_stale_in_progress(
+        self,
+        *,
+        stale_after_seconds: float = 300.0,
+        now_utc: datetime | None = None,
+    ) -> dict[str, int]:
+        """Safely recover queue items stranded ``in_progress`` after a crash.
+
+        - If a completed non-error thesis already exists for ``event_id``, marks
+          the queue row ``completed`` (preventing duplicate AI analysis).
+        - Otherwise requeues as ``deferred_cooldown`` if attempts remain, or
+          ``failed`` when exhausted, preserving ``attempts`` and audit error notes.
+        """
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        cutoff_iso = (now - timedelta(seconds=max(0.0, stale_after_seconds))).isoformat()
+        stats = {"recovered_to_deferred": 0, "marked_completed": 0, "marked_failed": 0}
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT queue_id, event_id, payload_json FROM nt_analysis_queue
+                WHERE status = 'in_progress' AND updated_at <= ?
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+            for qid, eid, pj in rows:
+                item = PendingAnalysisItem.model_validate_json(pj)
+                existing_th = conn.execute(
+                    "SELECT payload_json FROM nt_event_theses "
+                    "WHERE event_id = ? ORDER BY decision_timestamp DESC LIMIT 1",
+                    (eid,),
+                ).fetchone()
+                has_done = False
+                if existing_th is not None:
+                    try:
+                        th_data = json.loads(existing_th[0])
+                        has_done = (
+                            th_data.get("error") is None
+                            and th_data.get("tier_used") != "tier0_triage"
+                        )
+                    except (ValueError, TypeError):
+                        has_done = False
+                if has_done:
+                    upd: dict[str, Any] = {
+                        "status": "completed",
+                        "worker_id": None,
+                        "claimed_at": None,
+                        "next_retry_at": None,
+                        "updated_at": now,
+                        "last_error": "recovered_stale_in_progress: completed thesis found",
+                    }
+                    stats["marked_completed"] += 1
+                elif item.attempts < item.max_attempts:
+                    upd = {
+                        "status": "deferred_cooldown",
+                        "worker_id": None,
+                        "claimed_at": None,
+                        "next_retry_at": now,
+                        "updated_at": now,
+                        "last_error": (
+                            f"recovered_stale_in_progress (prev_worker={item.worker_id})"
+                        ),
+                    }
+                    stats["recovered_to_deferred"] += 1
+                else:
+                    upd = {
+                        "status": "failed",
+                        "worker_id": None,
+                        "claimed_at": None,
+                        "next_retry_at": None,
+                        "updated_at": now,
+                        "last_error": "recovered_stale_in_progress: max_attempts exhausted",
+                    }
+                    stats["marked_failed"] += 1
+                new_item = item.model_copy(update=upd)
+                conn.execute(
+                    """
+                    UPDATE nt_analysis_queue
+                    SET status = ?, next_retry_at = ?, updated_at = ?, payload_json = ?
+                    WHERE queue_id = ? AND status = 'in_progress'
+                    """,
+                    (
+                        new_item.status,
+                        new_item.next_retry_at.isoformat() if new_item.next_retry_at else None,
+                        new_item.updated_at.isoformat(),
+                        new_item.model_dump_json(),
+                        qid,
+                    ),
+                )
+        return stats
+
+    def claim_next_due_item(
+        self,
+        worker_id: str,
+        *,
+        now_utc: datetime | None = None,
+        stale_after_seconds: float | None = 300.0,
+    ) -> PendingAnalysisItem | None:
+        """Atomically claim one due queue item so concurrent workers never collide."""
+        now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        if stale_after_seconds is not None:
+            self.recover_stale_in_progress(stale_after_seconds=stale_after_seconds, now_utc=now)
+        now_iso = now.isoformat()
+        with self.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT queue_id, payload_json FROM nt_analysis_queue
+                WHERE status IN ('pending_analysis', 'deferred_cooldown')
+                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                ORDER BY priority DESC, updated_at ASC
+                LIMIT 1
+                """,
+                (now_iso,),
+            ).fetchone()
+            if row is None:
+                return None
+            qid, pj = row
+            item = PendingAnalysisItem.model_validate_json(pj)
+            claimed = item.model_copy(
+                update={
+                    "status": "in_progress",
+                    "attempts": item.attempts + 1,
+                    "worker_id": worker_id,
+                    "claimed_at": now,
+                    "updated_at": now,
+                }
+            )
+            cur = conn.execute(
+                """
+                UPDATE nt_analysis_queue
+                SET status = 'in_progress', updated_at = ?, payload_json = ?
+                WHERE queue_id = ? AND status IN ('pending_analysis', 'deferred_cooldown')
+                """,
+                (now_iso, claimed.model_dump_json(), qid),
+            )
+            return claimed if cur.rowcount == 1 else None
 
     def load_queue_items(self, limit: int = 200) -> list[PendingAnalysisItem]:
         conn = self._connect()

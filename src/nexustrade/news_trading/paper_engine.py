@@ -192,12 +192,22 @@ class NewsPaperTradingEngine:
         """
         if thesis.entry_recommendation == "ABSTAIN" or thesis.direction_decision == "abstain":
             raise ValueError("Cannot propose trade order for an ABSTAIN thesis.")
+        if not thesis.valid_for_evaluation:
+            raise ValueError("Cannot propose trade order from an invalidated thesis.")
+        if committee_review.event_id != event.event_id:
+            raise ValueError("committee_review.event_id does not match event.event_id.")
+        if thesis.event_id != event.event_id:
+            raise ValueError("thesis.event_id does not match event.event_id.")
         if committee_review.thesis_id != thesis.thesis_id:
             raise ValueError("committee_review.thesis_id does not match thesis.thesis_id.")
         if committee_review.recommendation != "APPROVE_FOR_MANUAL_REVIEW":
             raise PermissionError(
                 f"Committee review recommendation is {committee_review.recommendation!r}; "
                 "must be APPROVE_FOR_MANUAL_REVIEW."
+            )
+        if committee_review.valid_agents < 2:
+            raise PermissionError(
+                f"Committee quorum insufficient (valid_agents={committee_review.valid_agents} < 2)."
             )
         sym = thesis.symbol or event.primary_symbol
         if not sym:
@@ -321,91 +331,13 @@ class NewsPaperTradingEngine:
         take_profit_pct: float = 0.08,
         min_confidence: float = 0.50,
     ) -> NewsPaperOrderRecord:
-        """Legacy helper preserved for backward compatibility with existing tests."""
-        now = _utc_now()
-        if assessment.direction_decision == "abstain":
-            raise ValueError("Cannot propose trade order for an abstained assessment.")
-        if not event.primary_symbol:
-            raise ValueError("Event has no mapped primary symbol.")
-        if (
-            not math.isfinite(qty)
-            or qty <= 0
-            or not math.isfinite(reference_price)
-            or reference_price <= 0
-        ):
-            raise ValueError("qty and reference_price must be positive and finite.")
-
-        st = self.state
-        side = "buy" if assessment.direction_decision == "long" else "sell"
-        intent = "enter_long" if assessment.direction_decision == "long" else "enter_short"
-        sl_px = (
-            reference_price * (1.0 - stop_loss_pct)
-            if intent == "enter_long"
-            else reference_price * (1.0 + stop_loss_pct)
+        """Blocked legacy bypass — structured thesis + committee review are mandatory."""
+        del event, assessment, qty, reference_price, stop_loss_pct, take_profit_pct, min_confidence
+        raise PermissionError(
+            "Direct paper proposals from legacy AIEventAssessment are disabled. "
+            "Use propose_from_thesis_and_review() with a valid EventTradeThesis and "
+            "an APPROVE_FOR_MANUAL_REVIEW committee review."
         )
-        tp_px = (
-            reference_price * (1.0 + take_profit_pct)
-            if intent == "enter_long"
-            else reference_price * (1.0 - take_profit_pct)
-        )
-        order = NewsPaperOrderRecord(
-            order_id=_new_id("nord"),
-            event_id=event.event_id,
-            assessment_id=assessment.assessment_id,
-            symbol=event.primary_symbol,
-            market=event.primary_market.value,
-            side=side,  # type: ignore[arg-type]
-            intent=intent,  # type: ignore[arg-type]
-            qty=qty,
-            reference_price=reference_price,
-            stop_loss=round(sl_px, 4),
-            take_profit=round(tp_px, 4),
-            reason=assessment.explanation,
-            confidence=assessment.confidence,
-            status=NewsPaperOrderStatus.PENDING_APPROVAL,
-            event_published_at=_ensure_utc(event.published_at),
-            proposed_at=now,
-        )
-
-        reject_reason: str | None = None
-        if st.kill_switch_active:
-            reject_reason = "kill_switch_active"
-        elif st.paused:
-            reject_reason = "paper_account_paused"
-        elif assessment.confidence < min_confidence:
-            reject_reason = (
-                f"confidence_below_threshold ({assessment.confidence:.2f} < {min_confidence:.2f})"
-            )
-        elif qty * reference_price > st.free_cash * 0.90:
-            reject_reason = "insufficient_free_cash_buffer"
-
-        with self._store.transaction() as conn:
-            if reject_reason is not None:
-                order.status = NewsPaperOrderStatus.REJECTED
-                order.rejection_reason = reject_reason
-            self._store.save_paper_order(conn, order)
-            self._store.save_paper_audit(
-                conn,
-                NewsPaperAuditEvent(
-                    audit_id=_new_id("naud"),
-                    timestamp=now,
-                    event_type="proposal_rejected" if reject_reason else "proposal_created",
-                    event_id=event.event_id,
-                    assessment_id=assessment.assessment_id,
-                    order_id=order.order_id,
-                    symbol=order.symbol,
-                    severity="warning" if reject_reason else "info",
-                    message=(
-                        f"Proposal {order.order_id} ({intent} {qty:g} {order.symbol}) "
-                        + (
-                            f"rejected: {reject_reason}"
-                            if reject_reason
-                            else "awaiting manual approval."
-                        )
-                    ),
-                ),
-            )
-        return order
 
     def _find_order(self, order_id: str) -> NewsPaperOrderRecord:
         for order in self._store.load_paper_orders():

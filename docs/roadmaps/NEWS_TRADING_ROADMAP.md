@@ -1,6 +1,6 @@
 # NexusTrade News Trading — Architecture & Operations Roadmap
 
-> **Branch:** `feat/news-trading-system` (isolated from `main` and V2.3)  
+> **Branch:** `feat/news-trading-system` (isolated from `main` and V2.3)
 > **Safety status:** Paper-only · Manual approval mandatory · Live execution disabled · Account initialized paused
 
 ---

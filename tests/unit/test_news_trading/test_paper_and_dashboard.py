@@ -10,7 +10,9 @@ from streamlit.testing.v1 import AppTest
 
 from nexustrade.news_trading.models import (
     AIEventAssessment,
+    CommitteeReviewRecord,
     EventCategory,
+    EventTradeThesis,
     MarketType,
     NewsEventRecord,
     NewsPaperOrderStatus,
@@ -23,7 +25,9 @@ APP_PATH = str(
 )
 
 
-def _sample_ev_and_ai() -> tuple[NewsEventRecord, AIEventAssessment]:
+def _sample_ev_thesis_review() -> tuple[
+    NewsEventRecord, EventTradeThesis, CommitteeReviewRecord, AIEventAssessment
+]:
     t0 = datetime(2026, 4, 1, 14, 0, tzinfo=UTC)
     ev = NewsEventRecord(
         event_id="evt_demo_1",
@@ -42,7 +46,44 @@ def _sample_ev_and_ai() -> tuple[NewsEventRecord, AIEventAssessment]:
         affected_symbols=["TCS.NS"],
         numeric_surprise_pct=9.2,
     )
-    ai = AIEventAssessment(
+    thesis = EventTradeThesis(
+        thesis_id="th_demo_1",
+        event_id=ev.event_id,
+        symbol="TCS.NS",
+        affected_instruments=["TCS.NS"],
+        category=EventCategory.EARNINGS,
+        event_facts=["Reported EPS above estimate"],
+        causal_explanation="Strong margin expansion supporting forward earnings.",
+        directional_assessment="bullish",
+        direction_decision="long",
+        confidence=0.74,
+        uncertainty=0.26,
+        entry_recommendation="WAIT_FOR_CONFIRMATION",
+        invalidation_conditions=["Close below 3800"],
+        stop_loss_price=3800.0,
+        take_profit_price=4350.0,
+        supporting_evidence=["Historical analogues show positive drift"],
+        decision_timestamp=t0,
+        evidence_snapshot_hash="snap1234",
+        tier_used="deep_llm",
+        model_used="openai/gpt-oss-120b",
+        provider_used="openai",
+    )
+    review = CommitteeReviewRecord(
+        review_id="crev_demo_1",
+        event_id=ev.event_id,
+        thesis_id=thesis.thesis_id,
+        symbol="TCS.NS",
+        verdict="BUY",
+        recommendation="APPROVE_FOR_MANUAL_REVIEW",
+        confidence=0.72,
+        consensus_ratio=0.75,
+        valid_agents=3,
+        failed_agents=1,
+        summary="Committee cleared thesis for manual review.",
+        reviewed_at=t0,
+    )
+    legacy_ai = AIEventAssessment(
         assessment_id="ai_demo_1",
         event_id=ev.event_id,
         symbol="TCS.NS",
@@ -54,21 +95,23 @@ def _sample_ev_and_ai() -> tuple[NewsEventRecord, AIEventAssessment]:
         impact_magnitude="medium",
         direction_decision="long",
         confidence=0.74,
-        explanation="Positive earnings surprise above 2% threshold.",
+        explanation="Legacy rule assessment (must NOT bypass thesis/committee gate).",
         tier_used="fast_rule",
         model_used="deterministic_rule_v1",
         created_at=t0,
     )
-    return ev, ai
+    return ev, thesis, review, legacy_ai
 
 
 def test_supervised_paper_lineage_manual_approval_and_kill_switch(tmp_path: Path) -> None:
     db = tmp_path / "news_paper.sqlite3"
     store = NewsTradingStore(db)
     paper = NewsPaperTradingEngine(store)
-    ev, ai = _sample_ev_and_ai()
+    ev, thesis, review, legacy_ai = _sample_ev_thesis_review()
     store.insert_event_if_new(ev)
-    store.save_ai_assessment(ai)
+    store.save_event_thesis(thesis)
+    store.save_committee_review(review)
+    store.save_ai_assessment(legacy_ai)
 
     # Starts paused by default; safety invariants locked.
     assert paper.state.paused is True
@@ -76,11 +119,18 @@ def test_supervised_paper_lineage_manual_approval_and_kill_switch(tmp_path: Path
     assert paper.state.manual_approval_required is True
     assert paper.state.live_execution_enabled is False
 
+    # Legacy assessment-only bypass MUST be blocked unconditionally!
+    with pytest.raises(PermissionError, match="legacy AIEventAssessment are disabled"):
+        paper.propose_from_assessment(ev, legacy_ai, qty=5, reference_price=4000.0)
+
     paper.resume(actor="tester", confirm=True)
-    order = paper.propose_from_assessment(ev, ai, qty=5, reference_price=4000.0)
+    order = paper.propose_from_thesis_and_review(ev, thesis, review, qty=3, reference_price=4000.0)
     assert order.status == NewsPaperOrderStatus.PENDING_APPROVAL
     assert order.event_id == ev.event_id
-    assert order.assessment_id == ai.assessment_id
+    assert order.thesis_id == thesis.thesis_id
+    assert order.committee_review_id == review.review_id
+    assert order.stop_loss == 3800.0
+    assert order.take_profit == 4350.0
 
     # Cannot fill before explicit manual approval!
     with pytest.raises(PermissionError, match="manual approval"):
@@ -94,17 +144,24 @@ def test_supervised_paper_lineage_manual_approval_and_kill_switch(tmp_path: Path
     )
     assert filled.status == NewsPaperOrderStatus.FILLED
     assert filled.tx_cost > 0
+    assert paper.reconcile_account()["ok"] is True
 
-    # Complete event -> assessment -> order -> fill lineage preserved after restart!
+    # Complete event -> thesis -> committee -> order -> fill lineage preserved after restart!
     restarted = NewsTradingStore(db)
     audit = restarted.load_paper_audit()
-    assert any(a.event_type == "proposal_created" and a.event_id == ev.event_id for a in audit)
+    assert any(
+        a.event_type == "thesis_proposal_created" and a.event_id == ev.event_id for a in audit
+    )
     assert any(a.event_type == "order_manually_approved" for a in audit)
     assert any(a.event_type == "simulated_paper_fill" for a in audit)
     assert len(restarted.load_paper_positions()) == 1
 
-    # Kill switch cancels pending order and blocks resume.
-    p2 = paper.propose_from_assessment(ev, ai, qty=1, reference_price=4020.0)
+    # Second distinct thesis cancelled cleanly by kill switch.
+    th2 = thesis.model_copy(update={"thesis_id": "th_demo_2"})
+    rev2 = review.model_copy(update={"review_id": "crev_demo_2", "thesis_id": "th_demo_2"})
+    store.save_event_thesis(th2)
+    store.save_committee_review(rev2)
+    p2 = paper.propose_from_thesis_and_review(ev, th2, rev2, qty=1, reference_price=4020.0)
     paper.activate_kill_switch("Manual test", actor="reviewer")
     assert next(o for o in restarted.load_paper_orders() if o.order_id == p2.order_id).status == (
         NewsPaperOrderStatus.CANCELLED
@@ -117,11 +174,13 @@ def test_news_dashboard_apptest_all_views(tmp_path: Path, monkeypatch: object) -
     db = tmp_path / "dash.sqlite3"
     store = NewsTradingStore(db)
     paper = NewsPaperTradingEngine(store)
-    ev, ai = _sample_ev_and_ai()
+    ev, thesis, review, legacy_ai = _sample_ev_thesis_review()
     store.insert_event_if_new(ev)
-    store.save_ai_assessment(ai)
+    store.save_event_thesis(thesis)
+    store.save_committee_review(review)
+    store.save_ai_assessment(legacy_ai)
     paper.resume(actor="test", confirm=True)
-    paper.propose_from_assessment(ev, ai, qty=2, reference_price=4000.0)
+    paper.propose_from_thesis_and_review(ev, thesis, review, qty=2, reference_price=4000.0)
 
     monkeypatch.setenv("NEXUSTRADE_NEWS_DB", str(db))  # type: ignore[attr-defined]
     at = AppTest.from_file(APP_PATH, default_timeout=20).run()

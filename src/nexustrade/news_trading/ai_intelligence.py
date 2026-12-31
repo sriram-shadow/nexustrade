@@ -639,22 +639,51 @@ class AINewsIntelligenceEngine:
         context_fn: Callable[[NewsEventRecord], MarketContextSnapshot | None] | None = None,
         max_items: int = 10,
         cooldown_backoff_seconds: float = 120.0,
+        worker_id: str | None = None,
+        stale_after_seconds: float = 300.0,
     ) -> dict[str, int]:
-        """Drain due items from nt_analysis_queue without blocking or retry storms."""
+        """Atomically claim & drain due queue items with crash recovery."""
         if self._store is None:
-            return {"processed": 0, "completed": 0, "abstained": 0, "deferred": 0, "failed": 0}
+            return {
+                "processed": 0,
+                "completed": 0,
+                "abstained": 0,
+                "deferred": 0,
+                "failed": 0,
+                "recovered_to_deferred": 0,
+                "marked_completed": 0,
+                "marked_failed": 0,
+            }
+        wid = worker_id or f"worker_{uuid.uuid4().hex[:8]}"
+        rec_stats = self._store.recover_stale_in_progress(stale_after_seconds=stale_after_seconds)
         events_by_id = {e.event_id: e for e in all_events}
-        due = self._store.load_due_queue_items(limit=max_items)
-        stats = {"processed": 0, "completed": 0, "abstained": 0, "deferred": 0, "failed": 0}
-        for item in due:
+        stats = {
+            "processed": 0,
+            "completed": 0,
+            "abstained": 0,
+            "deferred": 0,
+            "failed": 0,
+            **rec_stats,
+        }
+        for _ in range(max(0, max_items)):
+            item = self._store.claim_next_due_item(wid, stale_after_seconds=None)
+            if item is None:
+                break
             ev = events_by_id.get(item.event_id) or self._store.load_event_by_id(item.event_id)
             if ev is None:
+                self._store.update_queue_item(
+                    item.model_copy(
+                        update={
+                            "status": "failed",
+                            "worker_id": None,
+                            "claimed_at": None,
+                            "last_error": "event_not_found",
+                            "updated_at": datetime.now(UTC),
+                        }
+                    )
+                )
+                stats["failed"] += 1
                 continue
-            now = datetime.now(UTC)
-            item = item.model_copy(
-                update={"status": "in_progress", "attempts": item.attempts + 1, "updated_at": now}
-            )
-            self._store.update_queue_item(item)
             ctx = context_fn(ev) if context_fn is not None else None
             thesis, st = self.analyze_event_to_thesis(
                 ev, all_events, reactions_by_event=reactions_by_event, market_ctx=ctx
@@ -662,6 +691,8 @@ class AINewsIntelligenceEngine:
             stats["processed"] += 1
             upd: dict[str, Any] = {
                 "updated_at": datetime.now(UTC),
+                "worker_id": None,
+                "claimed_at": None,
                 "last_provider": thesis.provider_used,
                 "last_model": thesis.model_used,
                 "last_error": thesis.error,
