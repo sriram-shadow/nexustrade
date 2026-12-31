@@ -15,6 +15,7 @@ from nexustrade.committee.models import (
     CommitteeEvidencePacket,
     CommitteeVerdict,
 )
+from nexustrade.news_trading.market_context import BLOCKING_CONFIRMATION_STATES
 from nexustrade.news_trading.models import (
     CommitteeRecommendation,
     CommitteeReviewRecord,
@@ -164,12 +165,19 @@ class NewsCommitteeReviewer:
         return self._committee
 
     def should_review(self, thesis: EventTradeThesis) -> bool:
-        """Never invoke expensive 4-AI committee on ordinary headlines or ABSTAIN."""
-        return (
-            thesis.entry_recommendation in ("ENTER_NOW", "WAIT_FOR_CONFIRMATION")
-            and thesis.direction_decision in ("long", "short")
-            and bool(thesis.symbol)
-        )
+        """Review ONLY actionable ENTER_NOW theses (never WAIT_FOR_CONFIRMATION or ABSTAIN)."""
+        if thesis.entry_recommendation != "ENTER_NOW":
+            return False
+        if thesis.direction_decision not in ("long", "short") or not thesis.symbol:
+            return False
+        if not thesis.valid_for_evaluation:
+            return False
+        if (
+            thesis.market_context is not None
+            and thesis.market_context.confirmation_state in BLOCKING_CONFIRMATION_STATES
+        ):
+            return False
+        return True
 
     async def areview_thesis(
         self,
@@ -179,17 +187,46 @@ class NewsCommitteeReviewer:
         force: bool = False,
     ) -> CommitteeReviewRecord:
         now = datetime.now(UTC)
+        # Hard defense in depth: even force=True cannot override failed entry state.
+        if (
+            thesis.market_context is not None
+            and thesis.market_context.confirmation_state in BLOCKING_CONFIRMATION_STATES
+        ):
+            rec_blk = CommitteeReviewRecord(
+                review_id=_new_id("crev"),
+                event_id=event.event_id,
+                thesis_id=thesis.thesis_id,
+                evidence_snapshot_hash=thesis.evidence_snapshot_hash,
+                symbol=thesis.symbol or event.primary_symbol or "UNKNOWN",
+                verdict="HOLD",
+                recommendation="REJECT",
+                confidence=0.0,
+                consensus_ratio=0.0,
+                summary=(
+                    "Blocked by market confirmation state: "
+                    f"{thesis.market_context.confirmation_state!r}."
+                ),
+                reviewed_at=now,
+            )
+            if self._store is not None:
+                self._store.save_committee_review(rec_blk)
+            return rec_blk
+
         if not force and not self.should_review(thesis):
             rec = CommitteeReviewRecord(
                 review_id=_new_id("crev"),
                 event_id=event.event_id,
                 thesis_id=thesis.thesis_id,
+                evidence_snapshot_hash=thesis.evidence_snapshot_hash,
                 symbol=thesis.symbol or event.primary_symbol or "UNKNOWN",
                 verdict="ABSTAIN",
                 recommendation="ABSTAIN",
                 confidence=0.0,
                 consensus_ratio=0.0,
-                summary="Skipped expensive 4-AI committee: thesis is ABSTAIN or non-actionable.",
+                summary=(
+                    f"Skipped 4-AI committee: entry_recommendation={thesis.entry_recommendation!r} "
+                    "(only ENTER_NOW theses are eligible for committee review)."
+                ),
                 reviewed_at=now,
             )
             if self._store is not None:
@@ -221,6 +258,7 @@ class NewsCommitteeReviewer:
             review_id=_new_id("crev"),
             event_id=event.event_id,
             thesis_id=thesis.thesis_id,
+            evidence_snapshot_hash=thesis.evidence_snapshot_hash,
             symbol=packet.symbol,
             verdict=decision.verdict.value,
             recommendation=rec_action,

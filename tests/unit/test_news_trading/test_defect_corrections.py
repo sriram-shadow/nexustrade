@@ -417,7 +417,7 @@ def test_full_end_to_end_orchestrator_cycle(tmp_path: Path) -> None:
                         "expected_return_p50_pct": 2.5,
                         "expected_return_p90_pct": 6.0,
                         "expected_duration_days": 5,
-                        "entry_recommendation": "WAIT_FOR_CONFIRMATION",
+                        "entry_recommendation": "ENTER_NOW",
                         "invalidation_conditions": ["Below 95"],
                         "stop_loss_price": 95.0,
                         "take_profit_price": 110.0,
@@ -486,7 +486,9 @@ def test_full_end_to_end_orchestrator_cycle(tmp_path: Path) -> None:
     assert summary["sources"][1]["status"] == "ok"
     assert summary["reactions_updated"] == 4
     assert summary["queue"]["completed"] == 4
-    assert summary["committee"]["reviewed"] == 4
+    # Two synthetic events had non-blocking confirmation state and were reviewed;
+    # the remaining two were safely skipped by the confirmation gate.
+    assert summary["committee"]["reviewed"] == 2
     # Account stays paused by default -> proposals blocked safely!
     assert summary["proposals_created"] == 0
     assert summary["forecast_eval"]["completed"] == 4

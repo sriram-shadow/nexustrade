@@ -264,6 +264,8 @@ elif section == "AI intelligence":
                     [
                         {
                             "Thesis": t.thesis_id,
+                            "Ver": t.thesis_version,
+                            "Parent": t.parent_thesis_id or "—",
                             "Event": t.event_id,
                             "Symbol": t.symbol or "—",
                             "Tier": t.tier_used,
@@ -511,16 +513,29 @@ elif section == "Paper trading & approvals":
                 alt="Supervised news paper orders linked to events and assessments",
             )
             pending = [o for o in p_orders if o.status == NewsPaperOrderStatus.PENDING_APPROVAL]
+            thesis_by_id = {t.thesis_id: t for t in theses}
             for o in pending:
+                linked_th = thesis_by_id.get(o.thesis_id) if o.thesis_id else None
+                eligible_enter = (
+                    linked_th is not None
+                    and linked_th.entry_recommendation == "ENTER_NOW"
+                    and linked_th.valid_for_evaluation
+                )
                 c1, c2, c3 = st.columns([4, 1, 1], vertical_alignment="center")
                 with c1:
-                    st.text(f"{o.order_id} · {o.intent} {o.qty:g} {o.symbol} (conf={o.confidence:.2f})")
+                    badge = "ENTER_NOW" if eligible_enter else "BLOCKED (thesis gate)"
+                    st.text(
+                        f"{o.order_id} · {o.intent} {o.qty:g} {o.symbol} "
+                        f"(conf={o.confidence:.2f} · {badge})"
+                    )
                 with c2:
                     if st.button(
                         "Approve",
                         key=f"n_app_{o.order_id}",
                         width="stretch",
-                        disabled=p_state.paused or p_state.kill_switch_active,
+                        disabled=(
+                            p_state.paused or p_state.kill_switch_active or not eligible_enter
+                        ),
                     ):
                         paper.approve_order(o.order_id, approved_by="news_dashboard_operator")
                         st.rerun()

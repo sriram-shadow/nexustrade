@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -22,6 +25,8 @@ from nexustrade.news_trading.entities import (
     SECTOR_FOR_SYMBOL,
 )
 from nexustrade.news_trading.models import (
+    ConfirmationCheckResult,
+    EventTradeThesis,
     IntradayBarRecord,
     MarketConfirmationState,
     MarketContextSnapshot,
@@ -378,3 +383,256 @@ def capture_intraday_window(
             )
         )
     return store.save_intraday_bars(records)
+
+
+BLOCKING_CONFIRMATION_STATES: frozenset[MarketConfirmationState] = frozenset(
+    {"failed_gap", "fading_reaction", "already_priced_in", "conflicting_behaviour"}
+)
+
+
+def _fresh_snapshot_hash(
+    parent_thesis: EventTradeThesis,
+    market_ctx: MarketContextSnapshot,
+    checked_at: datetime,
+) -> str:
+    payload = {
+        "parent_thesis_id": parent_thesis.thesis_id,
+        "event_id": parent_thesis.event_id,
+        "checked_at": checked_at.isoformat(),
+        "market_ctx": market_ctx.model_dump(mode="json"),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[
+        :16
+    ]
+
+
+def evaluate_confirmation_transition(
+    event: NewsEventRecord,
+    parent_thesis: EventTradeThesis,
+    fresh_ctx: MarketContextSnapshot | None,
+    *,
+    now_utc: datetime | None = None,
+    max_context_age_seconds: float = 3600.0,
+    require_intraday: bool = False,
+    exhaustion_atr_mult: float = 2.5,
+) -> ConfirmationCheckResult:
+    """Evaluate whether a WAIT_FOR_CONFIRMATION thesis qualifies to transition.
+
+    NEVER mutates ``parent_thesis``. When confirmation passes or fails terminally,
+    returns a brand-new immutable ``EventTradeThesis`` (linked via ``parent_thesis_id``)
+    with fresh evidence snapshot and timestamp so a fresh committee review is required.
+    """
+    now = _ensure_utc(now_utc or datetime.now(UTC))
+    if parent_thesis.entry_recommendation != "WAIT_FOR_CONFIRMATION":
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="invalidated_abstain",
+            reasons=[
+                f"Thesis entry_recommendation is {parent_thesis.entry_recommendation!r}, "
+                "not WAIT_FOR_CONFIRMATION."
+            ],
+            evidence_snapshot_hash=parent_thesis.evidence_snapshot_hash,
+            checked_at=now,
+        )
+
+    if fresh_ctx is None or fresh_ctx.price is None or fresh_ctx.pre_event_close is None:
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="insufficient_data",
+            confirmation_state="insufficient_evidence",
+            reasons=["Missing fresh price or pre-event close context."],
+            evidence_snapshot_hash=parent_thesis.evidence_snapshot_hash,
+            checked_at=now,
+        )
+
+    snap_hash = _fresh_snapshot_hash(parent_thesis, fresh_ctx, now)
+    ctx_age_s = (now - _ensure_utc(fresh_ctx.as_of)).total_seconds()
+    if ctx_age_s > max_context_age_seconds:
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="stale_data",
+            confirmation_state=fresh_ctx.confirmation_state,
+            reasons=[
+                f"Market context is stale ({ctx_age_s:.0f}s > max {max_context_age_seconds:.0f}s)."
+            ],
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    if ctx_age_s < -60.0:
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="stale_data",
+            confirmation_state=fresh_ctx.confirmation_state,
+            reasons=["Market context timestamp is in the future relative to check time."],
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    # Never claim intraday confirmation from date_only events or daily-only bars
+    if require_intraday and (
+        event.timestamp_precision == "date_only" or fresh_ctx.data_granularity == "daily_only"
+    ):
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="insufficient_data",
+            confirmation_state=fresh_ctx.confirmation_state,
+            reasons=[
+                "Intraday confirmation required, but timestamp is date_only or bars are daily_only."
+            ],
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    if "incomplete_daily_bar_eod_withheld" in fresh_ctx.missing_fields and (
+        fresh_ctx.data_granularity == "daily_only"
+    ):
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="insufficient_data",
+            confirmation_state="insufficient_evidence",
+            reasons=["Daily session incomplete and no intraday bars available."],
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    state = fresh_ctx.confirmation_state
+    total_move = (fresh_ctx.gap_pct or 0.0) + (fresh_ctx.intraday_change_pct or 0.0)
+    is_long = parent_thesis.direction_decision == "long"
+
+    def _child_thesis(
+        *,
+        rec: Literal["ENTER_NOW", "ABSTAIN"],
+        direction: Literal["long", "short", "abstain"],
+        note: str,
+        abstain_reason: str | None = None,
+    ) -> EventTradeThesis:
+        return parent_thesis.model_copy(
+            deep=True,
+            update={
+                "thesis_id": f"th_{uuid.uuid4().hex[:12]}",
+                "parent_thesis_id": parent_thesis.thesis_id,
+                "thesis_version": parent_thesis.thesis_version + 1,
+                "entry_recommendation": rec,
+                "direction_decision": direction,
+                "market_context": fresh_ctx.model_copy(deep=True),
+                "decision_timestamp": now,
+                "evidence_snapshot_hash": snap_hash,
+                "confirmation_transition_note": note,
+                "abstain_reason": abstain_reason,
+                "tier_used": "abstained" if rec == "ABSTAIN" else parent_thesis.tier_used,
+            },
+        )
+
+    # Hard invalidation on adverse/contradicting confirmation states
+    if state in BLOCKING_CONFIRMATION_STATES:
+        reason = f"Confirmation invalidated by market state {state!r}."
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="invalidated_abstain",
+            confirmation_state=state,
+            reasons=[reason, *fresh_ctx.confirmation_notes],
+            new_thesis=_child_thesis(
+                rec="ABSTAIN",
+                direction="abstain",
+                note=reason,
+                abstain_reason=reason,
+            ),
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    if state == "insufficient_evidence":
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="insufficient_data",
+            confirmation_state=state,
+            reasons=fresh_ctx.confirmation_notes or ["Insufficient evidence for confirmation."],
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    # Directional alignment check
+    if (is_long and total_move <= 0.0) or (not is_long and total_move >= 0.0):
+        reason = (
+            f"Observed move ({total_move:+.2f}%) contradicts thesis direction "
+            f"{parent_thesis.direction_decision!r}."
+        )
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="invalidated_abstain",
+            confirmation_state=state,
+            reasons=[reason],
+            new_thesis=_child_thesis(
+                rec="ABSTAIN",
+                direction="abstain",
+                note=reason,
+                abstain_reason=reason,
+            ),
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    # Exhaustion check (move already stretched far beyond ATR)
+    atr_p = fresh_ctx.atr_14_pct
+    if atr_p is not None and atr_p > 0.0 and abs(total_move) >= exhaustion_atr_mult * atr_p:
+        reason = (
+            f"Potential exhaustion: move {total_move:+.2f}% exceeds "
+            f"{exhaustion_atr_mult:.1f}x ATR ({atr_p:.2f}%)."
+        )
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="invalidated_abstain",
+            confirmation_state=state,
+            reasons=[reason],
+            new_thesis=_child_thesis(
+                rec="ABSTAIN",
+                direction="abstain",
+                note=reason,
+                abstain_reason=reason,
+            ),
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    if state in ("strong_confirmed_move", "delayed_reaction"):
+        note = (
+            f"Confirmed transition from {parent_thesis.thesis_id} via {state!r} "
+            f"(move={total_move:+.2f}%, granularity={fresh_ctx.data_granularity}). "
+            "Fresh Four-AI committee review required before any proposal."
+        )
+        child = _child_thesis(
+            rec="ENTER_NOW",
+            direction=parent_thesis.direction_decision,
+            note=note,
+        )
+        return ConfirmationCheckResult(
+            parent_thesis_id=parent_thesis.thesis_id,
+            event_id=event.event_id,
+            outcome="confirmed_enter_now",
+            confirmation_state=state,
+            reasons=[note, *fresh_ctx.confirmation_notes],
+            new_thesis=child,
+            evidence_snapshot_hash=snap_hash,
+            checked_at=now,
+        )
+
+    return ConfirmationCheckResult(
+        parent_thesis_id=parent_thesis.thesis_id,
+        event_id=event.event_id,
+        outcome="still_waiting",
+        confirmation_state=state,
+        reasons=["Confirmation criteria not yet met; continue monitoring."],
+        evidence_snapshot_hash=snap_hash,
+        checked_at=now,
+    )

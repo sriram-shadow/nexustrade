@@ -6,6 +6,7 @@ import math
 import uuid
 from datetime import UTC, datetime
 
+from nexustrade.news_trading.market_context import BLOCKING_CONFIRMATION_STATES
 from nexustrade.news_trading.models import (
     AIEventAssessment,
     CommitteeReviewRecord,
@@ -184,22 +185,53 @@ class NewsPaperTradingEngine:
         max_position_pct: float = 0.15,
         max_stop_distance_pct: float = 0.25,
         min_confidence: float = 0.50,
+        max_thesis_age_hours: float | None = 24.0,
+        now_utc: datetime | None = None,
     ) -> NewsPaperOrderRecord:
-        """Create a PENDING_APPROVAL proposal ONLY from a committee-cleared thesis.
+        """Create a PENDING_APPROVAL proposal ONLY from a committee-cleared ENTER_NOW thesis.
 
-        Uses event-specific thesis stop/target prices when valid, bounded by
-        portfolio-level safety caps. Enforces idempotency per (event_id, thesis_id).
+        Hard execution gate: rejects ABSTAIN, WAIT_FOR_CONFIRMATION, stale theses,
+        stale/mismatched committee snapshot hashes, blocking market confirmation states,
+        insufficient quorum, invalid stops, and duplicate active orders per event/thesis.
         """
-        if thesis.entry_recommendation == "ABSTAIN" or thesis.direction_decision == "abstain":
-            raise ValueError("Cannot propose trade order for an ABSTAIN thesis.")
+        eval_now = _ensure_utc(now_utc or _utc_now())
+        if thesis.entry_recommendation != "ENTER_NOW":
+            raise ValueError(
+                f"Cannot propose order for entry_recommendation={thesis.entry_recommendation!r}; "
+                "only ENTER_NOW is eligible for paper-order proposals."
+            )
+        if thesis.direction_decision == "abstain":
+            raise ValueError("Cannot propose trade order for an abstain direction.")
         if not thesis.valid_for_evaluation:
             raise ValueError("Cannot propose trade order from an invalidated thesis.")
+        if max_thesis_age_hours is not None:
+            age_h = (eval_now - _ensure_utc(thesis.decision_timestamp)).total_seconds() / 3600.0
+            if age_h > max_thesis_age_hours:
+                raise ValueError(
+                    f"Thesis is stale ({age_h:.1f}h > max {max_thesis_age_hours:.1f}h); "
+                    "fresh analysis and committee review required."
+                )
+        if (
+            thesis.market_context is not None
+            and thesis.market_context.confirmation_state in BLOCKING_CONFIRMATION_STATES
+        ):
+            raise PermissionError(
+                "Market confirmation state blocks proposal: "
+                f"{thesis.market_context.confirmation_state!r}."
+            )
         if committee_review.event_id != event.event_id:
             raise ValueError("committee_review.event_id does not match event.event_id.")
         if thesis.event_id != event.event_id:
             raise ValueError("thesis.event_id does not match event.event_id.")
         if committee_review.thesis_id != thesis.thesis_id:
             raise ValueError("committee_review.thesis_id does not match thesis.thesis_id.")
+        if (
+            committee_review.evidence_snapshot_hash is not None
+            and committee_review.evidence_snapshot_hash != thesis.evidence_snapshot_hash
+        ):
+            raise ValueError(
+                "Stale committee approval: evidence_snapshot_hash does not match thesis."
+            )
         if committee_review.recommendation != "APPROVE_FOR_MANUAL_REVIEW":
             raise PermissionError(
                 f"Committee review recommendation is {committee_review.recommendation!r}; "
@@ -222,10 +254,17 @@ class NewsPaperTradingEngine:
 
         idem_key = f"{event.event_id}:{thesis.thesis_id}"
         for existing in self._store.load_paper_orders():
-            if existing.idempotency_key == idem_key and existing.status in (
+            if existing.status in (
                 NewsPaperOrderStatus.PENDING_APPROVAL,
                 NewsPaperOrderStatus.OPEN,
                 NewsPaperOrderStatus.FILLED,
+            ) and (
+                existing.idempotency_key == idem_key
+                or existing.thesis_id == thesis.thesis_id
+                or (
+                    existing.event_id == event.event_id
+                    and existing.intent in ("enter_long", "enter_short")
+                )
             ):
                 return existing
 

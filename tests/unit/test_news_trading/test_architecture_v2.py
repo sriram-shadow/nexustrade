@@ -527,7 +527,8 @@ def test_committee_review_disagreement_and_thesis_paper_gate(tmp_path: Path) -> 
         ev, as_of=datetime(2025, 2, 26, 22, 0, tzinfo=UTC), all_events=evs
     )
     eng = AINewsIntelligenceEngine(
-        store=store, llm_bridge=NewsLLMBridge(_FakeRouter(_valid_thesis_json()))
+        store=store,
+        llm_bridge=NewsLLMBridge(_FakeRouter(_valid_thesis_json(entry_recommendation="ENTER_NOW"))),
     )
     thesis, st = eng.analyze_event_to_thesis(ev, evs, rxns, market_ctx=ctx)
     assert st == "completed"

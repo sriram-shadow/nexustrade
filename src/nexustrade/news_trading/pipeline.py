@@ -43,7 +43,10 @@ from nexustrade.news_trading.llm_bridge import (
     NewsLLMBridge,
     load_news_llm_runtime,
 )
-from nexustrade.news_trading.market_context import MarketContextBuilder
+from nexustrade.news_trading.market_context import (
+    MarketContextBuilder,
+    evaluate_confirmation_transition,
+)
 from nexustrade.news_trading.models import DataHealthReport, IntradayBarRecord
 from nexustrade.news_trading.paper_engine import NewsPaperTradingEngine
 from nexustrade.news_trading.store import NewsTradingStore
@@ -153,15 +156,73 @@ class NewsIntelligenceOrchestrator:
             worker_id=worker_id,
         )
 
-        # 4. Selective Four-AI Committee review on actionable theses ONLY
+        # 4. Explicit entry state machine:
+        #    - ABSTAIN: no monitoring, no committee, no proposal
+        #    - WAIT_FOR_CONFIRMATION: re-evaluate against fresh context; spawn NEW immutable
+        #      child thesis (ENTER_NOW or ABSTAIN); never propose directly!
+        #    - ENTER_NOW: eligible for fresh 4-AI committee review -> manual-approval proposal
         events_by_id = {e.event_id: e for e in events}
+        stored_theses = self._store.load_event_theses(limit=max(50, max_queue_items * 4))
+        children_of = {t.parent_thesis_id for t in stored_theses if t.parent_thesis_id}
+        confirmation_stats = {
+            "checked": 0,
+            "confirmed_enter_now": 0,
+            "invalidated_abstain": 0,
+            "still_waiting_or_insufficient": 0,
+        }
+        if self._bars:
+            for th in list(stored_theses):
+                if th.entry_recommendation != "WAIT_FOR_CONFIRMATION":
+                    continue
+                if th.thesis_id in children_of:
+                    continue
+                ev_wait = events_by_id.get(th.event_id)
+                if ev_wait is None:
+                    continue
+                fresh_ctx = self._ctx_builder.build_context(
+                    ev_wait,
+                    as_of=as_of,
+                    all_events=events,
+                    include_reaction_bar=True,
+                )
+                chk = evaluate_confirmation_transition(ev_wait, th, fresh_ctx, now_utc=as_of)
+                confirmation_stats["checked"] += 1
+                if chk.outcome == "confirmed_enter_now" and chk.new_thesis is not None:
+                    self._store.save_event_thesis(
+                        chk.new_thesis,
+                        evidence_snapshot={
+                            "parent_thesis_id": th.thesis_id,
+                            "transition_note": chk.new_thesis.confirmation_transition_note,
+                            "market_ctx": fresh_ctx.model_dump(mode="json"),
+                        },
+                    )
+                    confirmation_stats["confirmed_enter_now"] += 1
+                    children_of.add(th.thesis_id)
+                    stored_theses.insert(0, chk.new_thesis)
+                elif chk.outcome == "invalidated_abstain" and chk.new_thesis is not None:
+                    self._store.save_event_thesis(
+                        chk.new_thesis,
+                        evidence_snapshot={
+                            "parent_thesis_id": th.thesis_id,
+                            "invalidation_reasons": chk.reasons,
+                            "market_ctx": fresh_ctx.model_dump(mode="json"),
+                        },
+                    )
+                    confirmation_stats["invalidated_abstain"] += 1
+                    children_of.add(th.thesis_id)
+                else:
+                    confirmation_stats["still_waiting_or_insufficient"] += 1
+
+        # 5. Selective Four-AI Committee review on ENTER_NOW theses ONLY
         existing_reviews = {r.thesis_id for r in self._store.load_committee_reviews()}
         committee_stats = {"reviewed": 0, "approved_for_manual": 0, "rejected_or_abstained": 0}
         proposals_created = 0
         proposals_blocked = 0
 
         if self._committee is not None:
-            for th in self._store.load_event_theses(limit=max(20, max_queue_items * 2)):
+            for th in stored_theses:
+                if th.entry_recommendation != "ENTER_NOW":
+                    continue
                 if th.thesis_id in existing_reviews or not self._committee.should_review(th):
                     continue
                 ev_obj = events_by_id.get(th.event_id)
@@ -179,6 +240,7 @@ class NewsIntelligenceOrchestrator:
                                 review,
                                 qty=default_qty,
                                 reference_price=th.market_context.price,
+                                now_utc=as_of,
                             )
                             if ord_rec.status.value == "pending_approval":
                                 proposals_created += 1
@@ -189,7 +251,7 @@ class NewsIntelligenceOrchestrator:
                 else:
                     committee_stats["rejected_or_abstained"] += 1
 
-        # 5. Post-event forecast evaluation & Brier calibration
+        # 6. Post-event forecast evaluation & Brier calibration
         eval_summary = reconcile_store_forecasts(self._store)
         return {
             "timestamp": as_of.isoformat(),
@@ -206,6 +268,7 @@ class NewsIntelligenceOrchestrator:
             "unique_events": len(events),
             "reactions_updated": rxns_updated,
             "queue": queue_stats,
+            "confirmation": confirmation_stats,
             "committee": committee_stats,
             "proposals_created": proposals_created,
             "proposals_blocked": proposals_blocked,

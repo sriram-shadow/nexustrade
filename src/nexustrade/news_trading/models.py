@@ -406,6 +406,9 @@ class EventTradeThesis(BaseModel):
     abstain_reason: str | None = None
     decision_timestamp: datetime
     evidence_snapshot_hash: str
+    parent_thesis_id: str | None = None
+    thesis_version: int = 1
+    confirmation_transition_note: str | None = None
     tier_used: AITier = "abstained"
     model_used: str = ""
     provider_used: str = ""
@@ -413,6 +416,28 @@ class EventTradeThesis(BaseModel):
     error: str | None = None
     valid_for_evaluation: bool = True
     invalidation_reason: str | None = None
+
+
+ConfirmationOutcome = Literal[
+    "confirmed_enter_now",
+    "still_waiting",
+    "invalidated_abstain",
+    "stale_data",
+    "insufficient_data",
+]
+
+
+class ConfirmationCheckResult(BaseModel):
+    """Immutable result of re-evaluating a WAIT_FOR_CONFIRMATION thesis."""
+
+    parent_thesis_id: str
+    event_id: str
+    outcome: ConfirmationOutcome
+    confirmation_state: MarketConfirmationState = "insufficient_evidence"
+    reasons: list[str] = Field(default_factory=list)
+    new_thesis: EventTradeThesis | None = None
+    evidence_snapshot_hash: str
+    checked_at: datetime
 
 
 class PendingAnalysisItem(BaseModel):
@@ -440,6 +465,7 @@ class CommitteeReviewRecord(BaseModel):
     review_id: str
     event_id: str
     thesis_id: str
+    evidence_snapshot_hash: str | None = None
     symbol: str
     verdict: str
     recommendation: CommitteeRecommendation

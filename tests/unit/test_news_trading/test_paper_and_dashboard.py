@@ -58,7 +58,7 @@ def _sample_ev_thesis_review() -> tuple[
         direction_decision="long",
         confidence=0.74,
         uncertainty=0.26,
-        entry_recommendation="WAIT_FOR_CONFIRMATION",
+        entry_recommendation="ENTER_NOW",
         invalidation_conditions=["Close below 3800"],
         stop_loss_price=3800.0,
         take_profit_price=4350.0,
@@ -124,7 +124,9 @@ def test_supervised_paper_lineage_manual_approval_and_kill_switch(tmp_path: Path
         paper.propose_from_assessment(ev, legacy_ai, qty=5, reference_price=4000.0)
 
     paper.resume(actor="tester", confirm=True)
-    order = paper.propose_from_thesis_and_review(ev, thesis, review, qty=3, reference_price=4000.0)
+    order = paper.propose_from_thesis_and_review(
+        ev, thesis, review, qty=3, reference_price=4000.0, now_utc=ev.published_at
+    )
     assert order.status == NewsPaperOrderStatus.PENDING_APPROVAL
     assert order.event_id == ev.event_id
     assert order.thesis_id == thesis.thesis_id
@@ -156,12 +158,18 @@ def test_supervised_paper_lineage_manual_approval_and_kill_switch(tmp_path: Path
     assert any(a.event_type == "simulated_paper_fill" for a in audit)
     assert len(restarted.load_paper_positions()) == 1
 
-    # Second distinct thesis cancelled cleanly by kill switch.
-    th2 = thesis.model_copy(update={"thesis_id": "th_demo_2"})
-    rev2 = review.model_copy(update={"review_id": "crev_demo_2", "thesis_id": "th_demo_2"})
+    # Second distinct event + thesis cancelled cleanly by kill switch.
+    ev2 = ev.model_copy(update={"event_id": "evt_demo_2", "content_hash": "ch_demo_2"})
+    th2 = thesis.model_copy(update={"thesis_id": "th_demo_2", "event_id": "evt_demo_2"})
+    rev2 = review.model_copy(
+        update={"review_id": "crev_demo_2", "thesis_id": "th_demo_2", "event_id": "evt_demo_2"}
+    )
+    store.insert_event_if_new(ev2)
     store.save_event_thesis(th2)
     store.save_committee_review(rev2)
-    p2 = paper.propose_from_thesis_and_review(ev, th2, rev2, qty=1, reference_price=4020.0)
+    p2 = paper.propose_from_thesis_and_review(
+        ev2, th2, rev2, qty=1, reference_price=4020.0, now_utc=ev2.published_at
+    )
     paper.activate_kill_switch("Manual test", actor="reviewer")
     assert next(o for o in restarted.load_paper_orders() if o.order_id == p2.order_id).status == (
         NewsPaperOrderStatus.CANCELLED
@@ -180,7 +188,9 @@ def test_news_dashboard_apptest_all_views(tmp_path: Path, monkeypatch: object) -
     store.save_committee_review(review)
     store.save_ai_assessment(legacy_ai)
     paper.resume(actor="test", confirm=True)
-    paper.propose_from_thesis_and_review(ev, thesis, review, qty=2, reference_price=4000.0)
+    paper.propose_from_thesis_and_review(
+        ev, thesis, review, qty=2, reference_price=4000.0, now_utc=ev.published_at
+    )
 
     monkeypatch.setenv("NEXUSTRADE_NEWS_DB", str(db))  # type: ignore[attr-defined]
     at = AppTest.from_file(APP_PATH, default_timeout=20).run()
